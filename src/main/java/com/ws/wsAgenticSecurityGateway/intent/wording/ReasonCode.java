@@ -170,7 +170,8 @@ public enum ReasonCode {
     UNREVIEWED_INPUTS_UNCHECKED(Group.TOOL,
             "{tool}, and its inputs are too large or too deeply encoded to check, which can't be approved yet"),
     /** A tool nobody can rely on ({tool}) that would pass on values such as an address ({kinds}). */
-    UNREVIEWED_PASSES_VALUES(Group.TOOL, "{tool}, and it would pass on {kinds}, which can't be approved yet"),
+    UNREVIEWED_PASSES_VALUES(Group.TOOL, "{tool}, and some of what it would pass on ({kinds}) can't be typed again "
+            + "for your approval"),
     /**
      * A reviewed tool's step that gives a value to an input nobody has said what it's for ({inputs}, by name; build
      * order step 83).
@@ -198,15 +199,33 @@ public enum ReasonCode {
     /** The same call was already tried the most times allowed ({count}). */
     SAME_CALL_REPEATED(Group.TOOL, "the same call was already tried {count} times"),
 
-    /** Work for another agent through a skill that changed since it was reviewed. */
+    /**
+     * Work for another agent through a skill that changed since it was reviewed, when the person didn't ask for
+     * anything to be sent (build order step 87).
+     */
     HANDOVER_CHANGED(Group.HANDOVER,
-            "this step for another assistant changed and needs an admin's approval, so it can't run yet"),
-    /** Work for another agent through a skill nobody reviewed. */
-    HANDOVER_NOT_REVIEWED(Group.HANDOVER, "this step for another assistant hasn't been reviewed, so it can't run yet"),
-    /** Work for an agent two admins haven't marked as acting only through the gateway. */
-    HANDOVER_UNMARKED(Group.HANDOVER, "another assistant can't be asked to do this for you yet"),
-    /** A change or a send handed to another agent. */
-    HANDOVER_CHANGE_OR_SEND(Group.HANDOVER, "another assistant can't be asked to change or send something for you yet"),
+            "this step for another assistant changed since it was reviewed, and your request didn't ask to send "
+                    + "anything"),
+    /** Work for another agent through a skill nobody reviewed, when the person didn't ask for anything to be sent. */
+    HANDOVER_NOT_REVIEWED(Group.HANDOVER,
+            "this step for another assistant hasn't been reviewed, and your request didn't ask to send anything"),
+    /**
+     * Work for an agent two admins haven't marked as acting only through the gateway: it waits for the person (build
+     * order step 87).
+     */
+    HANDOVER_UNMARKED(Group.HANDOVER, "this hands your request to another assistant whose own steps aren't checked"),
+    /** A change or a send handed to another agent: it waits for the person (build order step 87). */
+    HANDOVER_CHANGE_OR_SEND(Group.HANDOVER, "this asks another assistant to change or send something for you"),
+    /** Build order step 87: work for another agent through a skill nobody reviewed, waiting for the person. */
+    HANDOVER_ASK_NOT_REVIEWED(Group.HANDOVER, "this step for another assistant hasn't been reviewed"),
+    /** Build order step 87: work for another agent through a skill that changed since it was reviewed, waiting. */
+    HANDOVER_ASK_CHANGED(Group.HANDOVER, "this step for another assistant changed since it was reviewed"),
+    /**
+     * Build order step 87: work for another agent that would wait for the person, whose message carries values that
+     * can't all be typed again on a card (too many, or one that can't be read for sure).
+     */
+    HANDOVER_CANT_RETYPE(Group.HANDOVER,
+            "this step for another assistant carries values that can't all be typed again for your approval"),
     /** Work for another agent that carries an address the request doesn't have ({kinds}; build order step 63). */
     HANDOVER_ADDRESS(Group.HANDOVER, "another assistant can't be handed {kinds} that your request doesn't include"),
     /** Work for another agent whose message is too large or too deeply encoded to check (build order step 63). */
@@ -297,9 +316,10 @@ public enum ReasonCode {
     NOT_HOLDABLE(Group.HOLD, "it needed your approval, which can't be given for this kind of step yet"),
     /**
      * Build order step 85: a prompt or resource nobody reviewed ({why}, as the step's reason says it), which can't wait
-     * for the person's approval, as only tool calls can for now.
+     * for the person's approval for now (only tool calls and work handed to another assistant can, since build order
+     * step 87).
      */
-    UNREVIEWED_CANT_WAIT(Group.HOLD, "{why}, and only tool calls can wait for your approval for now"),
+    UNREVIEWED_CANT_WAIT(Group.HOLD, "{why}, and it can't wait for your approval for now"),
     /** Too many actions of the request were already waiting. */
     HOLD_CAP_REACHED(Group.HOLD, "too many actions in this request were already waiting for you"),
     /** The request had already asked about too many actions. */

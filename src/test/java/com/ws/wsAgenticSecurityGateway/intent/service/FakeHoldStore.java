@@ -113,9 +113,10 @@ public class FakeHoldStore extends HoldStore {
                 List.copyOf(h.asks()), h.askedBy().stream().sorted().toList(), h.reason(),
                 new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
                         h.protocol()),
-                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
+                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials(), h.workload()),
                 h.hasCall() ? new HoldEnvelope.Call(h.callMac(), "args-mac", "pdp-mac") : null, h.flags(), h.label(),
-                h.retypeArg(), h.correlationId(), h.traceIdHint(), null, now.getEpochSecond(), exp.getEpochSecond());
+                h.retypeArg(), h.correlationId(), h.traceIdHint(), null, now.getEpochSecond(), exp.getEpochSecond(),
+                h.retypes().stream().map(t -> new HoldEnvelope.Retype(t.kind(), t.words(), "retype-mac")).toList());
     }
 
     private static HoldEnvelope addEnvelope(UUID id, NewHold h, Instant now, Instant exp) {

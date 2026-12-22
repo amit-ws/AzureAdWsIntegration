@@ -780,25 +780,46 @@ class GovernedFlowCharacterizationTest {
     }
 
     @Test
-    @DisplayName("hold: agent-to-agent, prompt and resource steps can't be held yet: refused (-33003), never sent")
-    void hold_notHoldable() {
+    @DisplayName("hold: work handed to another agent is held too (build order step 87): the asking agent gets a task "
+            + "waiting for the person (-33020 with its ref), the hold keeps the exact message, and nothing is sent")
+    void hold_handoverWaits() {
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
         givenSkill();
-        // A reviewed read skill: an unreviewed one is refused as a handover since M1 (IntentRulesOrchestrationTest).
         labelRead(com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType.SKILL, "news.sentiment");
         com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult skill = hopOrchestrator.handle(skillHop());
         assertThat(skill.error()).isTrue();
-        assertThat(skill.summary()).startsWith("[-33003]").contains("isn't available for this kind of step");
+        assertThat(store.created).hasSize(1);
+        java.util.UUID id = store.rows.keySet().iterator().next();
+        assertThat(skill.summary()).startsWith("[-33020] Waiting for approval: skill 'news.sentiment' on server 'news'")
+                .contains("(ref " + id + ")");
+        assertThat(skill.waitingOn()).isEqualTo(id);
+        assertThat(skill.waitingMessage()).contains("(ref " + id + ")").doesNotContain("ask-rule");
+        com.ws.wsAgenticSecurityGateway.intent.model.NewHold held = store.created.get(0);
+        assertThat(held.kind()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldKind.CALL);
+        assertThat(held.capabilityType()).isEqualTo("SKILL");
+        assertThat(held.publicName()).isEqualTo("news.sentiment");
+        assertThat(held.argsJson()).isEqualTo("{\"input\":\"x\"}");
+        assertThat(stepsUsed(intentRegistry)).isZero();
 
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult again = hopOrchestrator.handle(skillHop());
+        assertThat(again.waitingOn()).as("the same handover again waits on the same card").isEqualTo(id);
+        assertThat(store.created).hasSize(1);
+        verify(hopTokenMinter, never()).mintForHop(any(), any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("hold: prompt and resource steps can't be held yet: refused (-33003), never sent")
+    void hold_notHoldable() {
+        com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
         // Build order step 85: a prompt or resource says so in its own words.
         givenPrompt();
         assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
                 .hasMessageStartingWith("[-33003]").hasMessageContaining("This prompt needs a person's approval, and "
-                        + "only tool calls can wait for one for now, so it was not fetched.");
+                        + "prompts can't wait for one for now, so it was not fetched.");
         givenResource();
         assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
                 .hasMessageStartingWith("[-33003]").hasMessageContaining("This resource needs a person's approval, "
-                        + "and only tool calls can wait for one for now, so it was not read.");
+                        + "and resources can't wait for one for now, so it was not read.");
 
         assertThat(store.created).isEmpty();
         verify(mcpClientService, never()).getPrompt(any(), any(), any());

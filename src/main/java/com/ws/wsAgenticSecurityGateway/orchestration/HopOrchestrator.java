@@ -497,7 +497,10 @@ public class HopOrchestrator {
                 GatewayErrorCode.RECORD_NOT_SAVED.getMessage(), NOT_RECORDED_DETAIL));
     }
 
-    /** Watch only: the tool call is about to go out; its task remembers it, so a card can't run it again (M0b). */
+    /**
+     * Watch only: the tool call, or the work handed to another agent (build order step 87), is about to go out; its
+     * task remembers it, so a card can't run it again (M0b).
+     */
     private void noteWatchSent(Hop hop, String inputSchema) {
         HoldService holds = holdService;
         if (holds != null && hop.stepMode().mode() == IntentMode.WATCH) {
@@ -1725,6 +1728,12 @@ public class HopOrchestrator {
         String clientName = pdpRequest.getAgentName() != null ? pdpRequest.getAgentName() : "unknown";
         String requestId = "hold:" + call.holdId();
         int seq = 0;
+        // Build order step 87: an approved run is a held tool call, or work handed to another agent, each checked
+        // and sent its own way.
+        boolean skill = hop.capabilityType() == CapabilityType.SKILL;
+        String kind = skill ? "SKILL" : "TOOL";
+        String noun = skill ? "Skill" : "Tool";
+        String action = skill ? "skillInvocation" : "toolCall";
 
         // 1. The agent, by its recorded id (its session may have ended): still approved and not blocked.
         GatewayErrorCode denial = governanceDenialForAgent(call.agentId());
@@ -1737,20 +1746,34 @@ public class HopOrchestrator {
         }
 
         // 2. Its capability profile still lets it use the tool (no profile: no).
-        if (!capabilityFilterService.isCapabilityAllowed(call.agentId(), publicName, "TOOL")) {
-            log.warn("[{}] Approved run refused: tool '{}' isn't permitted for the agent", correlationId, publicName);
+        if (!capabilityFilterService.isCapabilityAllowed(call.agentId(), publicName, kind)) {
+            log.warn("[{}] Approved run refused: {} '{}' isn't permitted for the agent", correlationId,
+                    noun.toLowerCase(java.util.Locale.ROOT), publicName);
             auditService.auditOrchestrationError(correlationId, sessionId, null, publicName,
                     GatewayErrorCode.CAPABILITY_NOT_ALLOWED,
-                    "Tool '" + publicName + "' is not permitted for this agent.", requestId, clientName,
+                    noun + " '" + publicName + "' is not permitted for this agent.", requestId, clientName,
                     LocalDateTime.now(), ++seq);
-            auditService.auditCapabilityAccessDenied(sessionId, correlationId, clientName, publicName, "TOOL",
+            auditService.auditCapabilityAccessDenied(sessionId, correlationId, clientName, publicName, kind,
                     LocalDateTime.now(), ++seq);
-            return ApprovedRun.notRun("PROFILE", "The assistant that asked for this may no longer use this tool.",
+            return ApprovedRun.notRun("PROFILE", skill
+                            ? "The assistant that asked for this may no longer hand work to that assistant."
+                            : "The assistant that asked for this may no longer use this tool.",
                     false, correlationId, traceId);
         }
         if (capabilityFilterService.hasProfiles(call.agentId())) {
-            auditService.auditCapabilityAccessGranted(sessionId, correlationId, clientName, publicName, "TOOL",
+            auditService.auditCapabilityAccessGranted(sessionId, correlationId, clientName, publicName, kind,
                     LocalDateTime.now(), ++seq);
+        }
+        // A handover goes only to an agent whose card is still read and verified, as any handover does.
+        if (skill && unusableCard(publicName).isPresent()) {
+            AgentCardStates.CardState card = unusableCard(publicName).get();
+            GatewayErrorCode code = card.state() == AgentCardStates.State.REJECTED
+                    ? GatewayErrorCode.AGENT_CARD_SIGNATURE_BAD : GatewayErrorCode.AGENT_CARD_NOT_READ;
+            log.warn("[{}] Approved run refused: skill '{}' (agent card {})", correlationId, publicName, card.state());
+            auditService.auditOrchestrationError(correlationId, sessionId, null, publicName, code,
+                    code.getMessage() + ". " + cardDetail(card), requestId, clientName, LocalDateTime.now(), ++seq);
+            return ApprovedRun.notRun("AGENT_CARD", "The assistant this was handed to can't be checked right now, "
+                    + "so it won't run.", false, correlationId, traceId);
         }
         auditService.auditOrchestrationToolExtracted(correlationId, publicName, sessionId, requestId, clientName,
                 LocalDateTime.now(), ++seq);
@@ -1760,15 +1783,19 @@ public class HopOrchestrator {
         Optional<CapabilityDescriptor> found = registryService.lookupByPublicName(publicName);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
         CapabilityDescriptor descriptor = found.orElse(null);
-        if (descriptor == null || descriptor.getType() != CapabilityDescriptor.CapabilityType.TOOL
+        if (descriptor == null || descriptor.getType() != (skill ? CapabilityDescriptor.CapabilityType.SKILL
+                : CapabilityDescriptor.CapabilityType.TOOL)
                 || !Objects.equals(descriptor.getServerConfigName(), call.server())
                 || !Objects.equals(descriptor.getOriginalName(), call.original())
                 || !Objects.equals(descriptor.getProtocol(), call.protocol())) {
-            log.warn("[{}] Approved run refused: tool '{}' changed since it was held", correlationId, publicName);
+            log.warn("[{}] Approved run refused: {} '{}' changed since it was held", correlationId,
+                    noun.toLowerCase(java.util.Locale.ROOT), publicName);
             auditService.auditOrchestrationError(correlationId, sessionId, null, publicName,
-                    GatewayErrorCode.CAPABILITY_NOT_FOUND, "Tool '" + publicName + "' changed since it was held",
+                    GatewayErrorCode.CAPABILITY_NOT_FOUND, noun + " '" + publicName + "' changed since it was held",
                     requestId, clientName, LocalDateTime.now(), ++seq);
-            return ApprovedRun.notRun("TOOL_CHANGED", "The tool changed since this was held, so it won't run.",
+            return ApprovedRun.notRun("TOOL_CHANGED", skill
+                            ? "What the other assistant does changed since this was held, so it won't run."
+                            : "The tool changed since this was held, so it won't run.",
                     false, correlationId, traceId);
         }
         String serverName = descriptor.getServerConfigName();
@@ -1795,7 +1822,7 @@ public class HopOrchestrator {
             }
 
             auditService.auditPdpEvaluationRequested(correlationId, sessionId, pdpRequest.getAgentName(),
-                    publicName, "toolCall", serverName, pdpRequest, requestId, clientName,
+                    publicName, action, serverName, pdpRequest, requestId, clientName,
                     LocalDateTime.now(), ++seq);
             hop.markPolicyRequested();
             // Every rule checks an approved run: it runs in On, like the step that was held.
@@ -1812,7 +1839,7 @@ public class HopOrchestrator {
             try {
                 auditService.recordPdpDecisionNow(goesAhead ? AuditGapTracker.Reason.STEP_REFUSED
                                 : AuditGapTracker.Reason.SAVE_FAILED, correlationId, sessionId,
-                        pdpRequest.getAgentName(), publicName, "toolCall", pdpResult.getDecision(),
+                        pdpRequest.getAgentName(), publicName, action, pdpResult.getDecision(),
                         pdpResult.decidedBy(), pdpResult.getReason(), serverName, pdpResult,
                         pdpResult.getEvaluationDurationMs(), requestId, clientName, LocalDateTime.now(), ++seq,
                         answered ? String.valueOf(call.holdId()) : null);
@@ -1842,7 +1869,7 @@ public class HopOrchestrator {
         } catch (Exception e) {
             // Unexpected, so likely passing: nothing was claimed or sent, and the same answer may work in a moment.
             log.error("[{}] Approved run re-check error — not run: {}", correlationId, e.getMessage());
-            recordFailClosed(hop, correlationId, sessionId, "toolCall", serverName, pdpRequest, requestId, clientName,
+            recordFailClosed(hop, correlationId, sessionId, action, serverName, pdpRequest, requestId, clientName,
                     seq);
             return ApprovedRun.notRun("CHECK_ERROR", "This action couldn't be checked again just now. Nothing was sent; "
                     + "try again shortly.", true, correlationId, traceId);
@@ -1913,8 +1940,15 @@ public class HopOrchestrator {
             log.info("[{}] Approved run: forwarding to server '{}' → tool '{}'", correlationId, serverName,
                     originalName);
             hop.markDispatched();
-            CapabilityResult result = adapter.callApprovedTool(hop, argsAsJson, correlationId, LocalDateTime.now(),
-                    ++seq);
+            CapabilityResult result;
+            if (skill) {
+                // Work handed to another agent goes with its delegation token, as every handover does.
+                OboTokenHolder.set(minted.token());
+                adapter.applyCredentials(hop, correlationId);
+                result = adapter.invokeSkill(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
+            } else {
+                result = adapter.callApprovedTool(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
+            }
             // A tool's own error is an ok result marked as its failure (M2 Stage 6): the run still ends failed, and its
             // error text is checked like every other answer.
             boolean ok = result != null && !result.error() && !result.downstreamFailed();
@@ -1926,16 +1960,16 @@ public class HopOrchestrator {
             }
             inFlightRegistry.updateTimings(correlationId, lookupDuration, callDuration);
             auditService.auditOrchestrationCallForwarded(correlationId, sessionId, serverName, originalName,
-                    callDuration, requestId, clientName, LocalDateTime.now(), ++seq, "TOOL", null);
+                    callDuration, requestId, clientName, LocalDateTime.now(), ++seq, kind, null);
             if (ok) {
                 inFlightRegistry.complete(correlationId);
             } else {
                 inFlightRegistry.fail(correlationId, "the tool reported an error");
             }
-            fireEgress(hop, correlationId, sessionId, publicName, serverName, clientName, "TOOL", call.agentId(),
+            fireEgress(hop, correlationId, sessionId, publicName, serverName, clientName, kind, call.agentId(),
                     descriptor.getServerId(), call.chain().root(), result);
-            log.info("[{}] Approved run finished: tool '{}' → {} ({}ms)", correlationId, publicName,
-                    ok ? "DONE" : "FAILED", callDuration);
+            log.info("[{}] Approved run finished: {} '{}' → {} ({}ms)", correlationId,
+                    noun.toLowerCase(java.util.Locale.ROOT), publicName, ok ? "DONE" : "FAILED", callDuration);
             return ok
                     ? new ApprovedRun(ApprovedRun.Outcome.DONE, "DONE", RUN_DONE, false, result, correlationId, traceId)
                     : new ApprovedRun(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", RUN_TOOL_ERROR, false, result,
@@ -1949,6 +1983,16 @@ public class HopOrchestrator {
                     requestId, clientName, LocalDateTime.now(), ++seq, hop.notSentAfterAll());
             return new ApprovedRun(ApprovedRun.Outcome.FAILED, "NOT_SENT", RUN_NOT_SENT, false, null,
                     correlationId, traceId);
+        } catch (PeerErrorReplyException e) {
+            // The other agent ran it and answered with an error (M1): it ran, and failed.
+            log.warn("[{}] Approved run: '{}' answered '{}' with an error", correlationId, serverName, publicName);
+            hop.markDownstreamFailed(true);
+            inFlightRegistry.fail(correlationId, e.getMessage());
+            auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                    GatewayErrorCode.ORCHESTRATION_FAILURE, e.getMessage(), requestId, clientName,
+                    LocalDateTime.now(), ++seq, false);
+            return new ApprovedRun(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", RUN_TOOL_ERROR, false, null,
+                    correlationId, traceId);
         } catch (Exception e) {
             log.error("[{}] Approved run: no clear answer from '{}' for '{}': {}", correlationId, serverName,
                     publicName, e.getClass().getSimpleName());
@@ -1959,6 +2003,10 @@ public class HopOrchestrator {
                     LocalDateTime.now(), ++seq, hop.notSentAfterAll());
             return new ApprovedRun(ApprovedRun.Outcome.OUTCOME_UNKNOWN, "UNKNOWN", RUN_UNKNOWN, false, null,
                     correlationId, traceId);
+        } finally {
+            if (skill) {
+                OboTokenHolder.clear();
+            }
         }
     }
 
@@ -2166,7 +2214,12 @@ public class HopOrchestrator {
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
                             agentIdForAccess, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
-                    return buildSkillError(approvalCode(held), publicName, serverName, approvalDetail(held));
+                    CapabilityResult refused = buildSkillError(approvalCode(held), publicName, serverName,
+                            approvalDetail(held));
+                    // Build order step 87: a handover that waits for the person is the asking agent's task, waiting.
+                    return held.waiting() && held.holdId() != null
+                            ? CapabilityResult.waiting(refused.summary(), held.holdId(), approvalDetail(held))
+                            : refused;
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', skill='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -2277,6 +2330,7 @@ public class HopOrchestrator {
         boolean usingAgentToken = adapter.applyCredentials(hop, correlationId);
         inFlightRegistry.updateTokenMode(correlationId,
                 minted != null ? "STS-OBO" : (usingAgentToken ? "AGENT-PROVIDED" : "CONFIG"));
+        noteWatchSent(hop, null); // a handover is held with no input schema of its own (build order step 87)
 
         long callStart = System.currentTimeMillis();
         try {

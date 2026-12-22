@@ -42,8 +42,13 @@ public final class IntentRules {
     public static final String SEND_NOT_ASKED = "intent-send-not-asked";
     public static final String OFF_TASK = "intent-off-task";
     public static final String LOOP = "intent-loop";
-    /** A change, a send or an unreviewed step handed to another agent (M1). */
+    /** Work handed to another agent that can't run and can't wait for the person (M1; build order step 87). */
     public static final String HANDOVER = "intent-handover";
+    /**
+     * Work handed to an agent nobody marked, or a change, a send or an unreviewed step handed to any agent (build order
+     * step 87): asks the person, on a card with the exact message.
+     */
+    public static final String HANDOVER_ASK = "intent-handover-ask";
     /** An unreviewed tool that would pass on an address, a destination, an account number or an amount (M1). */
     public static final String UNLABELLED_VALUE = "intent-unlabelled-value";
     /** A value a reviewed tool's label doesn't allow for one of its inputs (build order step 83). */
@@ -208,21 +213,23 @@ public final class IntentRules {
                             + "stopped.",
                     "The same call repeated"),
             new Rule(HANDOVER, 25, Kind.DENY, IntentFacts.HANDOVER,
-                    "Blocks handing work to another agent unless two admins marked that agent as acting only through "
-                            + "the gateway, and always blocks handing over a change, a send or an unreviewed step, "
-                            + "until such handovers can be approved, and a message that carries an email address, "
-                            + "phone number, web link, account number or destination the request doesn't include, "
-                            + "or, in a request that changes something, an amount of money the request doesn't allow, "
-                            + "or that is too large or too deeply encoded to check." + APPLIES,
-                    "This work can't be handed to that agent yet, so this step was not run.",
+                    "Blocks handing work to another agent when the message is too large or too deeply encoded to "
+                            + "check or carries values that can't all be typed again on a card; when it goes to an "
+                            + "agent two admins marked as acting only through the gateway and carries an email "
+                            + "address, phone number, web link, account number or destination the request doesn't "
+                            + "include, or, in a request that changes something, an amount of money the request "
+                            + "doesn't allow; and when nobody has reviewed the step and the person didn't ask for "
+                            + "something to be sent." + APPLIES,
+                    "This work can't be handed to that agent, so this step was not run.",
                     "Work handed to another agent"),
             new Rule(UNLABELLED_VALUE, 26, Kind.DENY, IntentFacts.UNLABELLED_VALUE,
-                    "Blocks a step through a tool nobody has reviewed when it would pass on an email address, phone "
-                            + "number, web link, account number, amount of money or a recipient or destination, "
-                            + "until approvals can ask the person to type such values." + APPLIES,
-                    "This tool hasn't been reviewed, and this step would pass on an address, a destination, an "
-                            + "account number or an amount of money, so it was not run.",
-                    "An unreviewed tool passing on an address or an amount"),
+                    "Blocks a step through a tool nobody has reviewed when its inputs are too large or too deeply "
+                            + "encoded to check, or would pass on an email address, phone number, web link, account "
+                            + "number, amount of money or a recipient or destination that can't all be typed again on "
+                            + "a card; otherwise the person types each of them again before the step runs." + APPLIES,
+                    "This tool hasn't been reviewed, and the person can't confirm what this step would pass on, "
+                            + "so it was not run.",
+                    "An unreviewed tool passing on values that can't be confirmed"),
             new Rule(INPUT_NOT_ALLOWED, 27, Kind.DENY, IntentFacts.INPUT_NOT_ALLOWED,
                     "Blocks a step that gives one of a reviewed tool's inputs a value its review doesn't allow: an "
                             + "input the review says is never used, or a fixed input with any other value." + APPLIES,
@@ -268,7 +275,13 @@ public final class IntentRules {
                             + "destination the request doesn't include, or, in a request that changes something, an "
                             + "amount of money the request doesn't allow, or text too large or too deeply encoded to "
                             + "check." + APPLIES,
-                    null, "Free text carrying an address or an amount", Card.of(HoldCard.FREE_TEXT), 55));
+                    null, "Free text carrying an address or an amount", Card.of(HoldCard.FREE_TEXT), 55),
+            new Rule(HANDOVER_ASK, 49, Kind.ASK, IntentFacts.HANDOVER_ASK,
+                    "Asks the person before work is handed to an agent nobody marked as acting only through the "
+                            + "gateway, or a change, a send or a step nobody has reviewed is handed to any agent: the "
+                            + "card shows the exact message, and the person types again each record number, address "
+                            + "and amount of money in it that the request doesn't include." + APPLIES,
+                    null, "Work handed to another agent, to approve", Card.of(HoldCard.HANDOVER), 5));
 
     private static final Map<String, Rule> BY_ID;
 

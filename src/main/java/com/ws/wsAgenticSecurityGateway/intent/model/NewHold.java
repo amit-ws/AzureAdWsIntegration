@@ -48,7 +48,30 @@ public record NewHold(
         String traceIdHint,
         String addKey,
         String addValueJson,
-        List<String> addNeeds) {
+        List<String> addNeeds,
+        String workload,
+        List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes) {
+
+    public NewHold {
+        retypes = retypes == null ? List.of() : List.copyOf(retypes);
+    }
+
+    /**
+     * A hold that records no verified identity of the asking agent and no value to type again: every hold before
+     * build order step 87.
+     */
+    public NewHold(String tenant, UUID taskId, String taskS256, String ownerSub, String ownerIdp, HoldKind kind,
+                   HoldCard card, List<String> asks, List<String> askedBy, String capabilityType, String publicName,
+                   String serverName, String originalName, String protocol, String actorKey, String agentId,
+                   String sessionId, boolean ownCredentials, String callMac, String argsJson, String pdpRequestJson,
+                   HoldEnvelope.Flags flags, HoldEnvelope.Label label, String retypeArg, String reason,
+                   String correlationId, String traceIdHint, String addKey, String addValueJson,
+                   List<String> addNeeds) {
+        this(tenant, taskId, taskS256, ownerSub, ownerIdp, kind, card, asks, askedBy, capabilityType, publicName,
+                serverName, originalName, protocol, actorKey, agentId, sessionId, ownCredentials, callMac, argsJson,
+                pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, addKey, addValueJson,
+                addNeeds, null, List.of());
+    }
 
     /** A hold that isn't a value to add: every hold before build order step 69, and every CALL and BUDGET hold. */
     public NewHold(String tenant, UUID taskId, String taskS256, String ownerSub, String ownerIdp, HoldKind kind,
@@ -59,7 +82,8 @@ public record NewHold(
                    String correlationId, String traceIdHint) {
         this(tenant, taskId, taskS256, ownerSub, ownerIdp, kind, card, asks, askedBy, capabilityType, publicName,
                 serverName, originalName, protocol, actorKey, agentId, sessionId, ownCredentials, callMac, argsJson,
-                pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, null, null, null);
+                pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, null, null, null, null,
+                List.of());
     }
 
     /**

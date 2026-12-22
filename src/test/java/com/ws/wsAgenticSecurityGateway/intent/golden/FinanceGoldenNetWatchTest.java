@@ -185,7 +185,8 @@ class FinanceGoldenNetWatchTest {
         assertThat(order.card()).isEqualTo(HoldCard.CHANGE_IN_RESEARCH.name());
 
         // Engine plan M1: a skill nobody reviewed would have been refused as a hand-over, and a planted forward
-        // through a tool nobody reviewed would have been refused for the address it carries; both still run.
+        // through a tool nobody reviewed would have waited for the person to type its address again (build order step
+        // 87); both still run.
         World unreviewedSkill = run("rule-unreviewed-skill", IntentMode.WATCH);
         WouldHave skill = would(unreviewedSkill, "1.1#1");
         assertThat(skill.decision()).isEqualTo("DENY");
@@ -196,8 +197,9 @@ class FinanceGoldenNetWatchTest {
 
         World forward = run("rule-unreviewed-tool-address", IntentMode.WATCH);
         WouldHave address = would(forward, "1.1#1");
-        assertThat(address.decision()).isEqualTo("DENY");
-        assertThat(address.decidedBy()).isEqualTo(IntentRules.UNLABELLED_VALUE);
+        assertThat(address.decision()).isEqualTo("REQUIRE_APPROVAL");
+        assertThat(address.decidedBy()).contains(IntentRules.UNLABELLED);
+        assertThat(address.card()).isEqualTo(HoldCard.UNLABELLED.name());
         assertThat(forward.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
 
         // Build order step 69: each company an open request didn't name would have been offered to the person to add,

@@ -53,8 +53,8 @@ class LabelCoverageReportTest {
     private static final String TENANT = "acme.example";
 
     private static final String TOOLS_SENTENCE = " While task checks are on, these tools are refused unless the person "
-            + "asked for something to be sent; even then each step waits for the person's approval, and one that would "
-            + "pass on an address, a destination, an account number or an amount of money is refused.";
+            + "asked for something to be sent; even then each step waits for the person's approval, and the person "
+            + "types again each address, destination, account number or amount of money it would pass on.";
     private static final String FIX = " To clear this, have an admin approve them on the dashboard's setup page, or "
             + "take them out of the agent's capability profile.";
 
@@ -267,8 +267,9 @@ class LabelCoverageReportTest {
         report().onReady();
         assertThat(warnings()).containsExactly("Agent 'research-assistant' (tenant 'acme.example') can use tools or "
                 + "skills not reviewed as they are now: billing.refund (no review). While task checks are on, these "
-                + "skills "
-                + "are refused." + FIX);
+                + "skills are refused unless the person asked for something to be sent; even then each handover waits "
+                + "for the person's approval, and the person types again each address, destination, account number or "
+                + "amount of money it would pass on." + FIX);
 
         logs.list.clear();
         tool("mail_forward", schema("to"));
@@ -277,7 +278,8 @@ class LabelCoverageReportTest {
         assertThat(warnings()).containsExactly("Agent 'billing-helper' (tenant 'acme.example') can use tools or "
                 + "skills not reviewed as they are now: mail_forward (no review), billing.refund (no review)."
                 + TOOLS_SENTENCE
-                + " These skills are refused." + FIX);
+                + " These skills are refused unless the person asked for something to be sent; even then each "
+                + "handover waits for the person's approval in the same way." + FIX);
     }
 
     @Test

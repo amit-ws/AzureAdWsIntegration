@@ -58,6 +58,8 @@ public final class Hop {
     private volatile String policyDecision;           // the policy answer (ALLOW, DENY, REQUIRE_APPROVAL), piece 13
     private volatile String decidedBy;                // ...and the rule ids or basis that decided it
     private volatile HoldOutcome holdOutcome;         // intent: what an approval hold made of this step (piece 13)
+    private volatile java.util.List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes =
+            java.util.List.of();                          // intent: the values its card asks to type again (step 87)
     private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
     private volatile UUID finishes;                   // the request this step's turn finishes (build order step 71)
     private volatile KeptAnswer keptAnswer;           // the approved call's kept answer it got (build order step 71)
@@ -243,6 +245,19 @@ public final class Hop {
 
     /** Set by the spine when a hold decided this step. */
     public void noteHoldOutcome(HoldOutcome outcome) { this.holdOutcome = outcome; }
+
+    /**
+     * Build order step 87: the values this step's inputs carry that the person types again on its card, as the facts
+     * found them; empty when none. In memory only, for the step's hold: never logged or stored.
+     */
+    public void noteRetypes(java.util.List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> values) {
+        this.retypes = values == null ? java.util.List.of() : java.util.List.copyOf(values);
+    }
+
+    /** The values this step's inputs carry that the person types again on its card (build order step 87). */
+    public java.util.List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes() {
+        return retypes;
+    }
 
     /**
      * Build order step 71: the request this step's turn finishes ("Finish the answer"), when its run is one that

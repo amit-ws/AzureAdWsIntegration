@@ -101,8 +101,9 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.LABEL_BROKEN, "The tool's review names an input the tool doesn't have."));
         e.add(yesNo(IntentFacts.TOOL_CHANGED, "The tool or skill was reviewed, but it changed since, beyond its "
                 + "wording, so it counts as not reviewed until an admin approves it again."));
-        e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs carry an email address, a phone "
-                + "number, a web link, an account number, an amount of money, or a recipient or destination, or couldn't be checked."));
+        e.add(yesNo(IntentFacts.UNLABELLED_VALUE, "An unreviewed tool whose inputs couldn't be checked, or carry an "
+                + "email address, a phone number, a web link, an account number, an amount of money, or a recipient "
+                + "or destination that can't all be typed again on a card."));
         e.add(yesNo(IntentFacts.INPUT_NOT_ALLOWED, "The step gives one of the tool's inputs a value its review "
                 + "doesn't allow: an input the review says must never be used, or a fixed input with another value."));
         e.add(yesNo(IntentFacts.UNCOVERED_INPUT, "The step uses an input of a reviewed tool that the review doesn't "
@@ -111,9 +112,13 @@ public final class IntentValueCatalog {
                 + "an email address, a phone number, a web link, an account number or a destination the request "
                 + "doesn't include, an amount of money a request that changes something doesn't allow, or text too "
                 + "large or too deeply encoded to check. The person is asked first."));
-        e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that nobody marked as acting only "
-                + "through the gateway, or that is unreviewed, or would change or send something, or whose message "
-                + "carries an address the request doesn't include or can't be checked."));
+        e.add(yesNo(IntentFacts.HANDOVER, "A step handed to another assistant that can't run and can't wait for the "
+                + "person: its message can't be checked or carries values that can't all be typed again; it goes to "
+                + "a marked assistant with an address the request doesn't include; or nobody reviewed it and the "
+                + "person didn't ask for something to be sent."));
+        e.add(yesNo(IntentFacts.HANDOVER_ASK, "A step handed to another assistant that waits for the person: the "
+                + "assistant isn't marked as acting only through the gateway, or the step changes or sends something, "
+                + "or nobody reviewed it. The card shows the exact message."));
         e.add(new Entry(IntentFacts.HANDOVER_VALUES, TEXT, List.of(IntentFacts.Values.NOTHING_CARRIED),
                 "For a step handed to a marked assistant: the other values its message carries that the request "
                         + "doesn't include, in plain words and counts, such as \"1 amount of money\"; \""

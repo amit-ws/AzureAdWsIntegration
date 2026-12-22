@@ -302,6 +302,8 @@ class ApprovalServiceTest {
         tree.remove("label");
         tree.remove("add"); // a hold made before build order step 69 has no value-to-add field
         ((ObjectNode) tree.get("flags")).remove("pastedValue"); // nor, before build order step 74, a pasted-value flag
+        tree.remove("retypes"); // nor, before build order step 87, values to type again
+        ((ObjectNode) tree.get("actor")).remove("workload"); // or the asking agent's own identity
         tree.put("v", 1);
         String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
         rows.get(old).setHoldJson(json);
@@ -718,6 +720,105 @@ class ApprovalServiceTest {
         assertThat(service.approve(person, plain.toString(), "anything", Instant.now()).status()).isEqualTo(200);
         assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("10.0")
                 || e.getFormattedMessage().contains("anything"));
+    }
+
+    // ── Build order step 87: work handed to another agent ──────────────────────────────────────────────────
+
+    private static final String REFUND_MESSAGE = "Refund EUR 1,500.00 to account GB82 WEST 1234 5698 7654 32 for "
+            + "order 1042";
+
+    /** Work handed to another agent, held with each value its message carries for the person to type again. */
+    private UUID handoverHold(Map<String, Object> args) {
+        Hop h = hop(CapabilityType.SKILL, "refunds.refund", args);
+        com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retypes r =
+                new com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner(65_536, null).retypes(args,
+                        TestKinds.finance(),
+                        com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.RequestValues.NONE);
+        assertThat(r.typable()).isTrue();
+        h.noteRetypes(r.values());
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("billing")
+                .action("skillInvocation").resourceType("Skill").resourceName("refunds.refund").serverName("news")
+                .arguments(args).actChain(chain("billing", true).toClaim())
+                .customAttributes(facts("HANDOVER", IntentFacts.HANDOVER_ASK)).build();
+        HoldOutcome o = holds.hold(new HoldRequest(h, chain("billing", true), TENANT, "A2A", AGENT_ID, "session-1",
+                "corr-held", "billing", pdp, PolicyEvaluationResult.requireApproval(Set.of(IntentRules.HANDOVER_ASK),
+                1L), 3, false, null));
+        assertThat(o.holdId()).as(o.result().name()).isNotNull();
+        return o.holdId();
+    }
+
+    @Test
+    @DisplayName("Build order step 87: a held handover's card shows the exact message and a box for each value in it "
+            + "to type again; a tool's card shows neither")
+    void handoverCard() {
+        UUID id = handoverHold(new HashMap<>(Map.of("input", REFUND_MESSAGE)));
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("id", id.toString()).containsEntry("message", REFUND_MESSAGE)
+                .containsEntry("title", "This hands your request to another assistant");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> boxes = (List<Map<String, Object>>) card.get("retypeValues");
+        assertThat(boxes).extracting(b -> b.get("what")).containsExactlyInAnyOrder("an amount of money",
+                "an account number");
+        assertThat(boxes).allSatisfy(b -> assertThat(b).containsOnlyKeys("what"));
+        assertThat(boxes.toString()).as("a box never shows its value").doesNotContainIgnoringCase("gb82")
+                .doesNotContain("1,500").doesNotContain("150000");
+
+        rows.clear();
+        quoteHold();
+        assertThat(onlyCard()).containsEntry("message", null).containsEntry("retypeValues", null);
+    }
+
+    @Test
+    @DisplayName("Build order step 87: a held handover runs only once each value is typed again, in its box: missing, "
+            + "blank, too few or different is refused and nothing runs; the run hands the same message to the same "
+            + "agent's skill")
+    void handoverRetypes() {
+        UUID id = handoverHold(new HashMap<>(Map.of("input", REFUND_MESSAGE)));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> boxes = (List<Map<String, Object>>) onlyCard().get("retypeValues");
+        List<String> right = boxes.stream().map(b -> "an amount of money".equals(b.get("what")) ? "EUR 1500"
+                : "gb82west12345698765432").toList();
+        List<String> wrongAccount = boxes.stream().map(b -> "an amount of money".equals(b.get("what")) ? "1,500.00"
+                : "GB82 WEST 1234 5698 7654 33").toList();
+        List<Hop> ran = new ArrayList<>();
+        doAnswer(inv -> {
+            BooleanSupplier claim = inv.getArgument(2);
+            Hop hop = inv.getArgument(1);
+            if (!claim.getAsBoolean()) {
+                return ApprovedRun.notClaimed("corr-run", "trace-held");
+            }
+            ran.add(hop);
+            hop.markDispatched();
+            return new ApprovedRun(ApprovedRun.Outcome.DONE, "DONE", "what happened", false, ok(), "corr-run",
+                    "trace-held");
+        }).when(orchestrator).runApproved(any(), any(), any());
+
+        ApprovalService.Reply missing = approve(id);
+        assertThat(missing.status()).isEqualTo(422);
+        assertThat(missing.body()).containsEntry("error", ApprovalService.RETYPE_EACH).containsEntry("stillWaiting",
+                true);
+        assertThat(service.approve(person, id.toString(), null, List.of(right.get(0)), Instant.now()).status())
+                .as("too few").isEqualTo(422);
+        assertThat(service.approve(person, id.toString(), null, List.of(right.get(0), " "), Instant.now()).status())
+                .as("a blank box").isEqualTo(422);
+        ApprovalService.Reply wrong = service.approve(person, id.toString(), null, wrongAccount, Instant.now());
+        assertThat(wrong.status()).isEqualTo(422);
+        assertThat(wrong.body()).containsEntry("error", "That doesn't match the account number in this step. Nothing "
+                + "was run.").containsEntry("stillWaiting", true);
+        assertThat(service.approve(person, id.toString(), null, List.of(right.get(1), right.get(0)), Instant.now())
+                .status()).as("the right values in the wrong boxes").isEqualTo(422);
+        assertThat(status(id)).isEqualTo(HoldStatus.PENDING);
+        assertThat(ran).isEmpty();
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("7654"));
+
+        ApprovalService.Reply done = service.approve(person, id.toString(), null, right, Instant.now());
+        assertThat(done.status()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+        assertThat(ran).singleElement().satisfies(h -> {
+            assertThat(h.capabilityType()).isEqualTo(CapabilityType.SKILL);
+            assertThat(h.publicName()).isEqualTo("refunds.refund");
+            assertThat(h.arguments()).isEqualTo(Map.of("input", REFUND_MESSAGE));
+        });
     }
 
     @Test

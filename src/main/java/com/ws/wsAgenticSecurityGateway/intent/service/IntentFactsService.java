@@ -796,7 +796,8 @@ public class IntentFactsService {
                         ValueScan.Result scan, boolean unlabelledValue, String loopKey, boolean marksOutsideContent,
                         MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue,
                         List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
-                        List<String> unasked, FreeText freeText) {
+                        List<String> unasked, FreeText freeText, boolean handoverAsk,
+                        MessageScanner.Retypes retypes) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
@@ -811,13 +812,18 @@ public class IntentFactsService {
         Map<String, String> called = label != null ? called(label.targets(hop.arguments()), kinds) : Map.of();
 
         // A tool nobody reviewed (no label, or one naming inputs the tool doesn't have) may change or send anything: it
-        // counts as both (M1). EFFECT still reports what a label says. A step for another agent that is unreviewed, or
-        // would change or send something, is a handover, which can't be approved yet. Work handed to an agent runs only
-        // when two admins marked the agent as acting only through the gateway, which checks every step it takes (build
-        // order step 39); otherwise it is refused too.
+        // counts as both (M1). EFFECT still reports what a label says. Work handed to an agent two admins marked as
+        // acting only through the gateway, which checks every step it takes (build order step 39), runs as it is.
+        // Build order step 87: any other handover waits for the person, on a card showing the exact message: work for
+        // an agent nobody marked, a change or a send handed to any agent, and a step for another agent nobody reviewed,
+        // which counts as both a change and a send, as such a tool does, so it is refused unless the person asked for
+        // something to be sent.
         boolean unknownTool = unlabelled && type == CapabilityType.TOOL;
+        boolean unknownSkill = unlabelled && type == CapabilityType.SKILL;
         boolean unmarked = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
                 && !marked.getAsBoolean();
+        boolean heldHandover = type == CapabilityType.SKILL
+                && (unknownSkill || unmarked || effect == ToolEffect.WRITE || effect == ToolEffect.SEND);
         // A handover that may run, to an agent marked as acting only through the gateway, is read for what its message
         // carries (build order step 63): an address the request doesn't have, or a message too large or too deeply
         // encoded to check, makes it a handover that can't run; so does, in a request that changes something, an amount
@@ -827,9 +833,15 @@ public class IntentFactsService {
         MessageScanner.Result carried = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
                 && !unmarked ? messageScanner.scan(hop.arguments(), kinds, requestValues(spec, envelope, kinds))
                 : MessageScanner.Result.NONE;
-        boolean handover = type == CapabilityType.SKILL
-                && (unlabelled || effect == ToolEffect.WRITE || effect == ToolEffect.SEND || unmarked
-                || carried.refused());
+        // A handover that waits shows the person each value its message carries that the request lacks (every value,
+        // for a step nobody reviewed), to type again; a message too large or too deeply encoded to check, or carrying
+        // values that can't all be typed again, can't wait for them and is refused.
+        MessageScanner.Retypes handed = heldHandover ? messageScanner.retypes(hop.arguments(), kinds,
+                unknownSkill ? MessageScanner.RequestValues.NONE : requestValues(spec, envelope, kinds))
+                : MessageScanner.Retypes.NONE;
+        boolean handover = type == CapabilityType.SKILL && (heldHandover
+                ? !handed.typable() || unknownSkill && !spec.sendAsked() : carried.refused());
+        boolean handoverAsk = heldHandover && !handover;
         boolean sends = effect == ToolEffect.SEND || unknownTool;
         boolean changes = effect == ToolEffect.WRITE || unknownTool;
 
@@ -844,8 +856,15 @@ public class IntentFactsService {
                 addLimit)
                 : OffTask.ON;
 
-        // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing.
+        // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing. Build order step 87: what it
+        // would pass on is typed again on its card, every value of it; inputs too large or too deeply encoded to check,
+        // or values that can't all be typed again, are refused.
         ValueScan.Result scan = unknownTool ? valueScan.scan(hop.arguments()) : ValueScan.Result.NONE;
+        MessageScanner.Retypes passed = unknownTool && scan.flagged() && !scan.overLimit()
+                ? messageScanner.retypes(hop.arguments(), kinds, MessageScanner.RequestValues.NONE)
+                : MessageScanner.Retypes.NONE;
+        boolean unlabelledValue = unknownTool && scan.flagged()
+                && (scan.overLimit() || !passed.typable() || passed.values().isEmpty());
         Clause.Mood mood = mood(changes, sends, unlabelled, label, hop.arguments(), called, spec, kinds);
         // Build order step 74: a value the person confirms on the card that they didn't type, in a message with pasted
         // text in it. A broken label's values can't be told, and an unreviewed tool's card has no value to type.
@@ -878,10 +897,10 @@ public class IntentFactsService {
                 : FreeText.NONE;
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
-                changes && spec.mode() == TaskMode.WRITE, sends, scan, unknownTool && scan.flagged(),
+                changes && spec.mode() == TaskMode.WRITE, sends, scan, unlabelledValue,
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
-                notAllowed, outsideScope, unasked, freeText);
+                notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed);
     }
 
     /**
@@ -1116,6 +1135,8 @@ public class IntentFactsService {
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.addedCount());
         facts.put(IntentFacts.ADD_OFFERED, addOffered);
         facts.put(IntentFacts.HANDOVER, s.handover());
+        facts.put(IntentFacts.HANDOVER_ASK, s.handoverAsk()); // build order step 87
+        hop.noteRetypes(s.handover() || s.unlabelledValue() ? List.of() : s.retypes().values());
         facts.put(IntentFacts.HANDOVER_VALUES, s.carried().carried());
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
         facts.put(IntentFacts.INPUT_NOT_ALLOWED, !s.notAllowed().isEmpty()); // build order step 83
@@ -1125,7 +1146,7 @@ public class IntentFactsService {
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
                 s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed(), s.outsideScope(),
-                s.unasked(), s.freeText()), words);
+                s.unasked(), s.freeText(), s.handoverAsk(), s.retypes()), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1835,7 +1856,7 @@ public class IntentFactsService {
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInReadOnly,
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
                        Clause.Mood mood, List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
-                       List<String> unasked, FreeText freeText) {
+                       List<String> unasked, FreeText freeText, boolean handoverAsk, MessageScanner.Retypes retypes) {
     }
 
     /**
@@ -1890,15 +1911,16 @@ public class IntentFactsService {
             return words.reason(ReasonCode.SAME_CALL_REPEATED, fills("count", properties.getLoopCap()));
         }
         if (w.handover()) {
+            // What the message carries (build order step 63): unchecked first, as nothing about it is known then.
+            if (w.carried().unchecked() || w.retypes().unchecked()) {
+                return words.reason(ReasonCode.HANDOVER_UNCHECKED);
+            }
             if (w.unlabelled()) {
+                // Build order step 87: nobody reviewed it, and the person didn't ask for anything to be sent.
                 return words.reason(w.toolChanged() ? ReasonCode.HANDOVER_CHANGED : ReasonCode.HANDOVER_NOT_REVIEWED);
             }
-            if (w.unmarked()) {
-                return words.reason(ReasonCode.HANDOVER_UNMARKED);
-            }
-            // What the message carries (build order step 63): unchecked first, as nothing about it is known then.
-            if (w.carried().unchecked()) {
-                return words.reason(ReasonCode.HANDOVER_UNCHECKED);
+            if (!w.retypes().typable()) {
+                return words.reason(ReasonCode.HANDOVER_CANT_RETYPE); // a handover that would wait (step 87)
             }
             if (!w.carried().addresses().isEmpty()) {
                 return words.reason(ReasonCode.HANDOVER_ADDRESS, fills("kinds", kinds(w.carried().addresses())));
@@ -1906,7 +1928,15 @@ public class IntentFactsService {
             if (w.carried().amountRefused()) {
                 return words.reason(ReasonCode.HANDOVER_AMOUNT);
             }
-            return words.reason(ReasonCode.HANDOVER_CHANGE_OR_SEND);
+            return words.reason(ReasonCode.HANDOVER_CANT_RETYPE);
+        }
+        if (w.handoverAsk()) {
+            // Build order step 87: a handover waiting for the person says why it waits, first.
+            if (w.unlabelled()) {
+                return words.reason(w.toolChanged() ? ReasonCode.HANDOVER_ASK_CHANGED
+                        : ReasonCode.HANDOVER_ASK_NOT_REVIEWED);
+            }
+            return words.reason(w.unmarked() ? ReasonCode.HANDOVER_UNMARKED : ReasonCode.HANDOVER_CHANGE_OR_SEND);
         }
         if (w.unlabelledValue()) {
             return w.scan().overLimit()

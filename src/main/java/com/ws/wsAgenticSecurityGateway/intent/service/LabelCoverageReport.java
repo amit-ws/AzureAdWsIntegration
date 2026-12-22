@@ -35,10 +35,11 @@ import java.util.UUID;
  * Which tools and skills granted to an agent nobody has reviewed as they are now (M1): at startup, and again whenever
  * grants, the registered tools or the labels change. A tool or skill with no label, with a label that no longer fits
  * the tool, or that changed beyond wording since its label was approved (build order step 41) counts as unreviewed;
- * while task checks are on, such a tool is refused unless the person asked for something to be sent (and even then it
- * waits for the person, and is refused when it would pass on an address or an amount), and such a skill
- * is refused. So is a prompt or resource nobody reviewed (build order step 85: only tool calls can wait for a person
- * for now). The report says so before anyone meets it.
+ * while task checks are on, such a tool or skill is refused unless the person asked for something to be sent (and even
+ * then it waits for the person, who types again each address, destination, account number or amount of money it would
+ * pass on: build order step 87; one passing on more than can be checked is refused). So is a prompt or resource nobody
+ * reviewed (build order step 85: prompts and resources can't wait for a person for now). The report says so before
+ * anyone meets it.
  *
  * <p>Advisory only: it changes no decision, and runs whatever the intent setting is. A re-run is logged only when its
  * result changed, so a server that reconnects doesn't repeat it. Never throws.
@@ -283,15 +284,20 @@ public class LabelCoverageReport {
             StringBuilder text = new StringBuilder();
             if (!g.tools().isEmpty()) {
                 text.append(" While task checks are on, these tools are refused unless the person asked for something "
-                        + "to be sent; even then each step waits for the person's approval, and one that would pass on "
-                        + "an address, a destination, an account number or an amount of money is refused.");
+                        + "to be sent; even then each step waits for the person's approval, and the person types again "
+                        + "each address, destination, account number or amount of money it would pass on.");
             }
             if (!g.skills().isEmpty()) {
-                text.append(g.tools().isEmpty() ? " While task checks are on, these skills are refused."
-                        : " These skills are refused.");
+                // Build order step 87: work handed to another agent waits for the person the same way.
+                text.append(g.tools().isEmpty() ? " While task checks are on, these skills are refused unless the "
+                        + "person asked for something to be sent; even then each handover waits for the person's "
+                        + "approval, and the person types again each address, destination, account number or amount "
+                        + "of money it would pass on."
+                        : " These skills are refused unless the person asked for something to be sent; even then each "
+                        + "handover waits for the person's approval in the same way.");
             }
             if (!g.reads().isEmpty()) {
-                // Build order step 85: only tool calls can wait for a person for now.
+                // Build order step 85: prompts and resources can't wait for a person for now.
                 items.addAll(g.reads());
                 text.append(g.tools().isEmpty() && g.skills().isEmpty()
                         ? " While task checks are on, these prompts and resources are refused."

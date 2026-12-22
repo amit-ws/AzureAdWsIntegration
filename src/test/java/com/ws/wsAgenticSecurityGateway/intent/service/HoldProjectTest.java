@@ -242,8 +242,20 @@ class HoldProjectTest {
             h.setIntentReservation(null);
             return t.asked(h, t.facts(IntentFacts.CHANGE_IN_READ_ONLY));
         }, HoldOutcome.Result.NO_TASK, null);
-        agrees("an agent skill", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.SKILL, "news.sentiment",
-                args("input", "x")), t.facts()), HoldOutcome.Result.NOT_HOLDABLE, null);
+        // Build order step 87: work handed to another agent waits like a tool call; a prompt still can't.
+        agrees("work handed to another agent", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.SKILL,
+                "news.sentiment", args("input", "x")), t.facts()), HoldOutcome.Result.HELD, HoldCard.POLICY);
+        agrees("a handover asked by the handover rule", t -> { }, (t, mode) -> t.asked(t.hop(mode,
+                CapabilityType.SKILL, "refunds.refund", args("input", "refund order 1042")),
+                t.facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK), HoldOutcome.Result.HELD,
+                HoldCard.HANDOVER);
+        agrees("a handover a Watch only step already sent", t -> t.service.noteWatchSent(t.hop(IntentMode.WATCH,
+                CapabilityType.SKILL, "refunds.refund", args("input", "refund order 1042")), null),
+                (t, mode) -> t.asked(t.hop(mode, CapabilityType.SKILL, "refunds.refund",
+                        args("input", "refund order 1042")), t.facts(IntentFacts.HANDOVER_ASK),
+                        IntentRules.HANDOVER_ASK), HoldOutcome.Result.ALREADY_HANDLED, null);
+        agrees("a prompt", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.PROMPT, "brief",
+                args("symbol", "x")), t.facts()), HoldOutcome.Result.NOT_HOLDABLE, null);
         agrees("too large to hold", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.TOOL, ORDER,
                 args("symbol", "x".repeat(70_000))), t.facts(IntentFacts.CHANGE_IN_READ_ONLY)),
                 HoldOutcome.Result.TOO_LARGE, null);

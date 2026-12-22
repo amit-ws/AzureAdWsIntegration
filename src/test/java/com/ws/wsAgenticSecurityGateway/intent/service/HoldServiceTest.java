@@ -676,9 +676,9 @@ class HoldServiceTest {
     }
 
     @Test
-    @DisplayName("an agent-to-agent step, prompt or resource can't be held in the MVP: refused (-33003)")
+    @DisplayName("a prompt or resource can't be held for now: refused (-33003)")
     void notHoldable() {
-        for (CapabilityType type : List.of(CapabilityType.SKILL, CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
+        for (CapabilityType type : List.of(CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
             HoldOutcome o = service.hold(request(hop(type, "x", args("input", "y")), facts(IntentFacts.UNLABELLED)));
             assertThat(o.result()).as(type.name()).isEqualTo(HoldOutcome.Result.NOT_HOLDABLE);
             assertThat(o.waiting()).isFalse();
@@ -692,27 +692,107 @@ class HoldServiceTest {
     void notHoldableWords() {
         Map<String, Object> changed = facts(IntentFacts.UNLABELLED, IntentFacts.TOOL_CHANGED);
         assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), facts(IntentFacts.UNLABELLED),
-                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this prompt yet, and only tool calls "
-                + "can wait for a person's approval for now, so it was not fetched.");
+                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this prompt yet, and prompts can't "
+                + "wait for a person's approval for now, so it was not fetched.");
         assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), changed, IntentRules.UNLABELLED))
-                .detail()).isEqualTo("This prompt changed since it was reviewed, and only tool calls can wait for a "
+                .detail()).isEqualTo("This prompt changed since it was reviewed, and prompts can't wait for a "
                 + "person's approval for now, so it was not fetched.");
         assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), facts(IntentFacts.UNLABELLED),
-                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this resource yet, and only tool "
-                + "calls can wait for a person's approval for now, so it was not read.");
+                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this resource yet, and resources "
+                + "can't wait for a person's approval for now, so it was not read.");
         assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), changed, IntentRules.UNLABELLED))
-                .detail()).isEqualTo("This resource changed since it was reviewed, and only tool calls can wait for a "
+                .detail()).isEqualTo("This resource changed since it was reviewed, and resources can't wait for a "
                 + "person's approval for now, so it was not read.");
         assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), facts(), "ask-rule")).detail())
-                .isEqualTo("This prompt needs a person's approval, and only tool calls can wait for one for now, so "
+                .isEqualTo("This prompt needs a person's approval, and prompts can't wait for one for now, so "
                         + "it was not fetched.");
         assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), facts(), "ask-rule")).detail())
-                .isEqualTo("This resource needs a person's approval, and only tool calls can wait for one for now, so "
+                .isEqualTo("This resource needs a person's approval, and resources can't wait for one for now, so "
                         + "it was not read.");
-        assertThat(service.hold(request(hop(CapabilityType.SKILL, "x", args("input", "y")),
-                facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED)).detail())
-                .as("an agent-to-agent step keeps its words").isEqualTo(HoldService.NOT_HOLDABLE);
         assertThat(store.created).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 87: work handed to another agent waits for the person: its exact message is held, "
+            + "with the values to type again and the asking agent's own identity; the same handover again is the "
+            + "same hold, and its identity is a handover's, never a tool call's")
+    void handoverHeld() {
+        RequestContext asked = new RequestContext(null, null, key -> com.ws.wsAgenticSecurityGateway.orchestration
+                .model.RequestAttributeKeys.PRESENTER_WORKLOAD.equals(key) ? "spiffe://demo/billing" : null);
+        Hop h = new Hop(CapabilityType.SKILL, "billing.refund", args("input", "refund to pay@evil.example"), null,
+                asked);
+        Hop plain = hop(CapabilityType.SKILL, "billing.refund", args("input", "refund to pay@evil.example"));
+        for (Hop each : List.of(h, plain)) {
+            each.resolve("server", "billing.refund");
+            each.setTraceId("trace-1");
+            each.setTaskRef(new TaskRef(taskId, S256));
+            each.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false,
+                    "billing.refund", envelope));
+            each.noteRetypes(List.of(new com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype("EMAIL",
+                    "pay@evil.example", "an email address")));
+        }
+        HoldOutcome o = service.hold(request(h, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(o.waiting()).isTrue();
+        assertThat(store.created).hasSize(1);
+        NewHold held = lastCreated();
+        assertThat(held.capabilityType()).isEqualTo("SKILL");
+        assertThat(held.card()).isEqualTo(HoldCard.HANDOVER);
+        assertThat(held.argsJson()).contains("pay@evil.example");
+        assertThat(held.callMac()).isNotNull();
+        assertThat(held.workload()).isEqualTo("spiffe://demo/billing");
+        assertThat(held.retypes()).extracting(t -> t.kind() + "|" + t.words()).containsExactly(
+                "EMAIL|an email address");
+        assertThat(held.retypeArg()).as("a handover's values are typed again on their own boxes").isNull();
+
+        HoldOutcome again = service.hold(request(plain, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK));
+        assertThat(again.result()).as("the same handover again").isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(again.holdId()).isEqualTo(o.holdId());
+        assertThat(store.created).hasSize(1);
+
+        HoldOutcome tool = holdTool("billing.refund", args("input", "refund to pay@evil.example"));
+        assertThat(tool.holdId()).as("a tool call with the same name and values is another call")
+                .isNotEqualTo(o.holdId());
+        assertThat(lastCreated().workload()).as("no identity proved, none recorded").isNull();
+        assertThat(lastCreated().retypes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 87: the agent that handed work over reads its waiting handover on its own identity, "
+            + "in its tenant; any other agent, tenant, an edited card or a tool call's card reads as no such task")
+    void handoverForItsAgentOnly() {
+        RequestContext asked = new RequestContext(null, null, key -> com.ws.wsAgenticSecurityGateway.orchestration
+                .model.RequestAttributeKeys.PRESENTER_WORKLOAD.equals(key) ? "spiffe://demo/billing" : null);
+        Hop h = new Hop(CapabilityType.SKILL, "billing.refund", args("input", "refund order 1042"), null, asked);
+        Hop tool = new Hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 5), null,
+                asked);
+        for (Hop each : List.of(h, tool)) {
+            each.resolve("server", each.publicName());
+            each.setTraceId("trace-1");
+            each.setTaskRef(new TaskRef(taskId, S256));
+            each.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false,
+                    each.publicName(), envelope));
+        }
+        UUID id = service.hold(request(h, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK)).holdId();
+        UUID toolId = service.hold(request(tool, facts(), "ask-rule")).holdId();
+        assertThat(id).isNotNull();
+        assertThat(toolId).isNotNull();
+
+        assertThat(service.handoverFor(id, TENANT, "spiffe://demo/billing")).hasValueSatisfying(s ->
+                assertThat(s.id()).isEqualTo(id));
+        assertThat(service.handoverFor(id, TENANT, "spiffe://demo/refunds")).as("another agent").isEmpty();
+        assertThat(service.handoverFor(id, "other.tenant", "spiffe://demo/billing")).as("another tenant").isEmpty();
+        assertThat(service.handoverFor(id, TENANT, " ")).isEmpty();
+        assertThat(service.handoverFor(id, TENANT, null)).isEmpty();
+        assertThat(service.handoverFor(null, TENANT, "spiffe://demo/billing")).isEmpty();
+        assertThat(service.handoverFor(UUID.randomUUID(), TENANT, "spiffe://demo/billing")).isEmpty();
+        assertThat(service.handoverFor(toolId, TENANT, "spiffe://demo/billing")).as("a tool call's card").isEmpty();
+        store.edited.add(id);
+        assertThat(service.handoverFor(id, TENANT, "spiffe://demo/billing")).as("an edited card").isEmpty();
+        store.edited.remove(id);
+        store.failVerify = new IllegalStateException("db down");
+        assertThat(service.handoverFor(id, TENANT, "spiffe://demo/billing")).as("never throws").isEmpty();
+        store.failVerify = null;
     }
 
     // ── The "continue?" question ──────────────────────────────────────────────────────────────────────────

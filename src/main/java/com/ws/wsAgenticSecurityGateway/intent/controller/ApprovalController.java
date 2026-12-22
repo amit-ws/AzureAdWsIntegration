@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -33,7 +34,8 @@ import java.util.Map;
  * <ul>
  *   <li>{@code GET /api/approvals}: the waiting actions;</li>
  *   <li>{@code GET /api/approvals/{id}}: where one action is now;</li>
- *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks): run it once;</li>
+ *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks, and
+ *   {@code {"retypedValues": ["...", ...]}} for each box a held handover's card shows, in its order): run it once;</li>
  *   <li>{@code POST /api/approvals/{id}/reject}: decline it;</li>
  *   <li>{@code POST /api/approvals/{id}/continue}: allow more steps (and run the waiting one);</li>
  *   <li>{@code POST /api/approvals/{id}/stop}: stop the request.</li>
@@ -88,7 +90,11 @@ public class ApprovalController {
         if (retyped == null && body != null && body.get("retyped") != null) {
             return badRequest();
         }
-        return reply(approvals.approve(who.person(), id, retyped, now));
+        List<String> retypedValues = retypedValues(body);
+        if (retypedValues == null) {
+            return badRequest(VALUES_NOT_TEXT);
+        }
+        return reply(approvals.approve(who.person(), id, retyped, retypedValues, now));
     }
 
     @PostMapping("/{id}/reject")
@@ -161,13 +167,45 @@ public class ApprovalController {
     }
 
     /** The re-typed value, when it's a string (of any length: the service checks it); null when absent or not text. */
+    /** The most values typed again one answer may carry (build order step 87). */
+    static final int MAX_RETYPED_VALUES = 8;
+
+    /**
+     * Build order step 87: the values a held handover's card asks the person to type again, in its order: none when
+     * the answer carries none; null when they aren't a short list of text.
+     */
+    static List<String> retypedValues(Map<String, Object> body) {
+        Object v = body != null ? body.get("retypedValues") : null;
+        if (v == null) {
+            return List.of();
+        }
+        if (!(v instanceof List<?> list) || list.size() > MAX_RETYPED_VALUES) {
+            return null;
+        }
+        List<String> out = new java.util.ArrayList<>();
+        for (Object o : list) {
+            if (!(o instanceof String s) || s.length() > 256) {
+                return null;
+            }
+            out.add(s);
+        }
+        return List.copyOf(out);
+    }
+
     private static String retyped(Map<String, Object> body) {
         return body != null && body.get("retyped") instanceof String s ? s : null;
     }
 
     private static ResponseEntity<Map<String, Object>> badRequest() {
+        return badRequest("The re-typed value must be text.");
+    }
+
+    /** Build order step 87: what the person typed in a handover card's boxes isn't a short list of short text. */
+    static final String VALUES_NOT_TEXT = "Each value typed again must be short text, one for each box on the card.";
+
+    private static ResponseEntity<Map<String, Object>> badRequest(String error) {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("error", "The re-typed value must be text.");
+        body.put("error", error);
         return ResponseEntity.badRequest().body(body);
     }
 

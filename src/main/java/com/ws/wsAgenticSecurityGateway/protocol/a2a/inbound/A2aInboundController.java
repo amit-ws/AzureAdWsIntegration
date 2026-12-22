@@ -14,6 +14,8 @@ import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorChecks;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.wire.A2aRoleWire;
 import com.ws.wsAgenticSecurityGateway.security.TenantResolver;
 import com.ws.wsAgenticSecurityGateway.security.AgentAssertionVerifier;
@@ -36,6 +38,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 
 /**
  * The A2A inbound boundary — the agent→agent analogue of the MCP inbound facade. Serves the gateway's Agent
@@ -54,6 +58,10 @@ import java.util.Map;
 public class A2aInboundController {
 
     private static final String METHOD_MESSAGE_SEND = "message/send";
+    /** Build order step 87: an agent reads its waiting handover. */
+    private static final String METHOD_TASKS_GET = "tasks/get";
+    /** The A2A error for a task the caller can't see: none, or not theirs. */
+    static final int TASK_NOT_FOUND = -32001;
 
     private final HopOrchestrator hopOrchestrator;
     private final A2aAgentCardService agentCardService;
@@ -65,6 +73,14 @@ public class A2aInboundController {
     private final ClientAddress clientAddress;
     private final DoorChecks doorChecks;
     private final DoorRefusalSteps doorSteps;
+    /** Build order step 87: waiting handovers, for the agent that asked to read them. */
+    private volatile HoldService holds;
+
+    /** Optional, so the tests that build this door without the intent services still work. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHoldService(HoldService holds) {
+        this.holds = holds;
+    }
 
     public A2aInboundController(HopOrchestrator hopOrchestrator,
                                A2aAgentCardService agentCardService,
@@ -155,6 +171,13 @@ public class A2aInboundController {
                     METHOD_MESSAGE_SEND.equals(method) ? handoverSkill(envelope) : null);
             if (refused != null) {
                 return refused;
+            }
+            if (presenterId != null) {
+                // Build order step 87: the calling agent's own verified identity, for a handover that waits.
+                request.setAttribute(A2aRequestContextFactory.PRESENTER_ATTR, presenterId);
+            }
+            if (METHOD_TASKS_GET.equals(method)) {
+                return taskGet(envelope, idNode, presenterId, tenantDecision.tenant());
             }
             if (presenter != null) {
                 // The delegated OBO carries no roles/groups; the calling agent's OWN verified assertion supplies
@@ -256,6 +279,34 @@ public class A2aInboundController {
                 MDC.remove("traceId");
             }
         }
+    }
+
+    /**
+     * Build order step 87: an agent reads its waiting handover, on its own credential: the task it was given when the
+     * work waited for the person, only to the agent that handed it over, in the same tenant. Any other task is not
+     * found, whoever asks.
+     */
+    private String taskGet(JsonNode envelope, JsonNode idNode, String presenterId, String tenant) throws Exception {
+        String id = envelope.path("params").path("id").asText("");
+        UUID holdId = null;
+        try {
+            holdId = id.length() == 36 ? UUID.fromString(id) : null;
+        } catch (IllegalArgumentException e) {
+            holdId = null;
+        }
+        HoldService h = holds;
+        Optional<StoredHold> found = h == null || holdId == null || presenterId == null || tenant == null
+                ? Optional.empty() : h.handoverFor(holdId, tenant, presenterId);
+        if (found.isEmpty()) {
+            log.info("A2A tasks/get: no task of the caller's under the id asked for");
+            return jsonRpcError(idNode, TASK_NOT_FOUND, "Task not found");
+        }
+        Task task = A2aMessageMapper.handoverTask(found.get(), java.time.Instant.now());
+        // A task read answers with the task itself (A2A's GetTask returns a Task), not the {"task": ...} wrapper a sent
+        // message's answer uses.
+        JsonNode written = objectMapper.readTree(JsonUtil.toJson(task));
+        JsonNode inner = written.has("task") ? written.get("task") : written;
+        return jsonRpcResult(idNode, objectMapper.writeValueAsString(inner));
     }
 
     /** A handover the door was asked for: the skill it names, or null when it names none. */

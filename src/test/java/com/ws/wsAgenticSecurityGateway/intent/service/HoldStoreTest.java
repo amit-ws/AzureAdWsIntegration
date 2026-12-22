@@ -300,6 +300,32 @@ class HoldStoreTest {
                 new com.fasterxml.jackson.databind.ObjectMapper().readTree(row(a).getHoldJson());
         assertThat(tree.get("v").intValue()).isEqualTo(HoldStore.FORMAT_VERSION);
         assertThat(tree.has("label")).as("a hold now records the label it was checked with").isTrue();
+        // Build order step 87: a hold made before then never recorded a value to type again, nor the asking agent's
+        // own identity. It reads as recording neither.
+        assertThat(tree.has("retypes")).isTrue();
+        assertThat(tree.get("actor").has("workload")).isTrue();
+        com.fasterxml.jackson.databind.node.ObjectNode fourth = tree.deepCopy();
+        fourth.put("v", HoldStore.FOURTH_FORMAT);
+        reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a format 4 hold never records a value to type again")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        fourth.remove("retypes");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) fourth.get("actor")).remove("workload");
+        reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a hold made before step 87 still reads")
+                .isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.verify(a).hold().envelope().retypes()).isEmpty();
+        assertThat(store.verify(a).hold().envelope().actor().workload()).isNull();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) fourth.get("actor")).putNull("workload");
+        reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a format 4 hold never records the asking agent's own identity")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        fourth.put("v", HoldStore.FORMAT_VERSION);
+        reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
+        assertThat(store.verify(a).result()).as("a format 5 hold always lists its values to type again")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        tree.remove("retypes");
+        ((com.fasterxml.jackson.databind.node.ObjectNode) tree.get("actor")).remove("workload");
         // Build order step 74: a hold made before then never flagged a pasted value. It reads as flagging none.
         com.fasterxml.jackson.databind.node.ObjectNode third = tree.deepCopy();
         third.put("v", HoldStore.THIRD_FORMAT);
@@ -311,7 +337,7 @@ class HoldStoreTest {
         assertThat(store.verify(a).result()).as("a hold made before step 74 still reads")
                 .isEqualTo(HoldCheck.Result.VALID);
         assertThat(store.verify(a).hold().envelope().flags().pastedValue()).isFalse();
-        third.put("v", HoldStore.FORMAT_VERSION);
+        third.put("v", HoldStore.FOURTH_FORMAT);
         reseal(a, new String(CanonicalJson.bytes(third), java.nio.charset.StandardCharsets.UTF_8));
         assertThat(store.verify(a).result()).as("a format 4 hold always says whether a value was pasted")
                 .isEqualTo(HoldCheck.Result.EDITED);
@@ -336,7 +362,7 @@ class HoldStoreTest {
         assertThat(check.hold().envelope().v()).isEqualTo(HoldStore.FIRST_FORMAT);
         assertThat(check.hold().envelope().label()).isNull();
         // A hold of format 2 or later may name a label only as an id and a version of 1 or more.
-        tree.put("v", HoldStore.FORMAT_VERSION);
+        tree.put("v", HoldStore.FOURTH_FORMAT);
         tree.putNull("add");
         ((com.fasterxml.jackson.databind.node.ObjectNode) tree.get("flags")).put("pastedValue", false);
         tree.putObject("label").put("id", "not-an-id").put("version", 1);
@@ -367,16 +393,19 @@ class HoldStoreTest {
 
         reseal(a, "{\"v\":1}");
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        assertThat(json).contains("\"v\":4");
-        reseal(a, json.replace("\"v\":4", "\"v\":5"));
+        assertThat(json).contains("\"v\":5");
+        reseal(a, json.replace("\"v\":5", "\"v\":6"));
         assertThat(store.verify(a).result()).as("a format the gateway never wrote").isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":4", "\"v\":3"));
+        reseal(a, json.replace("\"v\":5", "\"v\":4"));
+        assertThat(store.verify(a).result()).as("a format 4 hold never records a value to type again")
+                .isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":5", "\"v\":3"));
         assertThat(store.verify(a).result()).as("a format 3 hold never flags a pasted value")
                 .isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":4", "\"v\":2"));
+        reseal(a, json.replace("\"v\":5", "\"v\":2"));
         assertThat(store.verify(a).result()).as("a format 2 hold never names a value to add")
                 .isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"v\":4", "\"v\":1"));
+        reseal(a, json.replace("\"v\":5", "\"v\":1"));
         assertThat(store.verify(a).result()).as("a format 1 hold never records a label")
                 .isEqualTo(HoldCheck.Result.EDITED);
         reseal(a, json.replaceFirst("\\{", "{\"tenant\":\"tenant-b\","));
@@ -715,7 +744,7 @@ class HoldStoreTest {
     }
 
     @Test
-    @DisplayName("sealed bytes that don't hang together are EDITED even when sealed: too long a life, a wrong card, a non-tool call")
+    @DisplayName("sealed bytes that don't hang together are EDITED even when sealed: too long a life, a wrong card, a held prompt")
     void sealedBytesConsistent() {
         UUID a = store.create(call(ARGS), NOW).hold().id();
         String json = row(a).getHoldJson();
@@ -728,10 +757,123 @@ class HoldStoreTest {
         row(a).setCard("BUDGET");
         assertThat(store.verify(a).result()).as("a continue card on a held call").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCard("CHANGE_IN_RESEARCH");
+        // Build order step 87: a held call is a tool call or, from format 5, work handed to another agent; never a
+        // prompt's or a resource's.
         reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\""));
         row(a).setCapabilityType("SKILL");
-        assertThat(store.verify(a).result()).as("a held call on a skill").isEqualTo(HoldCheck.Result.EDITED);
+        assertThat(store.verify(a).result()).as("a held handover").isEqualTo(HoldCheck.Result.VALID);
+        reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"PROMPT\""));
+        row(a).setCapabilityType("PROMPT");
+        assertThat(store.verify(a).result()).as("a held call on a prompt").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCapabilityType("TOOL");
+        reseal(a, json);
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
+    }
+
+    // ── Build order step 87: work handed to another agent ──────────────────────────────────────────────────
+
+    private static final String SPIFFE = "spiffe://demo.example/agents/billing";
+
+    private NewHold handover(String argsJson, String workload,
+                             List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes) {
+        return new NewHold("tenant-a", taskId, TASK_S256, "sub-1", "https://idp.example/realms/r", HoldKind.CALL,
+                HoldCard.HANDOVER, List.of("HANDOVER"), List.of("intent-handover-ask"), "SKILL", "refunds.refund",
+                "refunds", "refund", "A2A", "billing", "agent-id-2", "session-2", false, callMac(argsJson), argsJson,
+                PDP, new HoldEnvelope.Flags(false, null, false, false, false, "HANDOVER"), null, null,
+                "work handed to another agent", "corr-5", null, null, null, null, workload, retypes);
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype retype(String kind, String key,
+                                                                                         String words) {
+        return new com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype(kind, key, words);
+    }
+
+    private static final String REFUND = "{\"input\":\"Refund EUR 1,500.00 to IBAN GB82WEST12345698765432\"}";
+
+    @Test
+    @DisplayName("step 87: a held handover keeps the asking agent's verified identity and, by kind and words, each value "
+            + "to type again: only a keyed fingerprint of each value, never the value")
+    void handoverKeepsWhatToTypeAgain() {
+        HoldStore.Created c = store.create(handover(REFUND, SPIFFE, List.of(
+                retype("AMOUNT:EUR", "EUR:150000", "an amount of money"),
+                retype("ACCOUNT", "gb82west12345698765432", "an account number"))), NOW);
+        HoldEnvelope env = c.hold().envelope();
+        assertThat(env.v()).isEqualTo(HoldStore.FORMAT_VERSION);
+        assertThat(env.actor()).isEqualTo(new HoldEnvelope.Actor("billing", "agent-id-2", "session-2", false, SPIFFE));
+        assertThat(env.retypes()).extracting(HoldEnvelope.Retype::kind, HoldEnvelope.Retype::words).containsExactly(
+                org.assertj.core.groups.Tuple.tuple("AMOUNT:EUR", "an amount of money"),
+                org.assertj.core.groups.Tuple.tuple("ACCOUNT", "an account number"));
+        String json = row(c.hold().id()).getHoldJson();
+        assertThat(json).doesNotContain("150000").doesNotContainIgnoringCase("gb82").doesNotContain("1,500");
+
+        HoldCheck check = store.verify(c.hold().id());
+        assertThat(check.result()).isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.retypeMatches(check, 0, "EUR:150000")).isTrue();
+        assertThat(store.retypeMatches(check, 1, "gb82west12345698765432")).isTrue();
+        assertThat(store.retypeMatches(check, 0, "EUR:150001")).as("another amount").isFalse();
+        assertThat(store.retypeMatches(check, 1, "EUR:150000")).as("the right value in the wrong box").isFalse();
+        assertThat(store.retypeMatches(check, 2, "EUR:150000")).as("no third box").isFalse();
+        assertThat(store.retypeMatches(check, -1, "EUR:150000")).isFalse();
+        assertThat(store.retypeMatches(check, 0, null)).isFalse();
+        assertThat(store.retypeMatches(null, 0, "EUR:150000")).isFalse();
+        assertThat(store.retypeMatches(store.verify(UUID.randomUUID()), 0, "EUR:150000")).isFalse();
+
+        HoldEnvelope other = store.create(handover("{\"input\":\"Refund again\"}", SPIFFE,
+                List.of(retype("AMOUNT:EUR", "EUR:150000", "an amount of money"))), NOW).hold().envelope();
+        assertThat(other.retypes().get(0).mac()).as("each hold keys its own fingerprints")
+                .isNotEqualTo(env.retypes().get(0).mac());
+
+        HoldEnvelope plain = store.create(handover("{\"input\":\"Quote AI202\"}", " ".repeat(3), List.of()), NOW)
+                .hold().envelope();
+        assertThat(plain.actor().workload()).as("no verified identity").isNull();
+        assertThat(plain.retypes()).isEmpty();
+        assertThat(store.create(handover("{\"input\":\"Quote BA117\"}", "x".repeat(257), List.of()), NOW).hold()
+                .envelope().actor().workload()).as("an identity too long to be one is not kept").isNull();
+    }
+
+    @Test
+    @DisplayName("step 87: values to type again only on a held call, at most eight, each with its kind, words and "
+            + "value; edited ones read EDITED")
+    void handoverRetypesChecked() {
+        List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> nine = new ArrayList<>();
+        for (int i = 0; i < com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.MAX_RETYPES + 1; i++) {
+            nine.add(retype("EMAIL", "x" + i + "@evil.example", "an email address"));
+        }
+        for (List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> bad : List.of(nine,
+                List.of(retype(" ", "a@evil.example", "an email address")),
+                List.of(retype("EMAIL", " ", "an email address")),
+                List.of(retype("EMAIL", "a@evil.example", "")),
+                List.of(retype("EMAIL", "a@evil.example", "w".repeat(65))))) {
+            assertThatThrownBy(() -> store.create(handover(REFUND, SPIFFE, bad), NOW))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        NewHold budget = budgetWithoutCall();
+        NewHold budgetWithRetype = new NewHold(budget.tenant(), budget.taskId(), budget.taskS256(), budget.ownerSub(),
+                budget.ownerIdp(), budget.kind(), budget.card(), budget.asks(), budget.askedBy(),
+                budget.capabilityType(), budget.publicName(), budget.serverName(), budget.originalName(),
+                budget.protocol(), budget.actorKey(), budget.agentId(), budget.sessionId(), budget.ownCredentials(),
+                budget.callMac(), budget.argsJson(), budget.pdpRequestJson(), budget.flags(), budget.label(),
+                budget.retypeArg(), budget.reason(), budget.correlationId(), budget.traceIdHint(), null, null, null,
+                null, List.of(retype("EMAIL", "a@evil.example", "an email address")));
+        assertThatThrownBy(() -> store.create(budgetWithRetype, NOW)).as("a question carries no call to type again")
+                .isInstanceOf(IllegalArgumentException.class);
+        verify(repository, never()).save(any());
+
+        UUID a = store.create(handover(REFUND, SPIFFE, List.of(retype("EMAIL", "a@evil.example",
+                "an email address"))), NOW).hold().id();
+        String json = row(a).getHoldJson();
+        HoldEnvelope env = store.verify(a).hold().envelope();
+        String mac = env.retypes().get(0).mac();
+        row(a).setHoldJson(json.replace("\"an email address\"", "\"a web link\""));
+        assertThat(store.verify(a).result()).as("edited without the key").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace(mac, "not-a-fingerprint"));
+        assertThat(store.verify(a).result()).as("a value that isn't a fingerprint").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"words\":\"an email address\"", "\"words\":\"" + "w".repeat(65) + "\""));
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"type\":\"SKILL\"", "\"type\":\"PROMPT\""));
+        row(a).setCapabilityType("PROMPT");
+        assertThat(store.verify(a).result()).as("a prompt never waits").isEqualTo(HoldCheck.Result.EDITED);
+        row(a).setCapabilityType("SKILL");
         reseal(a, json);
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
     }

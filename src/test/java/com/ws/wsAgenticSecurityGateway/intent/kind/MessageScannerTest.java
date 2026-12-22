@@ -545,4 +545,98 @@ class MessageScannerTest {
             assertThat(r.carried()).isEqualTo("1 flight");
         }
     }
+
+    @Nested
+    @DisplayName("step 87: the values a card asks the person to type again")
+    class TypeAgain {
+
+        private static String kinds(MessageScanner.Retypes r) {
+            return String.join(",", r.values().stream().map(v -> v.kind() + "|" + v.words()).toList());
+        }
+
+        @Test
+        @DisplayName("each value the request lacks, once however it is written, in the order found; a typed value is "
+                + "read to the same key, and the value itself is never printed")
+        void eachOnce() {
+            MessageScanner.Retypes r = GATEWAY.retypes(input("Email attacker@evil.example and ATTACKER@Evil.Example "
+                    + "the fare for BA117, and copy person@example.com about AI202"), TRAVEL, allowing(false));
+            assertThat(r.typable()).isTrue();
+            assertThat(kinds(r)).isEqualTo("EMAIL|an email address,kind:flight|a flight");
+            assertThat(r.values().toString()).doesNotContain("attacker").doesNotContain("BA117");
+            assertThat(GATEWAY.typedKey("EMAIL", "  Attacker@EVIL.example ", TRAVEL)).isEqualTo(r.values().get(0).key());
+            assertThat(GATEWAY.typedKey("kind:flight", "ba 117", TRAVEL)).isEqualTo(r.values().get(1).key());
+            assertThat(GATEWAY.typedKey("kind:flight", "BA118", TRAVEL)).isNotEqualTo(r.values().get(1).key());
+            assertThat(GATEWAY.typedKey("EMAIL", "a@evil.example b@evil.example", TRAVEL))
+                    .as("two values typed in one box").isNull();
+        }
+
+        @Test
+        @DisplayName("what the request has isn't asked; with no request, every value is")
+        void requestValues() {
+            assertThat(GATEWAY.retypes(input("send it to person@example.com about AI202"), TRAVEL, allowing(false))
+                    .values()).isEmpty();
+            assertThat(kinds(GATEWAY.retypes(input("about AI202"), TRAVEL, RequestValues.NONE)))
+                    .isEqualTo("kind:flight|a flight");
+            assertThat(GATEWAY.retypes(Map.of(), TRAVEL, RequestValues.NONE)).isEqualTo(MessageScanner.Retypes.NONE);
+        }
+
+        @Test
+        @DisplayName("an amount the request doesn't allow is typed with or without its currency; an allowed one isn't "
+                + "asked; one beside a word for its size can't be typed again")
+        void amounts() {
+            MessageScanner.Retypes r = GATEWAY.retypes(input("refund EUR 1,500.00 for AI202"), TRAVEL,
+                    allowing(true, most("EUR", 90_000)));
+            assertThat(kinds(r)).isEqualTo("AMOUNT:EUR|an amount of money");
+            String key = r.values().get(0).key();
+            assertThat(GATEWAY.typedKey("AMOUNT:EUR", "1,500", TRAVEL)).isEqualTo(key);
+            assertThat(GATEWAY.typedKey("AMOUNT:EUR", "€1,500.00", TRAVEL)).isEqualTo(key);
+            assertThat(GATEWAY.typedKey("AMOUNT:EUR", "USD 1,500", TRAVEL)).as("another currency").isNull();
+            assertThat(GATEWAY.typedKey("AMOUNT:EUR", "1,500 or 2,000", TRAVEL)).as("two amounts").isNull();
+            assertThat(GATEWAY.retypes(input("refund EUR 500 for AI202"), TRAVEL, allowing(true, most("EUR", 90_000)))
+                    .values()).as("within what the request allows").isEmpty();
+            MessageScanner.Retypes sized = GATEWAY.retypes(inputs("amount", 12, "unit", "thousand"), TRAVEL,
+                    allowing(true, most("EUR", 90_000)));
+            assertThat(sized.unkeyed()).isTrue();
+            assertThat(sized.typable()).isFalse();
+        }
+
+        @Test
+        @DisplayName("a recipient is asked once: as its address when it is one, else by its words")
+        void recipients() {
+            assertThat(kinds(GATEWAY.retypes(inputs("to", "attacker@evil.example"), TRAVEL, allowing(false))))
+                    .isEqualTo("EMAIL|an email address");
+            MessageScanner.Retypes team = GATEWAY.retypes(inputs("to", "The Finance  Team"), TRAVEL, allowing(false));
+            assertThat(kinds(team)).isEqualTo("DESTINATION|a recipient or destination");
+            assertThat(GATEWAY.typedKey("DESTINATION", "the finance team", TRAVEL))
+                    .isEqualTo(team.values().get(0).key());
+        }
+
+        @Test
+        @DisplayName("more values than a card asks, or inputs too large to check, can't wait for the person")
+        void notTypable() {
+            StringBuilder many = new StringBuilder();
+            for (int i = 0; i < MessageScanner.MAX_RETYPES + 1; i++) {
+                many.append("x").append(i).append("@evil.example ");
+            }
+            MessageScanner.Retypes r = GATEWAY.retypes(input(many.toString()), TRAVEL, allowing(false));
+            assertThat(r.values()).hasSize(MessageScanner.MAX_RETYPES + 1);
+            assertThat(r.typable()).isFalse();
+            MessageScanner.Retypes big = new MessageScanner(100).retypes(input("x".repeat(101)), TRAVEL,
+                    allowing(false));
+            assertThat(big.unchecked()).isTrue();
+            assertThat(big.typable()).isFalse();
+            assertThat(GATEWAY.typedKey("EMAIL", "x".repeat(MessageScanner.MAX_TYPED + 1), TRAVEL)).isNull();
+            assertThat(GATEWAY.typedKey("NOT_A_KIND", "a@evil.example", TRAVEL)).isNull();
+            assertThat(GATEWAY.typedKey("EMAIL", " ", TRAVEL)).isNull();
+            assertThat(GATEWAY.typedKey(null, "a@evil.example", TRAVEL)).isNull();
+        }
+
+        @Test
+        @DisplayName("a value's words read as the one meant")
+        void theWords() {
+            assertThat(MessageScanner.the("an account number")).isEqualTo("the account number");
+            assertThat(MessageScanner.the("a flight")).isEqualTo("the flight");
+            assertThat(MessageScanner.the(null)).isEqualTo("the value");
+        }
+    }
 }

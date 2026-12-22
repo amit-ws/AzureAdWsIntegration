@@ -58,10 +58,17 @@ import java.util.regex.Pattern;
 public class HoldStore {
 
     /**
-     * The sealed format written now: 4 since build order step 74 (a hold's flags say whether the value to type on its
-     * card wasn't one the person typed, in a message with pasted text).
+     * The sealed format written now: 5 since build order step 87 (a held step may be a handover; a hold records the
+     * asking agent's own verified identity and the values the person types again).
      */
-    static final int FORMAT_VERSION = 4;
+    static final int FORMAT_VERSION = 5;
+    /**
+     * The format of build order step 74 (a hold's flags say whether the value to type on its card wasn't one the person
+     * typed): read with no verified identity of the asking agent and no value to type again.
+     */
+    static final int FOURTH_FORMAT = 4;
+    /** The longest kind, or plain words, of a value to type again (build order step 87). */
+    static final int MAX_RETYPE_TEXT = 64;
     /** The format of build order step 69 (a hold may be a value to add): read as flagging no pasted value. */
     static final int THIRD_FORMAT = 3;
     /** The format of build order step 35 (it records the label a step was checked with): read with no value to add. */
@@ -166,14 +173,22 @@ public class HoldStore {
         String reason = cut(h.reason(), MAX_REASON);
         String correlationId = cut(h.correlationId(), 64);
         String traceId = h.traceIdHint() != null && h.traceIdHint().length() <= 128 ? h.traceIdHint() : null;
+        // Build order step 87: each value to type again by its fingerprint alone, bound to this hold and its place.
+        List<HoldEnvelope.Retype> retypes = new java.util.ArrayList<>();
+        for (int i = 0; i < h.retypes().size(); i++) {
+            com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype t = h.retypes().get(i);
+            retypes.add(new HoldEnvelope.Retype(t.kind(), t.words(), keys.retypeId(keyId, id, i, t.kind(), t.key())));
+        }
+        String workload = h.workload() != null && !h.workload().isBlank() && h.workload().length() <= 256
+                ? h.workload() : null;
         HoldEnvelope envelope = new HoldEnvelope(FORMAT_VERSION, id.toString(), h.tenant(),
                 new HoldEnvelope.Task(h.taskId().toString(), h.taskS256()),
                 new HoldEnvelope.Owner(h.ownerSub(), h.ownerIdp()),
                 h.kind().name(), h.card().name(), List.copyOf(h.asks()), askedBy, reason,
                 new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
                         h.protocol()),
-                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials()),
-                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, add, iat, exp);
+                new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials(), workload),
+                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, add, iat, exp, retypes);
         String holdJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
 
         IntentHoldEntity row = IntentHoldEntity.builder()
@@ -492,6 +507,31 @@ public class HoldStore {
             return HoldCheck.of(HoldCheck.Result.EDITED);
         }
         return new HoldCheck(HoldCheck.Result.VALID, sealed);
+    }
+
+    /**
+     * Build order step 87: whether a value the person typed again, read as it is compared ({@code key}), is the one the
+     * verified hold sealed at that place on its card. Its fingerprint is made again with the hold's own key; the value
+     * itself was never kept. False for anything that doesn't verify or fit. Never throws.
+     */
+    public boolean retypeMatches(HoldCheck check, int place, String key) {
+        if (check == null || !check.isValid() || check.hold() == null || check.hold().envelope() == null
+                || key == null || key.isEmpty()) {
+            return false;
+        }
+        List<HoldEnvelope.Retype> retypes = check.hold().envelope().retypes();
+        if (place < 0 || place >= retypes.size()) {
+            return false;
+        }
+        HoldEnvelope.Retype want = retypes.get(place);
+        try {
+            Optional<IntentHoldEntity> row = repository.findById(check.hold().id());
+            return row.isPresent() && HoldKeys.same(keys.retypeId(row.get().getKeyId(), check.hold().id(), place,
+                    want.kind(), key), want.mac());
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: a value typed again couldn't be checked ({})", e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /** The held call's exact arguments (canonical JSON), only for a verified hold and only if intact. */
@@ -907,6 +947,21 @@ public class HoldStore {
     static HoldEnvelope read(String json) throws java.io.IOException {
         com.fasterxml.jackson.databind.JsonNode tree = READER.readTree(json);
         if (tree instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.path("v").isInt()
+                && o.get("v").intValue() >= FIRST_FORMAT && o.get("v").intValue() <= FOURTH_FORMAT) {
+            // Build order step 87: a hold of format 1 to 4 records no verified identity of the asking agent and no
+            // value to type again.
+            if (o.has("retypes") || o.path("actor").has("workload")) {
+                throw new java.io.IOException("a hold of format 1 to 4 never records a value to type again");
+            }
+            o.putArray("retypes");
+            if (o.get("actor") instanceof com.fasterxml.jackson.databind.node.ObjectNode actor) {
+                actor.putNull("workload");
+            }
+            if (o.get("v").intValue() == FOURTH_FORMAT) {
+                return READER.treeToValue(o, HoldEnvelope.class);
+            }
+        }
+        if (tree instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.path("v").isInt()
                 && (o.get("v").intValue() == FIRST_FORMAT || o.get("v").intValue() == SECOND_FORMAT
                 || o.get("v").intValue() == THIRD_FORMAT)) {
             int v = o.get("v").intValue();
@@ -940,8 +995,8 @@ public class HoldStore {
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
-        if ((env.v() != FORMAT_VERSION && env.v() != THIRD_FORMAT && env.v() != SECOND_FORMAT
-                && env.v() != FIRST_FORMAT) || !id.toString().equals(env.id())) {
+        if ((env.v() != FORMAT_VERSION && env.v() != FOURTH_FORMAT && env.v() != THIRD_FORMAT
+                && env.v() != SECOND_FORMAT && env.v() != FIRST_FORMAT) || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
         }
         if (env.label() != null && (env.v() == FIRST_FORMAT || !isUuid(env.label().id())
@@ -967,8 +1022,13 @@ public class HoldStore {
             throw new IllegalArgumentException("a value to add that doesn't fit the hold");
         }
         HoldEnvelope.Call call = env.call();
-        if (call != null && !"TOOL".equals(env.capability().type())) {
-            throw new IllegalArgumentException("a held call that isn't a tool call");
+        // Build order step 87: a held call is a tool call, or, from format 5, work handed to another agent.
+        if (call != null && !"TOOL".equals(env.capability().type())
+                && !(env.v() >= FORMAT_VERSION && "SKILL".equals(env.capability().type()))) {
+            throw new IllegalArgumentException("a held call that isn't a tool call or a handover");
+        }
+        if (!retypesFit(env.retypes(), kind, call)) {
+            throw new IllegalArgumentException("values to type again that don't fit the hold");
         }
         if (call != null && !((adds ? call.mac() == null : isFingerprint(call.mac())) && isFingerprint(call.argsMac())
                 && isFingerprint(call.pdpMac()))) {
@@ -990,6 +1050,27 @@ public class HoldStore {
         return new StoredHold(id, kind, card, status, UUID.fromString(env.task().id()),
                 call != null ? call.mac() : null, env.capability().publicName(), env.tenant(),
                 Instant.ofEpochSecond(env.exp()), env, statusReason);
+    }
+
+    /**
+     * Build order step 87: values to type again only on a held call, at most a card's worth, each with its kind, its
+     * plain words and a fingerprint.
+     */
+    private static boolean retypesFit(List<HoldEnvelope.Retype> retypes, HoldKind kind, HoldEnvelope.Call call) {
+        if (retypes.isEmpty()) {
+            return true;
+        }
+        if (kind != HoldKind.CALL || call == null
+                || retypes.size() > com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.MAX_RETYPES) {
+            return false;
+        }
+        for (HoldEnvelope.Retype t : retypes) {
+            if (t == null || blank(t.kind()) || t.kind().length() > MAX_RETYPE_TEXT || blank(t.words())
+                    || t.words().length() > MAX_RETYPE_TEXT || !isFingerprint(t.mac())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether every plain copy in the row equals its sealed value. */
@@ -1109,6 +1190,18 @@ public class HoldStore {
         }
         if (h.kind() == HoldKind.CALL && !allCall) {
             throw new IllegalArgumentException("A CALL hold needs the call");
+        }
+        // Build order step 87: values to type again only on a held call, at most a card's worth.
+        if (!h.retypes().isEmpty() && (h.kind() != HoldKind.CALL
+                || h.retypes().size() > com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.MAX_RETYPES
+                || h.retypes().stream().anyMatch(t -> t == null || t.key() == null || t.key().isBlank()
+                || t.kind() == null || t.kind().isBlank() || t.kind().length() > MAX_RETYPE_TEXT
+                || t.words() == null || t.words().isBlank() || t.words().length() > MAX_RETYPE_TEXT))) {
+            throw new IllegalArgumentException("Values to type again only on a held call, at most "
+                    + com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.MAX_RETYPES);
+        }
+        if (!"TOOL".equals(h.capabilityType()) && !"SKILL".equals(h.capabilityType()) && h.callMac() != null) {
+            throw new IllegalArgumentException("A held call is a tool call or a handover");
         }
         if (h.flags() == null) {
             throw new IllegalArgumentException("A hold needs its flags");

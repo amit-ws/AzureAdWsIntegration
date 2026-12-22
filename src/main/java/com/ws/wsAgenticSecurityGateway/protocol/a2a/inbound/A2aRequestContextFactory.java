@@ -28,6 +28,13 @@ import java.util.Map;
 @Slf4j
 final class A2aRequestContextFactory {
 
+    /**
+     * Build order step 87: the request attribute the agent door sets to the calling agent's own verified identity (its
+     * assertion's workload), once it has checked it.
+     */
+    public static final String PRESENTER_ATTR = "ws.a2a.presenterWorkload";
+
+
     private A2aRequestContextFactory() {
     }
 
@@ -100,6 +107,8 @@ final class A2aRequestContextFactory {
         put(attrs, RequestAttributeKeys.CLIENT_IP, addresses.of(request));
         // The tenant the door decided from the sign-in (A2aInboundController, M0b step 4).
         put(attrs, RequestAttributeKeys.TENANT, request.getAttribute(TenantResolver.ATTR_TENANT));
+        // Build order step 87: the calling agent's own verified identity, set by the door after checking it.
+        put(attrs, RequestAttributeKeys.PRESENTER_WORKLOAD, request.getAttribute(PRESENTER_ATTR));
         if (message != null) {
             put(attrs, RequestAttributeKeys.REQUEST_ID, message.messageId());
         }

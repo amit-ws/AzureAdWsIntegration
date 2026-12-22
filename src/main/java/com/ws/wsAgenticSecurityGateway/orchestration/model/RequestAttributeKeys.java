@@ -112,4 +112,11 @@ public final class RequestAttributeKeys {
      * step reads it first, so every record of the step is filed under the tenant the sign-in belongs to.
      */
     public static final String TENANT = "decidedTenant";
+
+    /**
+     * Build order step 87: the calling agent's own identity, as its own credential proved it at the agent door (its
+     * verified assertion), or absent. Kept with a handover that waits for the person, so only that agent may read it
+     * later; never put into policy context, arguments or audit.
+     */
+    public static final String PRESENTER_WORKLOAD = "presenterWorkload";
 }

@@ -86,6 +86,16 @@ public class HoldKeys {
                 (holdId + "\u0000added").getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Build order step 87: the fingerprint of a value the person types again on a held step's card, with the hold's
+     * key, bound to the hold, the value's place on the card and its kind. Only the gateway can make it, and the value
+     * is never kept: what the person types is checked by making its fingerprint again.
+     */
+    public String retypeId(String keyId, UUID holdId, int place, String kind, String key) {
+        return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "retype",
+                (holdId + "\u0000" + place + "\u0000" + kind + "\u0000" + key).getBytes(StandardCharsets.UTF_8));
+    }
+
     /** The fingerprint binding a hold's encrypted arguments to that hold, with the hold's key. */
     public String argsId(String keyId, UUID holdId, String argsJson) {
         return hmac(crypto.purposeKey(keyId, FINGERPRINT_PURPOSE), "args",

@@ -12,10 +12,11 @@ import java.util.List;
  * task check, fresh facts), and that re-check reserves the step, the repeat count and any room for unnamed values
  * again.
  *
- * @param v          format version: 4 since build order step 74 (its flags say whether the value to type on the card
- *                   wasn't one the person typed); 3 since build order step 69 (a hold may be a value to add); 2 since
- *                   build order step 35 (a hold records the label it was checked with); 1 before, readable but with no
- *                   label recorded
+ * @param v          format version: 5 since build order step 87 (a held step may be a handover; it records the asking
+ *                   agent's own verified identity and the values the person types again); 4 since build order step 74
+ *                   (its flags say whether the value to type on the card wasn't one the person typed); 3 since build
+ *                   order step 69 (a hold may be a value to add); 2 since build order step 35 (a hold records the
+ *                   label it was checked with); 1 before, readable but with no label recorded
  * @param id         the hold id
  * @param tenant     the task's tenant
  * @param task       the task the hold belongs to, as verified when the step was decided
@@ -41,6 +42,8 @@ import java.util.List;
  *                   and 2)
  * @param iat        created, epoch seconds
  * @param exp        expires, epoch seconds
+ * @param retypes    build order step 87: each value the person types again before the held step runs, in the card's
+ *                   order, by a keyed fingerprint (never the value); empty for every other hold and in formats 1 to 4
  */
 public record HoldEnvelope(
         int v,
@@ -63,7 +66,21 @@ public record HoldEnvelope(
         String traceId,
         Add add,
         long iat,
-        long exp) {
+        long exp,
+        List<Retype> retypes) {
+
+    public HoldEnvelope {
+        retypes = retypes == null ? List.of() : List.copyOf(retypes);
+    }
+
+    /** A hold with no value to type again: every hold before build order step 87. */
+    public HoldEnvelope(int v, String id, String tenant, Task task, Owner owner, String kind, String card,
+                        List<String> asks, List<String> askedBy, String reason, Capability capability, Actor actor,
+                        Call call, Flags flags, Label label, String retypeArg, String correlationId, String traceId,
+                        Add add, long iat, long exp) {
+        this(v, id, tenant, task, owner, kind, card, asks, askedBy, reason, capability, actor, call, flags, label,
+                retypeArg, correlationId, traceId, add, iat, exp, List.of());
+    }
 
     public record Task(String id, String s256) {
     }
@@ -79,7 +96,22 @@ public record HoldEnvelope(
      *                       outside that session (piece 9) can't use: piece 9 must refuse rather than run it with
      *                       different credentials
      */
-    public record Actor(String key, String agentId, String sessionId, boolean ownCredentials) {
+    public record Actor(String key, String agentId, String sessionId, boolean ownCredentials, String workload) {
+
+        /** An actor with no verified identity of its own recorded: every hold before build order step 87. */
+        public Actor(String key, String agentId, String sessionId, boolean ownCredentials) {
+            this(key, agentId, sessionId, ownCredentials, null);
+        }
+    }
+
+    /**
+     * Build order step 87: one value the person types again before a held step runs.
+     *
+     * @param kind  what the value is (an address's kind, an amount of money with its currency, a door kind)
+     * @param words what it is in plain words, for the card ("an account number")
+     * @param mac   the keyed fingerprint of the value as it is compared, bound to this hold and its place on the card
+     */
+    public record Retype(String kind, String words, String mac) {
     }
 
     /**

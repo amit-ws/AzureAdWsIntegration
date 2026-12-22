@@ -188,7 +188,8 @@ public final class StepWords {
 
     /**
      * Why a step that needed the person's approval couldn't wait for it: a prompt or resource nobody reviewed says so,
-     * since only tool calls can wait for now (build order step 85); any other step says it can't be approved yet.
+     * since prompts and resources can't wait for now (build order step 85); any other step says it can't be approved
+     * yet.
      */
     static Reason notHoldable(Map<String, Object> facts, Wording words) {
         Optional<ReasonCode> code = ReasonCode.of(facts == null ? null : facts.get(IntentFacts.REASON_CODE));

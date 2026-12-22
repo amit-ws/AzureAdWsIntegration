@@ -94,12 +94,19 @@ public final class IntentFacts {
      */
     public static final String OPEN_TARGETS_USED = "intentOpenTargetsUsed";
     /**
-     * A step for another agent that is unreviewed, or would change or send something (M1), or that hands work to an
-     * agent two admins haven't marked as acting only through the gateway (build order step 39), or whose message
-     * carries an address the request doesn't have or is too large or too deeply encoded to check (build order step
-     * 63): handing such a step over can't be approved yet.
+     * A step for another agent that can't run and can't wait for the person (build order step 87): its message is too
+     * large or too deeply encoded to check, or carries values that can't all be typed again on a card; it hands work
+     * to an agent two admins marked as acting only through the gateway with an address the request doesn't have, or,
+     * in a request that changes something, an amount of money it doesn't allow (build order steps 63 and 66); or
+     * nobody reviewed it and the person didn't ask for something to be sent (M1).
      */
     public static final String HANDOVER = "intentHandover";
+    /**
+     * A step for another agent that waits for the person (build order step 87): it hands work to an agent nobody marked
+     * as acting only through the gateway, or hands over a change, a send or a step nobody reviewed. Its card shows the
+     * exact message, and the person types again each value in it the request doesn't have.
+     */
+    public static final String HANDOVER_ASK = "intentHandoverAsk";
     /**
      * For a step that hands work to an agent marked as acting only through the gateway (build order step 63): the
      * values its message carries that the request doesn't have and that don't stop it, in plain words and counts
@@ -107,8 +114,9 @@ public final class IntentFacts {
      */
     public static final String HANDOVER_VALUES = "intentHandoverValues";
     /**
-     * A step through a tool nobody has reviewed whose inputs carry an email address, a phone number, a web link, an
-     * account number, an amount of money or a recipient or destination, or couldn't be checked (M1).
+     * A step through a tool nobody has reviewed whose inputs couldn't be checked, or carry an email address, a phone
+     * number, a web link, an account number, an amount of money or a recipient or destination that can't all be typed
+     * again on a card (M1; since build order step 87 the person types such values again when they can be).
      */
     public static final String UNLABELLED_VALUE = "intentUnlabelledValue";
     /**

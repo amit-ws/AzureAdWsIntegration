@@ -4,6 +4,8 @@ import com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound.ToolCallOrchestrator
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.reply.A2aReply;
@@ -21,6 +23,7 @@ import org.a2aproject.sdk.spec.TaskState;
 import org.a2aproject.sdk.spec.TaskStatus;
 import org.a2aproject.sdk.spec.TextPart;
 
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -192,6 +195,15 @@ final class A2aMessageMapper {
                 ? params.message().contextId()
                 : UUID.randomUUID().toString();
         String taskId = UUID.randomUUID().toString();
+        if (result.waitingOn() != null) {
+            // Build order step 87: work handed to another agent waits for the person. The task is the hold it waits
+            // on, so the asking agent can read it later on its own credential.
+            return Task.builder().id(result.waitingOn().toString()).contextId(contextId)
+                    .status(new TaskStatus(TaskState.TASK_STATE_AUTH_REQUIRED,
+                            A2A.toAgentMessage(result.waitingMessage() != null ? result.waitingMessage() : ""),
+                            OffsetDateTime.now()))
+                    .build();
+        }
         if (result.error() || (result.payload() != null && !(result.payload() instanceof JsonNode))) {
             TaskState state = result.error() ? TaskState.TASK_STATE_FAILED : TaskState.TASK_STATE_COMPLETED;
             Message reply = A2A.toAgentMessage(result.summary() != null ? result.summary() : "");
@@ -214,6 +226,62 @@ final class A2aMessageMapper {
             task.artifacts(artifacts);
         }
         return task.build();
+    }
+
+    /** What the asking agent reads about its handover while the person hasn't answered (build order step 87). */
+    static final String HANDOVER_WAITING = "Waiting for the person's approval (ref %s). It runs once if they approve, "
+            + "and the result goes to them. Do not send it again.";
+    static final String HANDOVER_RUNNING = "The person approved it, and it is running now.";
+    static final String HANDOVER_DONE = "The person approved it, and it ran once. The result went to them.";
+    static final String HANDOVER_FAILED = "The person approved it, but it didn't finish.";
+    static final String HANDOVER_DECLINED = "The person declined it, so it was not run.";
+    static final String HANDOVER_EXPIRED = "Nobody approved it in time, so it was not run.";
+    static final String HANDOVER_ENDED = "The person's request ended before it was approved, so it was not run.";
+
+    /**
+     * Build order step 87: a waiting handover as its asking agent's task: waiting for the person (auth-required),
+     * running, completed, failed, rejected when the person declined, canceled when nobody approved it in time or the
+     * request ended. Its status only: the result goes to the person.
+     */
+    static Task handoverTask(StoredHold h, Instant now) {
+        TaskState state;
+        String said;
+        switch (h.status()) {
+            case PENDING -> {
+                boolean live = h.pendingAt(now);
+                state = live ? TaskState.TASK_STATE_AUTH_REQUIRED : TaskState.TASK_STATE_CANCELED;
+                said = live ? String.format(HANDOVER_WAITING, h.id()) : HANDOVER_EXPIRED;
+            }
+            case APPROVED, EXECUTING -> {
+                state = TaskState.TASK_STATE_WORKING;
+                said = HANDOVER_RUNNING;
+            }
+            case DONE -> {
+                state = TaskState.TASK_STATE_COMPLETED;
+                said = HANDOVER_DONE;
+            }
+            case REJECTED -> {
+                state = TaskState.TASK_STATE_REJECTED;
+                said = HANDOVER_DECLINED;
+            }
+            case EXPIRED -> {
+                state = TaskState.TASK_STATE_CANCELED;
+                said = HANDOVER_EXPIRED;
+            }
+            case CANCELLED -> {
+                state = TaskState.TASK_STATE_CANCELED;
+                said = HANDOVER_ENDED;
+            }
+            default -> {
+                state = TaskState.TASK_STATE_FAILED;
+                said = HANDOVER_FAILED;
+            }
+        }
+        HoldEnvelope.Actor actor = h.envelope() != null ? h.envelope().actor() : null;
+        String contextId = actor != null && actor.sessionId() != null && !actor.sessionId().isBlank()
+                ? actor.sessionId() : h.id().toString();
+        return Task.builder().id(h.id().toString()).contextId(contextId)
+                .status(new TaskStatus(state, A2A.toAgentMessage(said), OffsetDateTime.now())).build();
     }
 
     /** Completed, failed, rejected and canceled as they are; every unfinished or unreadable state as failed. */

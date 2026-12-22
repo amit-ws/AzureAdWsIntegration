@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.audit.service.RecordNotSavedException;
 import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
+import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
@@ -466,6 +467,14 @@ public class ApprovalService {
 
     /** Approve a held action: re-checked, then run once. */
     public Reply approve(ApprovalGuard.Person p, String id, String retyped, Instant now) {
+        return approve(p, id, retyped, List.of(), now);
+    }
+
+    /**
+     * Approve a held action, with each value its card asks the person to type again (build order step 87), in the
+     * card's order: it runs once only when every one matches.
+     */
+    public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, Instant now) {
         String answer = "APPROVE";
         Owned o = owned(p, id);
         if (o == null) {
@@ -496,13 +505,54 @@ public class ApprovalService {
         if (retype != null) {
             return retype;
         }
-        Ran ran = runHeld(p, o, r, t, answer, needsRetype(o.env()));
+        Reply typedAgain = retypeValues(p, o, answer, retypedValues, t.task().envelope());
+        if (typedAgain != null) {
+            return typedAgain;
+        }
+        Ran ran = runHeld(p, o, r, t, answer, needsRetype(o.env()) || !o.env().retypes().isEmpty());
         if (ran.claim() == HoldService.Claim.WON) {
             Map<String, Object> body = runBody(ran);
             body.put("ref", ref(o.hold().id()));
             return ok(body);
         }
         return notRunReply(p, o, answer, ran, now);
+    }
+
+    /** What the person is told when a value their card asks them to type again is missing (build order step 87). */
+    static final String RETYPE_EACH = "Type each value this step passes on to confirm it.";
+
+    /**
+     * Build order step 87: each value the card asks the person to type again, in its order, read the way the held
+     * step's values were read and checked against the fingerprint the hold sealed for it. Nothing runs unless every
+     * one matches; the values themselves were never kept.
+     */
+    private Reply retypeValues(ApprovalGuard.Person p, Owned o, String answer, List<String> typed, TaskEnvelope task) {
+        List<HoldEnvelope.Retype> asked = o.env().retypes();
+        if (asked.isEmpty()) {
+            return null;
+        }
+        List<String> given = typed == null ? List.of() : typed;
+        if (given.size() != asked.size() || given.stream().anyMatch(v -> v == null || v.isBlank())) {
+            return refusedWaiting(p, o, answer, 422, "RETYPE_NEEDED", RETYPE_EACH);
+        }
+        DoorKinds k = kindsOf(task);
+        MessageScanner scanner = scanner();
+        for (int i = 0; i < asked.size(); i++) {
+            HoldEnvelope.Retype want = asked.get(i);
+            String v = given.get(i);
+            String key = v.length() > MAX_RETYPED ? null : scanner.typedKey(want.kind(), v, k);
+            if (key == null || !store.retypeMatches(o.check(), i, key)) {
+                return refusedWaiting(p, o, answer, 422, "RETYPE_MISMATCH", "That doesn't match "
+                        + MessageScanner.the(want.words()) + " in this step. Nothing was run.");
+            }
+        }
+        return null;
+    }
+
+    /** Reads what the person types again the way the held step's values were read (build order step 87). */
+    private MessageScanner scanner() {
+        IntentProperties p = properties;
+        return new MessageScanner(0, p != null && p.getCapture() != null ? p.getCapture().baseCurrencyOrNull() : null);
     }
 
     /** Decline a held action: it never runs. */
@@ -772,7 +822,9 @@ public class ApprovalService {
     private Ran runCall(Owned o, Prepared r, List<String> askedBy, String answer,
                         java.util.function.Supplier<HoldService.Claim> claimer) {
         HoldEnvelope env = o.env();
-        Hop hop = new Hop(CapabilityType.TOOL, env.capability().publicName(), r.args(), null, RequestContext.empty());
+        // Build order step 87: a held call is a tool call or work handed to another agent, run as it was held.
+        CapabilityType type = "SKILL".equals(env.capability().type()) ? CapabilityType.SKILL : CapabilityType.TOOL;
+        Hop hop = new Hop(type, env.capability().publicName(), r.args(), null, RequestContext.empty());
         // The run is decided with the label the person's card was checked with (build order step 35): a label
         // approved or changed from here on applies to the next step, never to this one.
         hop.keepLabelRead(new LabelRead(r.label()));
@@ -1510,6 +1562,25 @@ public class ApprovalService {
     }
 
     /**
+     * Build order step 87: the exact message a held handover sends, as the other agent reads it: its text when the
+     * step carries one, else its values as they are sent; null when there is none.
+     */
+    static String exactMessage(Map<String, Object> values) {
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        Object input = values.get("input");
+        if (input instanceof String s) {
+            return s;
+        }
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(values);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
      * Why the card asks the person to type its value (build order step 74), for the page to say so: {@code pasted} when
      * the value isn't one they typed in a message with pasted text in it, else {@code outside} after outside content
      * was read, else {@code unread} when the request couldn't be read with confidence.
@@ -1598,6 +1669,17 @@ public class ApprovalService {
             retype.put("because", retypeBecause(env.flags()));
         }
         card.put("retype", retype);
+        // Build order step 87: work handed to another agent shows the exact message it sends, and a box for each value
+        // in it the request doesn't have, in the order the person types them.
+        boolean handover = "SKILL".equals(env.capability().type());
+        card.put("message", handover ? exactMessage(values) : null);
+        List<Map<String, Object>> typeAgain = new ArrayList<>();
+        for (HoldEnvelope.Retype t : env.retypes()) {
+            Map<String, Object> box = new LinkedHashMap<>();
+            box.put("what", t.words());
+            typeAgain.add(box);
+        }
+        card.put("retypeValues", typeAgain.isEmpty() ? null : typeAgain);
         card.put("answers", question ? List.of("continue", "stop") : List.of("approve", "reject"));
         card.put("canRun", canRun);
         card.put("note", canRun ? null
@@ -1853,6 +1935,7 @@ public class ApprovalService {
      */
     static String title(HoldCard card, Wording w) {
         return switch (card) {
+            case HANDOVER -> "This hands your request to another assistant";
             case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
             case UNLABELLED -> "This uses a tool nobody has reviewed yet";
             case UNCOVERED_INPUT -> "This uses an input of the tool nobody has reviewed";

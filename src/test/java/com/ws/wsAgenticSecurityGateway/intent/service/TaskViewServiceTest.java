@@ -596,6 +596,7 @@ class TaskViewServiceTest {
                     HoldStatus.PENDING);
             String title = (String) approvals(DURING).get(0).get("title");
             assertThat(title).isEqualTo(switch (card) {
+                case HANDOVER -> "This hands your request to another assistant";
                 case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
                 case UNLABELLED -> "This uses a tool nobody has reviewed yet";
                 case UNCOVERED_INPUT -> "This uses an input of the tool nobody has reviewed";

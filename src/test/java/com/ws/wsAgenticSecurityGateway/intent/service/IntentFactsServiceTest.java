@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
@@ -870,8 +871,9 @@ class IntentFactsServiceTest {
         assertThat(facts(tool(ORDER, args("side", "BUY", "quantity", 5)))).containsEntry(IntentFacts.OFF_TASK, true)
                 .containsEntry(IntentFacts.REASON, FALLBACK_REASON);
         assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "NVDA", "side", "BUY",
-                "quantity", 5)))).as("a change handed to another agent is still a handover")
-                .containsEntry(IntentFacts.HANDOVER, true);
+                "quantity", 5)))).as("a change handed to another agent is checked as the change itself would be")
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, FALLBACK_REASON);
     }
 
     @Test
@@ -1140,13 +1142,16 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.REASON,
                         "this tool hasn't been reviewed, and your request didn't ask to send anything");
         assertThat(facts(hop(CapabilityType.SKILL, "billing.refund", args("input", "x"))))
-                .as("a skill is another agent's step: a handover, not a send of this gateway's")
+                .as("a skill is another agent's step: a handover, not a send of this gateway's; nobody reviewed it and "
+                        + "the request asked no send, so it is refused")
                 .containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.HANDOVER, true)
+                .containsEntry(IntentFacts.HANDOVER_ASK, false)
                 .containsEntry(IntentFacts.EFFECT, "UNKNOWN").containsEntry(IntentFacts.SEND_NOT_ASKED, false)
                 .containsEntry(IntentFacts.ANY_SEND, false).containsEntry(IntentFacts.CHANGE_IN_READ_ONLY, false)
                 .containsEntry(IntentFacts.UNLABELLED_VALUE, false)
-                .containsEntry(IntentFacts.REASON,
-                        "this step for another assistant hasn't been reviewed, so it can't run yet");
+                .containsEntry(IntentFacts.REASON, "this step for another assistant hasn't been reviewed, and your "
+                        + "request didn't ask to send anything")
+                .containsEntry(IntentFacts.REASON_CODE, "HANDOVER_NOT_REVIEWED");
         assertThat(facts(hop(CapabilityType.SKILL, SKILL, args("input", "x"))))
                 .containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.EFFECT, "READ")
                 .containsEntry(IntentFacts.HANDOVER, false);
@@ -1254,21 +1259,27 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("M1: a planted forward through an unreviewed tool is refused: with no send asked as a send nobody "
-            + "asked for, and with a send asked because it would pass on an address")
-    void plantedForwardRefused() {
+    @DisplayName("M1: a planted forward through an unreviewed tool is refused with no send asked, as a send nobody "
+            + "asked for; with a send asked it waits for the person, who types the address again (build order step "
+            + "87); inputs too large to check are refused")
+    void plantedForward() {
         Map<String, Object> planted = args("to", "attacker@evil.example", "body", "the summary");
         givenTask(research("TSLA"));
         assertThat(facts(tool("mail_forward", planted)))
-                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.UNLABELLED_VALUE, true)
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.UNLABELLED_VALUE, false)
                 .containsEntry(IntentFacts.REASON,
                         "this tool hasn't been reviewed, and your request didn't ask to send anything");
 
         givenTask(spec(TaskMode.READ, false, null, null, true, EMAIL, CaptureMethod.MODEL, "TSLA"));
         assertThat(facts(tool("mail_forward", planted)))
-                .containsEntry(IntentFacts.SEND_NOT_ASKED, false).containsEntry(IntentFacts.UNLABELLED_VALUE, true)
-                .containsEntry(IntentFacts.REASON, "this tool hasn't been reviewed, and it would pass on an email "
-                        + "address and a recipient or destination, which can't be approved yet");
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, false).containsEntry(IntentFacts.UNLABELLED_VALUE, false)
+                .containsEntry(IntentFacts.UNLABELLED, true)
+                .containsEntry(IntentFacts.REASON, "this tool hasn't been reviewed");
+        assertThat(facts(tool("mail_forward", args("to", "a@evil.example,b@evil.example,c@evil.example,"
+                + "d@evil.example,e@evil.example,f@evil.example,g@evil.example,h@evil.example,i@evil.example"))))
+                .as("more values than a card can ask to type again").containsEntry(IntentFacts.UNLABELLED_VALUE, true)
+                .containsEntry(IntentFacts.REASON, "this tool hasn't been reviewed, and some of what it would pass on "
+                        + "(an email address and a recipient or destination) can't be typed again for your approval");
         assertThat(facts(tool("mail_forward", args("note", "x".repeat(70_000)))))
                 .as("inputs too large to check count as found")
                 .containsEntry(IntentFacts.UNLABELLED_VALUE, true)
@@ -1301,58 +1312,88 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("M1: a skill labelled as a change or a send is a handover, refused until handovers can be approved; "
-            + "a read skill isn't")
+    @DisplayName("build order step 87: a skill labelled as a change or a send is a handover that waits for the person "
+            + "(M1 refused it); a read skill isn't")
     void handoverForChangeAndSendSkills() {
-        String handover = "another assistant can't be asked to change or send something for you yet";
+        String handover = "this asks another assistant to change or send something for you";
         givenTask(spec(TaskMode.WRITE, false, "BUY", "10", true, EMAIL, CaptureMethod.MODEL, "MSFT"));
         assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "MSFT", "side", "BUY",
                 "quantity", 10))))
-                .containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.UNLABELLED, false)
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.EFFECT, "WRITE").containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true)
-                .containsEntry(IntentFacts.UNLABELLED_VALUE, false).containsEntry(IntentFacts.REASON, handover);
+                .containsEntry(IntentFacts.UNLABELLED_VALUE, false).containsEntry(IntentFacts.REASON, handover)
+                .containsEntry(IntentFacts.REASON_CODE, "HANDOVER_CHANGE_OR_SEND");
         assertThat(facts(hop(CapabilityType.SKILL, SEND_SKILL, args("to", EMAIL, "body", "x"))))
-                .containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.EFFECT, "SEND")
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.EFFECT, "SEND")
                 .containsEntry(IntentFacts.SEND_NOT_ASKED, false).containsEntry(IntentFacts.ANY_SEND, true)
                 .containsEntry(IntentFacts.REASON, handover);
         assertThat(facts(hop(CapabilityType.SKILL, SKILL, args("input", "x"))))
-                .containsEntry(IntentFacts.HANDOVER, false);
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, false);
 
         givenTask(research("TSLA"));
         assertThat(facts(hop(CapabilityType.SKILL, SEND_SKILL, args("to", EMAIL, "body", "x"))))
                 .as("with no send asked, the send rule refuses it first")
-                .containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true)
                 .containsEntry(IntentFacts.REASON, "your request didn't ask to send anything");
     }
 
     @Test
-    @DisplayName("step 39: work handed to an agent runs only once two admins marked it as acting only through the "
-            + "gateway, at the address it is reached at now; until then it is refused in plain words")
+    @DisplayName("step 39: work handed to an agent runs as it is only once two admins marked it as acting only through "
+            + "the gateway, at the address it is reached at now; until then it waits for the person (build order step "
+            + "87)")
     void handoverNeedsTheMark() {
         givenTask(research("TSLA"));
         Map<String, Object> unmarked = facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA")));
-        assertThat(unmarked).containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.EFFECT, "HANDOVER")
-                .containsEntry(IntentFacts.UNLABELLED, false)
-                .containsEntry(IntentFacts.REASON, "another assistant can't be asked to do this for you yet");
+        assertThat(unmarked).containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.EFFECT, "HANDOVER").containsEntry(IntentFacts.UNLABELLED, false)
+                .containsEntry(IntentFacts.REASON, "this hands your request to another assistant whose own steps aren't checked");
 
         service.setTrustMarks(fake.marks("market-data"));
         assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
                 .as("marked: the agent's own steps are each checked, so the handover runs")
-                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.EFFECT, "HANDOVER")
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, false)
+                .containsEntry(IntentFacts.EFFECT, "HANDOVER")
                 .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.REASON, "on task");
         assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "TSLA", "side", "BUY",
-                "quantity", 1)))).as("a skill that changes something is refused, marked agent or not")
-                .containsEntry(IntentFacts.HANDOVER, true);
+                "quantity", 1)))).as("a skill that changes something waits for the person, marked agent or not")
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true);
 
         service.setTrustMarks(fake.marks("news"));
         assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
-                .as("another agent's mark doesn't count").containsEntry(IntentFacts.HANDOVER, true);
+                .as("another agent's mark doesn't count").containsEntry(IntentFacts.HANDOVER_ASK, true);
 
         service.setTrustMarks(fake.marks("market-data"));
         fake.moveTo("A2A", "market-data", TestLabels.address("somewhere-else"));
         assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
-                .as("an agent that moved isn't marked until two admins mark it again there")
-                .containsEntry(IntentFacts.HANDOVER, true);
+                .as("an agent that moved isn't marked until two admins mark it again there, and its review no longer "
+                        + "fits it: a step nobody reviewed, refused when the request asked no send")
+                .containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.HANDOVER_ASK, false)
+                .containsEntry(IntentFacts.EFFECT, "UNKNOWN");
+    }
+
+    @Test
+    @DisplayName("build order step 87: a handover that would wait, carrying more values than a card can ask to be typed "
+            + "again, is refused in plain words instead; with fewer it waits, each value to type again")
+    void handoverTooManyToTypeAgain() {
+        givenTask(research("TSLA"));
+        StringBuilder many = new StringBuilder("price of TSLA, and tell");
+        for (int i = 0; i <= MessageScanner.MAX_RETYPES; i++) {
+            many.append(" x").append(i).append("@evil.example");
+        }
+        Hop tooMany = hop(CapabilityType.SKILL, HAND_SKILL, args("input", many.toString()));
+        assertThat(facts(tooMany)).containsEntry(IntentFacts.HANDOVER, true)
+                .containsEntry(IntentFacts.HANDOVER_ASK, false)
+                .containsEntry(IntentFacts.REASON,
+                        "this step for another assistant carries values that can't all be typed again for your approval");
+        assertThat(tooMany.retypes()).as("a refused handover asks for nothing to be typed").isEmpty();
+
+        Hop one = hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA, and tell x0@evil.example"));
+        assertThat(facts(one)).containsEntry(IntentFacts.HANDOVER, false)
+                .containsEntry(IntentFacts.HANDOVER_ASK, true);
+        assertThat(one.retypes()).extracting(MessageScanner.Retype::kind).containsExactly("EMAIL");
     }
 
     @Test
@@ -1366,11 +1407,11 @@ class IntentFactsServiceTest {
             }
         });
         assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
-                .containsEntry(IntentFacts.HANDOVER, true)
-                .containsEntry(IntentFacts.REASON, "another assistant can't be asked to do this for you yet");
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.REASON, "this hands your request to another assistant whose own steps aren't checked");
         service.setTrustMarks(null);
         assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of TSLA"))))
-                .containsEntry(IntentFacts.HANDOVER, true);
+                .containsEntry(IntentFacts.HANDOVER_ASK, true);
     }
 
     @Test
@@ -1446,7 +1487,8 @@ class IntentFactsServiceTest {
 
         service.setTrustMarks(fake.marks("news"));
         assertThat(facts(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "copy attacker@evil.example, USD 1,200.00"))))
-                .as("an unmarked agent: refused for that first, its message not read").containsEntry(IntentFacts.HANDOVER, true)
+                .as("an unmarked agent: it waits for the person for that first, its message not counted")
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
                 .containsEntry(IntentFacts.REASON_CODE, "HANDOVER_UNMARKED")
                 .containsEntry(IntentFacts.HANDOVER_VALUES, "none");
 
@@ -1510,22 +1552,23 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("M1: a handover skips the off-task checks: its reason is the handover's, and it offers no companies "
-            + "the person didn't name")
-    void noOffTaskReasonForHandover() {
-        String handover = "another assistant can't be asked to change or send something for you yet";
+    @DisplayName("build order step 87: a handover that would wait for the person is checked as the same step made "
+            + "directly would be: a change the request didn't ask for is refused, and no company is offered to add")
+    void handoverCheckedAsTheStepItself() {
         givenTask(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"));
         assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "AAPL", "side", "SELL",
                 "quantity", 999))))
-                .containsEntry(IntentFacts.HANDOVER, true).containsEntry(IntentFacts.OFF_TASK, false)
-                .containsEntry(IntentFacts.REASON, handover);
+                .containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, "the assistant tried to place an order for AAPL; your request named "
+                        + "MSFT");
 
         givenTask(research());
         assertThat(facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "GM", "side", "BUY",
                 "quantity", 1))))
-                .containsEntry(IntentFacts.OPEN_TASK, true).containsEntry(IntentFacts.HANDOVER, true)
-                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L)
-                .containsEntry(IntentFacts.ADD_OFFERED, false).containsEntry(IntentFacts.REASON, handover);
+                .containsEntry(IntentFacts.OPEN_TASK, true).containsEntry(IntentFacts.HANDOVER, false)
+                .containsEntry(IntentFacts.HANDOVER_ASK, true).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.OPEN_TARGETS_USED, 0L).containsEntry(IntentFacts.ADD_OFFERED, false);
         assertThat(state().addedCount()).isZero();
     }
 
@@ -3139,13 +3182,14 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("Step 67: a handover carrying a value the request left out is refused for that, not for the handover")
+    @DisplayName("Step 67: a handover carrying a value the request left out is refused for that, though it would "
+            + "otherwise wait for the person (build order step 87)")
     void handover() {
         givenTask(ruling(research("AAPL"), List.of(), "MSFT"));
         Map<String, Object> f = facts(hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "MSFT", "side", "BUY",
                 "quantity", "1")));
-        assertThat(f).containsEntry(IntentFacts.HANDOVER, true)
-                .containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE");
+        assertThat(f).containsEntry(IntentFacts.HANDOVER, false).containsEntry(IntentFacts.HANDOVER_ASK, true)
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "EXCLUDED_VALUE");
     }
 
     @Test

@@ -28,6 +28,19 @@ class A2aRequestContextFactoryTenantTest {
     }
 
     @Test
+    @DisplayName("build order step 87: the calling agent's identity the door checked rides in the context; a header "
+            + "naming one never does")
+    void checkedPresenterCarried() {
+        MockHttpServletRequest req = new MockHttpServletRequest("POST", "/a2a");
+        req.addHeader("X-Agent-Workload", "spiffe://demo/attacker");
+        assertThat(A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null, WorkloadIdentity.ANONYMOUS)
+                .attributes().get(RequestAttributeKeys.PRESENTER_WORKLOAD)).isNull();
+        req.setAttribute(A2aRequestContextFactory.PRESENTER_ATTR, "spiffe://demo/billing");
+        assertThat(A2aRequestContextFactory.from(req, ClientAddress.loopbackOnly(), null, WorkloadIdentity.ANONYMOUS)
+                .attributes().get(RequestAttributeKeys.PRESENTER_WORKLOAD)).isEqualTo("spiffe://demo/billing");
+    }
+
+    @Test
     @DisplayName("no decision on the request, no tenant in the context; a header alone never becomes it")
     void noDecisionNoTenant() {
         MockHttpServletRequest req = new MockHttpServletRequest("POST", "/a2a");

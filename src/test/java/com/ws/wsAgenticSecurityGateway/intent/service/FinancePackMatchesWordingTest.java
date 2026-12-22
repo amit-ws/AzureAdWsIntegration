@@ -78,10 +78,12 @@ class FinancePackMatchesWordingTest {
         assertThat(reason(ReasonCode.TOOL_CHANGED)).isEqualTo("this tool changed and needs an admin's approval");
         assertThat(reason(ReasonCode.TOOL_NOT_REVIEWED)).isEqualTo("this tool hasn't been reviewed");
         assertThat(reason(ReasonCode.TOOL_REVIEW_BROKEN)).isEqualTo("this tool's review doesn't match the tool");
+        // Build order step 87: such a handover now waits for the person instead of being refused, so its words say why
+        // it waits.
         assertThat(reason(ReasonCode.HANDOVER_UNMARKED))
-                .isEqualTo("another assistant can't be asked to do this for you yet");
+                .isEqualTo("this hands your request to another assistant whose own steps aren't checked");
         assertThat(reason(ReasonCode.HANDOVER_CHANGE_OR_SEND))
-                .isEqualTo("another assistant can't be asked to change or send something for you yet");
+                .isEqualTo("this asks another assistant to change or send something for you");
         assertThat(reason(ReasonCode.NO_TASK)).isEqualTo("this step isn't part of a request from the app");
         assertThat(reason(ReasonCode.TASK_CHECK_FAILED)).isEqualTo("the task couldn't be checked");
         assertThat(reason(ReasonCode.TASK_NOT_FOUND)).isEqualTo("the task wasn't found");

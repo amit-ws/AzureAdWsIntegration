@@ -77,6 +77,14 @@ public final class MessageScanner {
     private static final int MAX_GROWTH = 4;
     /** A number written as a phone number may be: "+" optional, then 7 to 15 digits. */
     private static final Pattern PHONE_VALUE = Pattern.compile("\\+?[0-9]{7,15}");
+    /** The most values one card asks the person to type again (build order step 87). */
+    public static final int MAX_RETYPES = 8;
+    /** The longest value the person may type for one of them. */
+    public static final int MAX_TYPED = 256;
+    /** The kind of a value to type again that is an amount of money: this, a colon and its currency ("AMOUNT:USD"). */
+    public static final String AMOUNT_KIND = "AMOUNT";
+    /** The kind of a value to type again that is a value of one of the door's kinds: this and the kind's key. */
+    public static final String KIND_PREFIX = "kind:";
 
     /**
      * What a request holds, for telling what a message adds.
@@ -190,6 +198,48 @@ public final class MessageScanner {
         }
     }
 
+    /**
+     * One value a step's inputs carry that its request lacks, for the person to type again on the step's card (build
+     * order step 87), as values are compared: its kind (an address's kind, {@value #AMOUNT_KIND} with the amount's
+     * currency, or {@value #KIND_PREFIX} with a door kind's key) and its key. Never logged and never stored: a hold
+     * keeps only a fingerprint of it.
+     *
+     * @param kind  what the value is
+     * @param key   the value as it is compared
+     * @param words what it is in plain words, for the card ("an account number", "a booking reference")
+     */
+    public record Retype(String kind, String key, String words) {
+
+        @Override
+        public String toString() {
+            return "Retype[" + kind + "]"; // never the value
+        }
+    }
+
+    /**
+     * The values a step's inputs carry that its request lacks, each once, in the order they are found (build order step
+     * 87): what the person types again before the step runs.
+     *
+     * @param values    each value to type again
+     * @param unkeyed   whether one of them can't be read for sure (an amount written in words, or beside a word for
+     *                  its size), so it can't be typed again and compared
+     * @param unchecked whether the inputs couldn't be checked at all
+     */
+    public record Retypes(List<Retype> values, boolean unkeyed, boolean unchecked) {
+
+        /** Nothing to type again. */
+        public static final Retypes NONE = new Retypes(List.of(), false, false);
+
+        public Retypes {
+            values = values == null ? List.of() : List.copyOf(values);
+        }
+
+        /** Whether a card can ask the person to type every one of them again: all read for sure, and not too many. */
+        public boolean typable() {
+            return !unchecked && !unkeyed && values.size() <= MAX_RETYPES;
+        }
+    }
+
     private final int maxChars;
     private final String baseCurrency;
 
@@ -253,6 +303,31 @@ public final class MessageScanner {
         /** The amounts the request doesn't allow. */
         int amounts;
         final Map<ValueKind, Set<String>> values = new LinkedHashMap<>();
+        /** Build order step 87: each value the request lacks, as the person would type it again, in order. */
+        final Map<String, Retype> retypes = new LinkedHashMap<>();
+        /** ...and whether one of them can't be read for sure. */
+        boolean unkeyed;
+
+        boolean asks(String kind, String key) {
+            return retypes.containsKey(kind + "\u0000" + key);
+        }
+
+        void retype(String kind, String key, String words) {
+            if (key != null && !key.isEmpty()) {
+                retypes.putIfAbsent(kind + "\u0000" + key, new Retype(kind, key, words));
+            } else {
+                unkeyed = true;
+            }
+        }
+
+        void amount(Money m) {
+            if (m != null && m.problem() == null && m.op() != Money.Op.FULL && m.minor() != null
+                    && m.currency() != null) {
+                retype(AMOUNT_KIND + ":" + m.currency(), m.currency() + ":" + m.minor(), Kind.AMOUNT.words());
+            } else {
+                unkeyed = true;
+            }
+        }
     }
 
     /** A message that couldn't be checked. */
@@ -297,6 +372,113 @@ public final class MessageScanner {
 
     private static Result unchecked() {
         return new Result(Set.of(), true, 0, List.of());
+    }
+
+    /**
+     * Build order step 87: the values a step's inputs carry that its request lacks, read as {@link #scan} reads them,
+     * for the person to type again on its card: each address, phone number, link, account number and destination, each
+     * amount of money the request doesn't allow, and each value of the door's own kinds. Never throws: inputs it can't
+     * read are unchecked.
+     *
+     * @param request what the request holds; {@link RequestValues#NONE} for every value to be typed again
+     */
+    public Retypes retypes(Map<String, Object> arguments, DoorKinds kinds, RequestValues request) {
+        if (arguments == null || arguments.isEmpty()) {
+            return Retypes.NONE;
+        }
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        RequestValues r = request == null ? RequestValues.NONE : request;
+        try {
+            if (!withinLimits(arguments)) {
+                return new Retypes(List.of(), false, true);
+            }
+            List<ValueKind> strong = strongKinds(k);
+            Found found = new Found();
+            walk(arguments, k, r, have(r, k, strong), strong, new Amounts(k.of(DoorKinds.AMOUNT)
+                    .map(ValueKind::currency).orElse(null), baseCurrency, r.ceilings()), found);
+            return new Retypes(List.copyOf(found.retypes.values()), found.unkeyed, false);
+        } catch (Unchecked e) {
+            return new Retypes(List.of(), false, true);
+        } catch (RuntimeException | StackOverflowError e) {
+            return new Retypes(List.of(), false, true);
+        }
+    }
+
+    /**
+     * Build order step 87: the key of what the person typed for one value to type again, read the way the message was
+     * read, or null when it isn't exactly one value of that kind. An amount may be typed with its currency or, in the
+     * value's own currency, as a plain number.
+     */
+    public String typedKey(String kind, String typed, DoorKinds kinds) {
+        if (kind == null || typed == null || typed.isBlank() || typed.length() > MAX_TYPED) {
+            return null;
+        }
+        DoorKinds k = kinds == null ? DoorKinds.NONE : kinds;
+        String t = TextForms.normalise(typed).strip();
+        try {
+            if (kind.startsWith(AMOUNT_KIND + ":")) {
+                String currency = kind.substring(AMOUNT_KIND.length() + 1);
+                AmountReader.Found read = AmountReader.read(t, currency, baseCurrency, List.of());
+                Money m = read.amounts().size() == 1 && read.drops().isEmpty() ? read.amounts().get(0)
+                        : read.amounts().isEmpty() && read.drops().isEmpty() ? AmountReader.plainAmount(t, currency)
+                        : null;
+                return m != null && m.problem() == null && m.op() != Money.Op.FULL && m.minor() != null
+                        && currency.equals(m.currency()) ? m.currency() + ":" + m.minor() : null;
+            }
+            if (kind.startsWith(KIND_PREFIX)) {
+                ValueKind v = k.byKey().get(kind.substring(KIND_PREFIX.length()));
+                if (v == null) {
+                    return null;
+                }
+                Set<String> keys = find(v, t, k.zone());
+                return keys.size() == 1 ? keys.iterator().next() : null;
+            }
+            Kind a = Kind.valueOf(kind);
+            if (a == Kind.DESTINATION) {
+                return destinationKey(t);
+            }
+            if (a == Kind.PHONE && phoneValue(t) != null) {
+                return phoneValue(t);
+            }
+            Set<String> keys = new LinkedHashSet<>();
+            for (Address found : ValueShapes.addresses(t)) {
+                if (found.kind() == a) {
+                    keys.add(found.key());
+                }
+            }
+            return keys.size() == 1 ? keys.iterator().next() : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Build order step 87: a value's plain words as the one meant ("an account number" reads "the account number"), for
+     * the person's card.
+     */
+    public static String the(String words) {
+        String w = words == null ? "" : words.strip();
+        if (w.startsWith("an ")) {
+            w = w.substring(3);
+        } else if (w.startsWith("a ")) {
+            w = w.substring(2);
+        }
+        return "the " + (w.isEmpty() ? "value" : w);
+    }
+
+    /** A kind's word for one value with its article, for a card ("a flight", "an order number"). */
+    static String article(String one) {
+        if (one == null || one.isBlank()) {
+            return "a value";
+        }
+        String w = one.strip();
+        return ("aeiou".indexOf(Character.toLowerCase(w.charAt(0))) >= 0 ? "an " : "a ") + w;
+    }
+
+    /** A destination as it is compared when typed again: its words, normalised, with spaces as one and no case. */
+    static String destinationKey(String value) {
+        String t = SPACES.matcher(TextForms.normalise(value).strip()).replaceAll(" ").toLowerCase(Locale.ROOT);
+        return t.isEmpty() ? null : t;
     }
 
     /** The door's kinds whose values can be told apart in any text, except email kinds (addresses already). */
@@ -490,9 +672,12 @@ public final class MessageScanner {
         int seen = 0;
         for (String form : forms) {
             text(form, k, have, strong, found);
-            Tally t = amounts(form, money);
+            Tally t = amounts(form, money, at.sized() ? null : found);
             amounts = Math.max(amounts, t.lacking());
             seen = Math.max(seen, t.found());
+        }
+        if (at.sized() && seen > 0) {
+            found.unkeyed = true; // beside a size word, no amount is read for sure, so none can be typed again
         }
         if (hints.isEmpty()) {
             found.amounts += at.sized() ? seen : amounts; // beside a size word, no amount is read for sure
@@ -504,6 +689,7 @@ public final class MessageScanner {
             String phone = phoneValue(first);
             if (phone != null && !have.addresses().contains(phone)) {
                 found.addresses.add(Kind.PHONE);
+                found.retype(Kind.PHONE.name(), phone, Kind.PHONE.words());
             }
         }
         if (byName.contains(Kind.AMOUNT) && seen == 0) {
@@ -511,14 +697,47 @@ public final class MessageScanner {
             // currency (the larger of the ways it could be meant), and allowed only when it fits the request.
             Money bare = AmountReader.plainAmount(first, money.forBare(at.currency()));
             amounts = bare != null && allowed(bare, money.ceilings()) ? 0 : 1;
+            if (amounts > 0 && !at.sized()) {
+                found.amount(bare);
+            }
         }
         if (at.sized() && (seen > 0 || byName.contains(Kind.AMOUNT))) {
             amounts = Math.max(seen, 1); // beside a size word ("unit": "thousand"), no amount is read for sure
+            found.unkeyed = true;
         }
         found.amounts += amounts;
         if (byName.contains(Kind.DESTINATION) && !first.isBlank() && !destinationInRequest(first, k, r, have)) {
             found.addresses.add(Kind.DESTINATION);
+            if (!carriesAsked(forms.isEmpty() ? List.of(raw) : forms, k, strong, found)) {
+                found.retype(Kind.DESTINATION.name(), destinationKey(first), Kind.DESTINATION.words());
+            }
         }
+    }
+
+    /**
+     * Build order step 87: whether a recipient or destination already carries an address, or a value of the door's
+     * kinds, that the person types again: that value says where it goes, so the person isn't asked a second time.
+     */
+    private static boolean carriesAsked(List<String> forms, DoorKinds k, List<ValueKind> strong, Found found) {
+        for (String form : forms) {
+            for (Address a : ValueShapes.addresses(form)) {
+                if (found.asks(a.kind().name(), a.key())) {
+                    return true;
+                }
+            }
+            String phone = phoneValue(form);
+            if (phone != null && found.asks(Kind.PHONE.name(), phone)) {
+                return true;
+            }
+            for (ValueKind kind : strong) {
+                for (String key : find(kind, form, k.zone())) {
+                    if (found.asks(KIND_PREFIX + kind.key(), key)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -554,6 +773,7 @@ public final class MessageScanner {
         for (Address a : ValueShapes.addresses(t)) {
             if (!have.addresses().contains(a.key())) {
                 found.addresses.add(a.kind());
+                found.retype(a.kind().name(), a.key(), a.kind().words());
             }
         }
         for (ValueKind kind : strong) {
@@ -561,6 +781,7 @@ public final class MessageScanner {
             for (String key : find(kind, t, k.zone())) {
                 if (!known.contains(key)) {
                     found.values.computeIfAbsent(kind, x -> new LinkedHashSet<>()).add(key);
+                    found.retype(KIND_PREFIX + kind.key(), key, article(kind.one()));
                 }
             }
         }
@@ -575,34 +796,43 @@ public final class MessageScanner {
      * amount and the reader reads none ("$3.1K"); and an amount written in words anywhere else. Only the first can be
      * allowed: the others can't be read for sure.
      */
-    private static Tally amounts(String text, Amounts money) {
+    private static Tally amounts(String text, Amounts money, Found found) {
         // An amount's parts read together however they are spaced: a run of spaces as one, a run with a line break as
         // one line break ("$12   thousand" is "$12 thousand").
         String t = SPACES.matcher(text).replaceAll(r -> r.group().indexOf('\n') >= 0 || r.group().indexOf('\r') >= 0
                 ? "\n" : " ");
         AmountReader.Found read = AmountReader.read(t, money.doorCurrency(), money.baseCurrency(), List.of());
-        int found = 0;
+        int seen = 0;
         int lacking = 0;
         for (Money m : read.amounts()) {
-            found++;
+            seen++;
             if (!allowed(m, money.ceilings())) {
                 lacking++;
+                if (found != null) {
+                    found.amount(m); // build order step 87: an amount to type again
+                }
             }
         }
-        found += read.drops().size();
+        seen += read.drops().size();
         lacking += read.drops().size();
         List<int[]> shapes = ValueShapes.amountPlaces(t);
+        int unread = read.drops().size();
         for (int[] place : shapes) {
             if (!overlapsAny(place, read.places())) {
-                found++;
+                seen++;
                 lacking++;
+                unread++;
             }
         }
         if (ValueShapes.amountInWords(blank(t, read.places(), shapes))) {
-            found++;
+            seen++;
             lacking++;
+            unread++;
         }
-        return new Tally(found, lacking);
+        if (found != null && unread > 0) {
+            found.unkeyed = true; // an amount found but not read for sure can't be typed again
+        }
+        return new Tally(seen, lacking);
     }
 
     /**

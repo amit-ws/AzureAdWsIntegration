@@ -215,7 +215,7 @@ class StepWordsTest {
             assertThat(StepWords.of(false, false, false, "REQUIRE_APPROVAL", IntentRules.UNLABELLED,
                     new HoldOutcome(HoldOutcome.Result.NOT_HOLDABLE, null, false, "detail"), type,
                     valid(why.text(), why))).as("%s", why).isEqualTo(outcome(TaskStep.Status.NOT_RUN,
-                    ReasonCode.UNREVIEWED_CANT_WAIT, why.text() + ", and only tool calls can wait for your approval "
+                    ReasonCode.UNREVIEWED_CANT_WAIT, why.text() + ", and it can't wait for your approval "
                             + "for now", null));
         }
         assertThat(held(HoldOutcome.Result.NOT_HOLDABLE, CapabilityType.PROMPT))

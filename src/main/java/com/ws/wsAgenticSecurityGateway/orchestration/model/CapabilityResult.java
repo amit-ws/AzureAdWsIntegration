@@ -89,6 +89,31 @@ public record CapabilityResult(boolean error, String summary, int itemCount, Str
         return new CapabilityResult(true, message != null ? message : "", 0, "", Refusal.RECORD_NOT_SAVED, "");
     }
 
+    /**
+     * Build order step 87: work handed to another agent that waits for the person, with the hold it waits on, which is
+     * the asking agent's task at its door. An error, as nothing ran; never on the wire as such.
+     */
+    public record Waiting(java.util.UUID holdId, String message) {
+    }
+
+    /**
+     * Build order step 87: a handover waiting for the person on the hold given: the summary as any refusal's, and the
+     * plain message the asking agent is told.
+     */
+    public static CapabilityResult waiting(String summary, java.util.UUID holdId, String message) {
+        return new CapabilityResult(true, summary != null ? summary : "", 0, "", new Waiting(holdId, message), "");
+    }
+
+    /** The hold a handover waits on for the person (build order step 87), or null for any other result. */
+    public java.util.UUID waitingOn() {
+        return error && payload instanceof Waiting w ? w.holdId() : null;
+    }
+
+    /** What the asking agent is told about a handover waiting for the person (build order step 87), or null. */
+    public String waitingMessage() {
+        return error && payload instanceof Waiting w ? w.message() : null;
+    }
+
     /** Whether this is the gateway's refusal of a step whose decision record couldn't be saved (build order step 56). */
     public boolean recordNotSaved() {
         return error && payload == Refusal.RECORD_NOT_SAVED;

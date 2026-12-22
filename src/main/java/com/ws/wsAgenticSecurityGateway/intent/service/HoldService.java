@@ -87,7 +87,8 @@ import java.util.function.BooleanSupplier;
  *       rule is the only reason to ask, the task's one "continue?" question is raised (carrying the call when the step
  *       is a tool). Any other reason (an unreviewed tool, an order, a send, an administrator's own approval rule) gets
  *       that action's own card instead, so Continue can only ever answer the budget;</li>
- *   <li>not a tool call (agent-to-agent, prompt, resource): refused, since only tool calls can be held in the MVP;</li>
+ *   <li>a prompt or a resource: refused, since only tool calls and work handed to another agent (build order step 87)
+ *       can be held for now;</li>
  *   <li>too many calls already waiting in this task, or too many calls held in it in all (the "continue?" question
  *       doesn't count, so the budget never ends a request on its own): refused;</li>
  *   <li>otherwise the call is held, with the first card the rules name (build order step 79): an unreviewed tool, a
@@ -151,19 +152,19 @@ public class HoldService {
     static final String NOT_HOLDABLE = "This step needs a person's approval, which isn't available for this kind of "
             + "step yet, so it was not run.";
     /** Build order step 85: a prompt or resource nobody reviewed, or that changed since, can't wait for a person. */
-    static final String PROMPT_NOT_REVIEWED = "Nobody has reviewed this prompt yet, and only tool calls can wait for a "
+    static final String PROMPT_NOT_REVIEWED = "Nobody has reviewed this prompt yet, and prompts can't wait for a "
             + "person's approval for now, so it was not fetched.";
-    static final String PROMPT_CHANGED = "This prompt changed since it was reviewed, and only tool calls can wait for "
-            + "a person's approval for now, so it was not fetched.";
-    static final String RESOURCE_NOT_REVIEWED = "Nobody has reviewed this resource yet, and only tool calls can wait "
-            + "for a person's approval for now, so it was not read.";
-    static final String RESOURCE_CHANGED = "This resource changed since it was reviewed, and only tool calls can wait "
-            + "for a person's approval for now, so it was not read.";
+    static final String PROMPT_CHANGED = "This prompt changed since it was reviewed, and prompts can't wait for a "
+            + "person's approval for now, so it was not fetched.";
+    static final String RESOURCE_NOT_REVIEWED = "Nobody has reviewed this resource yet, and resources can't wait for a "
+            + "person's approval for now, so it was not read.";
+    static final String RESOURCE_CHANGED = "This resource changed since it was reviewed, and resources can't wait for "
+            + "a person's approval for now, so it was not read.";
     /** Build order step 85: a reviewed prompt or resource whose step needed a person's approval for another reason. */
-    static final String PROMPT_NEEDS_APPROVAL = "This prompt needs a person's approval, and only tool calls can wait "
-            + "for one for now, so it was not fetched.";
-    static final String RESOURCE_NEEDS_APPROVAL = "This resource needs a person's approval, and only tool calls can "
-            + "wait for one for now, so it was not read.";
+    static final String PROMPT_NEEDS_APPROVAL = "This prompt needs a person's approval, and prompts can't wait for "
+            + "one for now, so it was not fetched.";
+    static final String RESOURCE_NEEDS_APPROVAL = "This resource needs a person's approval, and resources can't wait "
+            + "for one for now, so it was not read.";
     static final String CAP_REACHED = "Too many actions in this request are already waiting for the person's approval, "
             + "so this one was not run.";
     static final String HOLD_LIMIT = "This request has already asked the person about too many actions, so this one "
@@ -316,6 +317,36 @@ public class HoldService {
     }
 
     /**
+     * Build order step 87: a waiting handover, for the agent that handed the work over to read on its own credential:
+     * the hold, when it is work handed to another agent that this same agent asked for (by its own verified identity,
+     * recorded when the work was held) in the same tenant. Empty otherwise, whatever the reason, so no agent learns of
+     * another's handovers. Never throws.
+     */
+    public Optional<StoredHold> handoverFor(UUID holdId, String tenant, String workload) {
+        if (holdId == null || tenant == null || workload == null || workload.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            HoldCheck c = store.verify(holdId);
+            if (!c.isValid() || c.hold() == null) {
+                return Optional.empty();
+            }
+            StoredHold h = c.hold();
+            HoldEnvelope env = h.envelope();
+            if (h.kind() != HoldKind.CALL || !tenant.equals(h.tenant()) || env == null || env.capability() == null
+                    || !CapabilityType.SKILL.name().equals(env.capability().type()) || env.actor() == null
+                    || !workload.equals(env.actor().workload())) {
+                return Optional.empty();
+            }
+            return Optional.of(h);
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: a waiting handover couldn't be read for its agent ({})",
+                    e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /**
      * Why a step that isn't a tool call wasn't held (build order step 85): a prompt or resource says plainly that only
      * tool calls can wait for a person, and whether nobody reviewed it or it changed since; any other step says this
      * kind of step can't wait for a person yet.
@@ -429,9 +460,11 @@ public class HoldService {
         }
 
         boolean tool = hop.capabilityType() == CapabilityType.TOOL;
+        // Build order step 87: work handed to another agent waits for the person too, its exact message held.
+        boolean handover = hop.capabilityType() == CapabilityType.SKILL;
         String argsJson = null;
         String callMac = null;
-        if (tool) {
+        if (tool || handover) {
             byte[] argBytes = CanonicalJson.bytes(hop.arguments() != null ? hop.arguments() : Map.of());
             if (argBytes.length > properties.getMaxHeldArgsBytes()) {
                 return refused(HoldOutcome.Result.TOO_LARGE, TOO_LARGE);
@@ -464,18 +497,18 @@ public class HoldService {
                 // request gets no new card.
                 return refused(HoldOutcome.Result.CANCELLED, ENDED_BY_NEWER_MESSAGE);
             }
-            if (tool && state.watchSent(callMac)) {
+            if ((tool || handover) && state.watchSent(callMac)) {
                 // A Watch only step of this request already sent this exact call (M0b): no card, so it can't run twice.
                 return refused(HoldOutcome.Result.ALREADY_HANDLED, WATCH_SENT);
             }
-            if (tool) {
+            if (tool || handover) {
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
                 if (existing.isPresent()) {
                     return byStatus(q, existing.get(), now);
                 }
             }
             if (onlyAdd) {
-                return askToAdd(q, r, ref, f, askedBy, tool, argsJson, now);
+                return askToAdd(q, r, ref, f, askedBy, tool, tool ? argsJson : null, now);
             }
             if (budgetAsked) {
                 Optional<StoredHold> waiting = liveQuestion(q, ref.id(), state, now);
@@ -483,10 +516,11 @@ public class HoldService {
                     return budgetWaiting(waiting.get(), q.hop().intentWording());
                 }
                 if (onlyBudget) {
-                    return askToContinue(q, r, ref, f, askedBy, tool, callMac, argsJson, now);
+                    return askToContinue(q, r, ref, f, askedBy, tool, tool ? callMac : null, tool ? argsJson : null,
+                            now);
                 }
             }
-            if (!tool) {
+            if (!tool && !handover) {
                 return refused(HoldOutcome.Result.NOT_HOLDABLE, notHoldable(hop, f, askedBy));
             }
             if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
@@ -823,7 +857,9 @@ public class HoldService {
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("v", 1);
         identity.put("task", taskId.toString());
-        identity.put("type", CapabilityType.TOOL.name());
+        // A tool call's identity is as it always was; a handover's names its kind (build order step 87).
+        identity.put("type", hop.capabilityType() == CapabilityType.SKILL ? CapabilityType.SKILL.name()
+                : CapabilityType.TOOL.name());
         identity.put("publicName", hop.publicName());
         identity.put("server", hop.serverName());
         identity.put("original", hop.originalName());
@@ -852,8 +888,22 @@ public class HoldService {
                 hop.serverName(), hop.originalName(), q.protocol(), IntentFactsService.actorKey(q.chain()),
                 q.agentId() != null ? q.agentId().toString() : null, q.sessionId(), q.ownCredentials(), callMac,
                 argsJson, hasCall ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
-                flags, checkedWith(hop, task.tenant()), hasCall ? retypeArg(hop, task.tenant()) : null, reason,
-                q.correlationId(), hop.traceId());
+                flags, checkedWith(hop, task.tenant()),
+                hasCall && hop.capabilityType() == CapabilityType.TOOL ? retypeArg(hop, task.tenant()) : null, reason,
+                q.correlationId(), hop.traceId(), null, null, null, workloadOf(hop),
+                kind == HoldKind.CALL && hasCall ? hop.retypes() : List.of());
+    }
+
+    /**
+     * Build order step 87: the asking agent's own verified identity, as its front door proved it, for the agent alone
+     * to read its waiting handover later; null when none was proved.
+     */
+    static String workloadOf(Hop hop) {
+        Object w = hop.requestContext() != null && hop.requestContext().attributes() != null
+                ? hop.requestContext().attributes().get(
+                com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys.PRESENTER_WORKLOAD)
+                : null;
+        return w instanceof String s && !s.isBlank() && s.length() <= 256 ? s : null;
     }
 
     /**
@@ -1650,8 +1700,9 @@ public class HoldService {
             return new WouldHave.Projection(HoldOutcome.Result.DENY_FACT, null);
         }
         boolean tool = hop.capabilityType() == CapabilityType.TOOL;
+        boolean handover = hop.capabilityType() == CapabilityType.SKILL; // held as On holds it (build order step 87)
         String callMac = null;
-        if (tool) {
+        if (tool || handover) {
             byte[] argBytes = CanonicalJson.bytes(hop.arguments() != null ? hop.arguments() : Map.of());
             if (argBytes.length > properties.getMaxHeldArgsBytes()) {
                 return new WouldHave.Projection(HoldOutcome.Result.TOO_LARGE, null);
@@ -1667,10 +1718,10 @@ public class HoldService {
         if (state.isStopped() || state.isSuperseded()) {
             return new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null);
         }
-        if (tool && state.watchSent(callMac)) {
+        if ((tool || handover) && state.watchSent(callMac)) {
             return new WouldHave.Projection(HoldOutcome.Result.ALREADY_HANDLED, null);
         }
-        if (tool) {
+        if (tool || handover) {
             Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
             if (existing.isPresent()) {
                 return statusView(existing.get(), now);
@@ -1688,7 +1739,7 @@ public class HoldService {
                 return new WouldHave.Projection(HoldOutcome.Result.BUDGET_ASKED, HoldCard.BUDGET);
             }
         }
-        if (!tool) {
+        if (!tool && !handover) {
             return new WouldHave.Projection(HoldOutcome.Result.NOT_HOLDABLE, null);
         }
         if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
@@ -1784,14 +1835,14 @@ public class HoldService {
     }
 
     /**
-     * A Watch only tool step is about to send its call (after its credentials, before it goes out): its identity, as a
-     * hold keys it, is kept in its task's state for the task's life, so On never runs the same action again through a
-     * card. Uses the step's task, or the task that lapsed while the request ran (cards outlive their task). Nothing
-     * else changes, and the step always goes ahead. Never throws.
+     * A Watch only tool step, or handover (build order step 87), is about to send its call (after its credentials,
+     * before it goes out): its identity, as a hold keys it, is kept in its task's state for the task's life, so On
+     * never runs the same action again through a card. Uses the step's task, or the task that lapsed while the request
+     * ran (cards outlive their task). Nothing else changes, and the step always goes ahead. Never throws.
      */
     public void noteWatchSent(Hop hop, String inputSchema) {
         if (hop == null || hop.stepMode() == null || hop.stepMode().mode() != IntentMode.WATCH
-                || hop.capabilityType() != CapabilityType.TOOL) {
+                || hop.capabilityType() != CapabilityType.TOOL && hop.capabilityType() != CapabilityType.SKILL) {
             return;
         }
         try {
