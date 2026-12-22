@@ -434,8 +434,10 @@ public class TaskViewService {
                 a.put("id", o.hold().id().toString());
                 a.put("ref", ApprovalService.ref(o.hold().id()));
                 a.put("kind", ApprovalService.kindWord(o.hold().kind()));
-                a.put("title", o.hold().kind() != HoldKind.ADD ? ApprovalService.title(o.hold().card(), w)
+                a.put("title", o.hold().kind() != HoldKind.ADD
+                        ? ApprovalService.title(o.hold().card(), w, ApprovalService.typeOf(o.env()))
                         : waitingAdds.contains(o) ? waitingAddTitle : addTitle(List.of(o), w));
+                a.put("step", ApprovalService.stepWord(o.env())); // build order step 88
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now, w));
                 // Build order step 53: the label and its meaning every screen shows, and who asked.

@@ -237,6 +237,120 @@ class ApprovedRunTest {
         verify(mcpClientService, never()).callTool(any(), any(), any(), any(), any(), any());
     }
 
+    // ── Build order step 88: a held prompt or resource read ───────────────────────────────────────────────
+
+    private static final String PROMPT = "ops_crew_brief";
+    private static final String READ = "ops_flight_status";
+    private static final String TEMPLATE = "flights://{flight}/status";
+
+    private ApprovedCall stepCall(String publicName, String original, String action, Map<String, Object> args) {
+        ActChain chain = new ActChain(List.of(Principal.human(SUB, "person", IDP, true),
+                Principal.agent("id-advisor", "advisor", "KEYCLOAK", true)));
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("advisor").action(action)
+                .resourceName(publicName).serverName(SERVER).arguments(args).actChain(chain.toClaim()).build();
+        return new ApprovedCall(UUID.randomUUID(), TENANT, new TaskRef(taskId, "s256"), publicName, SERVER, original,
+                "MCP", AGENT_ID, "session-1", chain, request, List.of("ask-rule"), "trace-held", "corr-held");
+    }
+
+    private void givenPrompt(String original) {
+        when(profiles.isCapabilityAllowed(AGENT_ID, PROMPT, "PROMPT")).thenReturn(true);
+        when(registryService.lookupByPublicName(PROMPT)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(PROMPT).originalName(original).serverConfigName(SERVER)
+                .type(CapabilityDescriptor.CapabilityType.PROMPT).build()));
+    }
+
+    private void givenRead(String address) {
+        when(profiles.isCapabilityAllowed(AGENT_ID, READ, "RESOURCE")).thenReturn(true);
+        when(registryService.lookupByPublicName(READ)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(READ).originalName("flight_status").resourceUri(address).serverConfigName(SERVER)
+                .type(CapabilityDescriptor.CapabilityType.RESOURCE).build()));
+    }
+
+    @Test
+    @DisplayName("Build order step 88: an approved prompt is checked again like a tool call, then fetched once with "
+            + "its held inputs on the server's own credentials; a prompt that changed is never fetched")
+    void approvedPrompt() {
+        givenPrompt("crew_brief");
+        McpSchema.GetPromptResult answer = new McpSchema.GetPromptResult("Brief", List.of(new McpSchema.PromptMessage(
+                McpSchema.Role.USER, new McpSchema.TextContent("Summarise BA117"))));
+        when(mcpClientService.getPrompt(SERVER, "crew_brief", Map.of("flight", "BA117"))).thenReturn(answer);
+        Hop hop = new Hop(CapabilityType.PROMPT, PROMPT, Map.of("flight", "BA117"), null, RequestContext.empty());
+        ApprovedCall call = stepCall(PROMPT, "crew_brief", "promptGet", Map.of("flight", "BA117"));
+
+        ApprovedRun r = orchestrator.runApproved(call, hop, claim(true));
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(r.result().payload()).isSameAs(answer);
+        assertThat(claims.get()).isEqualTo(1);
+        String schema = com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.InputSchemas.of(
+                registryService.lookupByPublicName(PROMPT).orElseThrow());
+        verify(facts).applyForApprovedRun(eq(hop), eq(call.chain()), eq(TENANT), eq(call.request()), eq(schema));
+        verify(engine).evaluate(eq(TENANT), eq(call.request()), eq(CedarPolicyEngine.RuleView.FULL), any());
+        verify(adapter).getApprovedPrompt(hop);
+        verify(adapter, never()).applyCredentials(any(), any());
+        verify(mcpClientService).getPrompt(SERVER, "crew_brief", Map.of("flight", "BA117"));
+
+        givenPrompt("crew_brief_v2");
+        ApprovedRun changed = orchestrator.runApproved(stepCall(PROMPT, "crew_brief", "promptGet",
+                Map.of("flight", "BA117")), new Hop(CapabilityType.PROMPT, PROMPT, Map.of("flight", "BA117"), null,
+                RequestContext.empty()), claim(true));
+        assertThat(changed.code()).isEqualTo("TOOL_CHANGED");
+        assertThat(changed.reason()).isEqualTo("The prompt changed since this was held, so it won't be fetched.");
+        assertThat(claims.get()).isEqualTo(1);
+        verify(mcpClientService, org.mockito.Mockito.times(1)).getPrompt(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Build order step 88: an approved read through an address template reads the held address once, its "
+            + "parts the read's inputs; an address that no longer fits, or a template that changed, is never read")
+    void approvedTemplateRead() {
+        givenRead(TEMPLATE);
+        List<McpSchema.ResourceContents> contents = List.of(new McpSchema.TextResourceContents(
+                "flights://BA117/status", "application/json", "{\"status\":\"on time\"}"));
+        when(mcpClientService.readResource(any(), eq(SERVER), eq("flights://BA117/status"), any(), anyInt()))
+                .thenReturn(contents);
+        Hop hop = new Hop(CapabilityType.RESOURCE, READ, null, "flights://BA117/status", RequestContext.empty());
+        ApprovedRun r = orchestrator.runApproved(stepCall(READ, TEMPLATE, "resourceRead",
+                Map.of("uri", "flights://BA117/status")), hop, claim(true));
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(r.result().payload()).isEqualTo(contents);
+        assertThat(hop.arguments()).as("the address's parts are the read's inputs").isEqualTo(Map.of("flight",
+                "BA117"));
+        verify(adapter).readApprovedResource(eq(hop), anyString(), any(), anyInt());
+        verify(facts).applyForApprovedRun(eq(hop), any(), eq(TENANT), any(),
+                eq(com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.InputSchemas.forAddress(TEMPLATE)
+                        .toString()));
+
+        ApprovedRun noFit = orchestrator.runApproved(stepCall(READ, TEMPLATE, "resourceRead",
+                Map.of("uri", "trains://9/status")), new Hop(CapabilityType.RESOURCE, READ, null,
+                "trains://9/status", RequestContext.empty()), claim(true));
+        assertThat(noFit.code()).isEqualTo("TOOL_CHANGED");
+        assertThat(noFit.reason()).isEqualTo("What this reads changed since it was held, so it won't be read.");
+
+        givenRead("flights://{flight}/status/v2");
+        ApprovedRun changed = orchestrator.runApproved(stepCall(READ, TEMPLATE, "resourceRead",
+                Map.of("uri", "flights://BA117/status")), new Hop(CapabilityType.RESOURCE, READ, null,
+                "flights://BA117/status", RequestContext.empty()), claim(true));
+        assertThat(changed.code()).isEqualTo("TOOL_CHANGED");
+        assertThat(claims.get()).isEqualTo(1);
+        verify(mcpClientService, org.mockito.Mockito.times(1)).readResource(any(), any(), any(), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("Build order step 88: an approved read of a plain address reads that address once")
+    void approvedPlainRead() {
+        givenRead("flights://board");
+        List<McpSchema.ResourceContents> contents = List.of(new McpSchema.TextResourceContents("flights://board",
+                "text/plain", "BA117 on time"));
+        when(mcpClientService.readResource(any(), eq(SERVER), eq("flights://board"), any(), anyInt()))
+                .thenReturn(contents);
+        Hop hop = new Hop(CapabilityType.RESOURCE, READ, null, "flights://board", RequestContext.empty());
+        ApprovedRun r = orchestrator.runApproved(stepCall(READ, "flights://board", "resourceRead",
+                Map.of("uri", "flights://board")), hop, claim(true));
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(r.result().fullText()).contains("BA117 on time");
+        assertThat(hop.originalName()).isEqualTo("flights://board");
+    }
+
     // ── The happy path ─────────────────────────────────────────────────────────────────────────────────────
 
     @Test

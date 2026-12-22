@@ -112,6 +112,8 @@ public class HoldService {
 
     static final String HELD = "Held for the person's approval (ref %s). It runs once if they approve, and the result "
             + "goes to them. Do not retry it.";
+    // The first text is for a step kept with the question (a tool call, and since build order step 88 a prompt or a
+    // resource read), the second for work handed to another agent.
     static final String BUDGET_ASKED_TOOL = "This request has used its allowance of steps, so the person was asked "
             + "whether to continue (ref %s). If they do, this call runs once and the result goes to them. Do not retry it.";
     static final String BUDGET_ASKED_STEP = "This request has used its allowance of steps, so the person was asked "
@@ -119,7 +121,8 @@ public class HoldService {
     /** Waiting on the "continue?" question (build order step 52: its steps in the words of the request's door). */
     static final String BUDGET_WAITING = "Waiting for the person to allow more %s (ref %s). This step was not run.";
     // Build order step 69: values to add. Never "don't retry": once the person adds a value, a later step that uses it
-    // runs as part of the request.
+    // runs as part of the request. The first text is for a step kept with its card (a tool call, and since build order
+    // step 88 a prompt or a resource read), the second for work handed to another agent.
     // The values aren't named here: this text is also the hold's record, which never keeps a value (step 58).
     static final String ADD_ASKED_TOOL = "The person was asked whether to add values this step uses to the request "
             + "(ref %s). This step wasn't run: if they add them, it runs once and the result goes to them, and later "
@@ -149,22 +152,12 @@ public class HoldService {
     static final String CANCELLED = "This request was stopped (ref %s). This action was not run and won't be.";
     static final String WITHDRAWN_OFF = "This approval was withdrawn because task checks were switched off (ref %s). "
             + "Send your message again if you still want this.";
+    /**
+     * A step of a kind that can't wait for a person. Since build order step 88 every step type can (a tool call, work
+     * handed to another agent, a prompt and a resource read), so only a step of no known type gets it.
+     */
     static final String NOT_HOLDABLE = "This step needs a person's approval, which isn't available for this kind of "
             + "step yet, so it was not run.";
-    /** Build order step 85: a prompt or resource nobody reviewed, or that changed since, can't wait for a person. */
-    static final String PROMPT_NOT_REVIEWED = "Nobody has reviewed this prompt yet, and prompts can't wait for a "
-            + "person's approval for now, so it was not fetched.";
-    static final String PROMPT_CHANGED = "This prompt changed since it was reviewed, and prompts can't wait for a "
-            + "person's approval for now, so it was not fetched.";
-    static final String RESOURCE_NOT_REVIEWED = "Nobody has reviewed this resource yet, and resources can't wait for a "
-            + "person's approval for now, so it was not read.";
-    static final String RESOURCE_CHANGED = "This resource changed since it was reviewed, and resources can't wait for "
-            + "a person's approval for now, so it was not read.";
-    /** Build order step 85: a reviewed prompt or resource whose step needed a person's approval for another reason. */
-    static final String PROMPT_NEEDS_APPROVAL = "This prompt needs a person's approval, and prompts can't wait for "
-            + "one for now, so it was not fetched.";
-    static final String RESOURCE_NEEDS_APPROVAL = "This resource needs a person's approval, and resources can't wait "
-            + "for one for now, so it was not read.";
     static final String CAP_REACHED = "Too many actions in this request are already waiting for the person's approval, "
             + "so this one was not run.";
     static final String HOLD_LIMIT = "This request has already asked the person about too many actions, so this one "
@@ -317,6 +310,141 @@ public class HoldService {
     }
 
     /**
+     * Build order step 88: work handed to another agent that stopped partway, needing more information or a sign-in
+     * from the person (A2A input-required or auth-required), waits for the person instead of failing. The hold has the
+     * handover's identity, so the same handover sent again while it waits gets this hold, not a second send; it keeps
+     * what the other agent said and its task's ids beside the handover's inputs, encrypted; approving it sends the
+     * person's reply to the other agent as the next message on the same task, once, re-checked like any approved
+     * handover. Only in On, for a step of a valid request with nothing refusing it; empty when it isn't held, and the
+     * other agent's reply is then passed on as it always was. Never throws.
+     */
+    public Optional<HoldOutcome> holdInterrupted(HoldRequest q,
+                                                 com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult
+                                                         .Interruption stopped) {
+        if (q == null || stopped == null || q.hop() == null || q.hop().capabilityType() != CapabilityType.SKILL
+                || !q.hop().stepMode().mode().enforces() || stopped.taskId() == null) {
+            return Optional.empty();
+        }
+        try {
+            java.util.concurrent.atomic.AtomicReference<UUID> made =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Optional<HoldOutcome> outcome = decideInterrupted(q, stopped, made);
+            outcome.ifPresent(o -> record(q, o));
+            if (made.get() != null) {
+                replaceOlderCards(q, made.get(), Instant.now());
+            }
+            return outcome;
+        } catch (RuntimeException e) {
+            log.warn("Intent hold [{}]: couldn't hold '{}', which stopped partway ({}); its reply is passed on",
+                    q.correlationId(), q.hop().publicName(), e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<HoldOutcome> decideInterrupted(
+            HoldRequest q, com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption stopped,
+            java.util.concurrent.atomic.AtomicReference<UUID> made) {
+        Hop hop = q.hop();
+        IntentReservation r = hop.intentReservation();
+        TaskRef ref = hop.taskRef();
+        Map<String, Object> f = facts(q);
+        if (!validTask(q, r, ref, f) || refusingFact(f)) {
+            return Optional.empty();
+        }
+        Map<String, Object> kept = new LinkedHashMap<>(heldArgs(hop));
+        kept.put(PEER_TURN, peerTurn(stopped));
+        byte[] argBytes = CanonicalJson.bytes(kept);
+        if (argBytes.length > properties.getMaxHeldArgsBytes()) {
+            return Optional.empty();
+        }
+        String argsJson = new String(argBytes, StandardCharsets.UTF_8);
+        String callMac = callMac(hop, ref.id(), q.inputSchema(), r.envelope());
+        TaskState state = r.state();
+        ReentrantLock lock = state.holdLock();
+        if (!tryLock(lock)) {
+            return Optional.empty();
+        }
+        try {
+            Instant now = Instant.now();
+            if (state.isStopped() || state.isSuperseded()) {
+                return Optional.empty(); // an ended request gets no new card
+            }
+            Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
+            if (existing.isPresent()) {
+                return Optional.of(byStatus(q, existing.get(), now));
+            }
+            if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()
+                    || store.callHoldCount(ref.id()) >= properties.getMaxHoldsPerTask()) {
+                return Optional.empty();
+            }
+            HoldStore.Created c = store.create(newHold(q, r, ref, f, HoldKind.CALL, HoldCard.PEER_INTERRUPTED,
+                    List.of(HoldCard.PEER_INTERRUPTED), List.of(), callMac, argsJson,
+                    stopped.signIn() ? PEER_NEEDS_SIGN_IN : PEER_NEEDS_INPUT), now);
+            if (c.created()) {
+                state.rearmWatchWithdraw();
+                made.set(c.hold().id());
+                return Optional.of(new HoldOutcome(HoldOutcome.Result.HELD, c.hold().id(), true,
+                        String.format(HELD, c.hold().id())));
+            }
+            return Optional.of(byStatus(q, c.hold(), now));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** Build order step 88: what a stopped-partway handover's hold keeps of the other agent's task, in stored form. */
+    static Map<String, Object> peerTurn(
+            com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption stopped) {
+        Map<String, Object> turn = new LinkedHashMap<>();
+        turn.put("taskId", stopped.taskId());
+        if (stopped.contextId() != null) {
+            turn.put("contextId", stopped.contextId());
+        }
+        turn.put("said", cut(stopped.said() != null ? stopped.said() : "", MAX_PEER_SAID));
+        turn.put("signIn", stopped.signIn());
+        return turn;
+    }
+
+    /**
+     * Build order step 88: the other agent's task a stopped-partway handover's hold kept, read from the hold's inputs;
+     * null when they carry none (every other hold) or what they carry can't be read.
+     */
+    public static com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption peerTurnOf(
+            Map<String, Object> args) {
+        Object turn = args != null ? args.get(PEER_TURN) : null;
+        if (!(turn instanceof Map<?, ?> m) || !(m.get("taskId") instanceof String taskId) || taskId.isBlank()) {
+            return null;
+        }
+        Object contextId = m.get("contextId");
+        Object said = m.get("said");
+        return new com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption(taskId,
+                contextId instanceof String c && !c.isBlank() ? c : null, said instanceof String w ? w : "",
+                Boolean.TRUE.equals(m.get("signIn")));
+    }
+
+    /** Build order step 88: a hold's inputs without what a stopped-partway handover's hold keeps of the other agent. */
+    public static Map<String, Object> withoutPeerTurn(Map<String, Object> args) {
+        if (args == null || !args.containsKey(PEER_TURN)) {
+            return args;
+        }
+        Map<String, Object> out = new LinkedHashMap<>(args);
+        out.remove(PEER_TURN);
+        return out;
+    }
+
+    /** Text cut to at most {@code max} characters, never inside a surrogate pair, with an ellipsis when cut. */
+    static String cut(String text, int max) {
+        if (text.length() <= max) {
+            return text;
+        }
+        int end = Math.max(0, max - 1);
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end) + "\u2026";
+    }
+
+    /**
      * Build order step 87: a waiting handover, for the agent that handed the work over to read on its own credential:
      * the hold, when it is work handed to another agent that this same agent asked for (by its own verified identity,
      * recorded when the work was held) in the same tenant. Empty otherwise, whatever the reason, so no agent learns of
@@ -347,34 +475,54 @@ public class HoldService {
     }
 
     /**
-     * Why a step that isn't a tool call wasn't held (build order step 85): a prompt or resource says plainly that only
-     * tool calls can wait for a person, and whether nobody reviewed it or it changed since; any other step says this
-     * kind of step can't wait for a person yet.
+     * Build order step 88: whether a step of this type can wait for the person. Every step type can: a tool call, work
+     * handed to another agent (build order step 87), a prompt and a resource read. A step of no known type can't.
      */
-    static String notHoldable(Hop hop, Map<String, Object> f, List<String> askedBy) {
-        CapabilityType type = hop.capabilityType();
-        if (type != CapabilityType.PROMPT && type != CapabilityType.RESOURCE) {
-            return NOT_HOLDABLE;
-        }
-        boolean prompt = type == CapabilityType.PROMPT;
-        if (askedBy == null || !askedBy.contains(IntentRules.UNLABELLED)) {
-            return prompt ? PROMPT_NEEDS_APPROVAL : RESOURCE_NEEDS_APPROVAL;
-        }
-        if (isTrue(f, IntentFacts.TOOL_CHANGED)) {
-            return prompt ? PROMPT_CHANGED : RESOURCE_CHANGED;
-        }
-        return prompt ? PROMPT_NOT_REVIEWED : RESOURCE_NOT_REVIEWED;
+    static boolean holdable(CapabilityType type) {
+        return type == CapabilityType.TOOL || type == CapabilityType.SKILL || type == CapabilityType.PROMPT
+                || type == CapabilityType.RESOURCE;
     }
 
     /**
-     * An allowed tool call, checked against the person's earlier answers: if this call (as a hold's identity sees it)
+     * The values a held step carries, as its hold keeps them (encrypted) and runs them: a call's arguments, or for a
+     * resource read the exact address read (build order step 88), which a resource read has no arguments for.
+     */
+    static Map<String, Object> heldArgs(Hop hop) {
+        if (hop.capabilityType() == CapabilityType.RESOURCE) {
+            return Map.of(RESOURCE_ADDRESS, hop.resourceUri() != null ? hop.resourceUri() : "");
+        }
+        return hop.arguments() != null ? hop.arguments() : Map.of();
+    }
+
+    /** Build order step 88: the one value a held resource read keeps, the address it reads. */
+    public static final String RESOURCE_ADDRESS = "uri";
+
+    /**
+     * Build order step 88: where a stopped-partway handover's hold keeps what the other agent said and its task's ids,
+     * beside the handover's own inputs in their encrypted copy (so the hold's fingerprint covers them). The key is the
+     * gateway's own; it never reaches the other agent or a policy check.
+     */
+    public static final String PEER_TURN = "io.whiteswansec/stoppedTask";
+
+    /** Build order step 88: the most of what the other agent said that a card keeps, in characters. */
+    static final int MAX_PEER_SAID = 2000;
+
+    /** Build order step 88: a stopped-partway handover card's reason when the other agent needs to know more. */
+    static final String PEER_NEEDS_INPUT = "the other assistant stopped partway and needs more information from you";
+
+    /** Build order step 88: the reason when the other agent needs the person to sign in somewhere first. */
+    static final String PEER_NEEDS_SIGN_IN = "the other assistant stopped partway and needs you to sign in first";
+
+    /**
+     * An allowed step, checked against the person's earlier answers: if this call (as a hold's identity sees it)
      * already has a hold in this task, the hold decides it (waiting: the same reference; declined, expired, stopped or
-     * handled: refused). Empty means go ahead, as for every step that isn't in On. Never throws; if the check fails,
-     * the call is refused.
+     * handled: refused). Every step type is checked since build order step 88: a tool call, work handed to another
+     * agent, a prompt and a resource read. Empty means go ahead, as for every step that isn't in On. Never throws; if
+     * the check fails, the call is refused.
      */
     public Optional<HoldOutcome> priorHold(HoldRequest q) {
         if (q == null || q.hop() == null || !q.hop().stepMode().mode().enforces()
-                || q.hop().capabilityType() != CapabilityType.TOOL) {
+                || !holdable(q.hop().capabilityType())) {
             return Optional.empty();
         }
         try {
@@ -459,13 +607,16 @@ public class HoldService {
             return refused(HoldOutcome.Result.DENY_FACT, NOT_HELD);
         }
 
-        boolean tool = hop.capabilityType() == CapabilityType.TOOL;
-        // Build order step 87: work handed to another agent waits for the person too, its exact message held.
-        boolean handover = hop.capabilityType() == CapabilityType.SKILL;
+        // Build order step 87: work handed to another agent waits for the person too, its exact message held; and since
+        // build order step 88 a prompt and a resource read do, with their exact inputs or address.
+        boolean call = holdable(hop.capabilityType());
+        // A step whose answer goes back to the agent (a tool call, and since build order step 88 a prompt or a resource
+        // read) is kept with an "Add these?" or "continue?" card too, and runs once when the person answers yes.
+        boolean kept = keepsAnswer(hop.capabilityType());
         String argsJson = null;
         String callMac = null;
-        if (tool || handover) {
-            byte[] argBytes = CanonicalJson.bytes(hop.arguments() != null ? hop.arguments() : Map.of());
+        if (call) {
+            byte[] argBytes = CanonicalJson.bytes(heldArgs(hop));
             if (argBytes.length > properties.getMaxHeldArgsBytes()) {
                 return refused(HoldOutcome.Result.TOO_LARGE, TOO_LARGE);
             }
@@ -497,18 +648,18 @@ public class HoldService {
                 // request gets no new card.
                 return refused(HoldOutcome.Result.CANCELLED, ENDED_BY_NEWER_MESSAGE);
             }
-            if ((tool || handover) && state.watchSent(callMac)) {
+            if (call && state.watchSent(callMac)) {
                 // A Watch only step of this request already sent this exact call (M0b): no card, so it can't run twice.
                 return refused(HoldOutcome.Result.ALREADY_HANDLED, WATCH_SENT);
             }
-            if (tool || handover) {
+            if (call) {
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
                 if (existing.isPresent()) {
                     return byStatus(q, existing.get(), now);
                 }
             }
             if (onlyAdd) {
-                return askToAdd(q, r, ref, f, askedBy, tool, tool ? argsJson : null, now);
+                return askToAdd(q, r, ref, f, askedBy, kept, kept ? argsJson : null, now);
             }
             if (budgetAsked) {
                 Optional<StoredHold> waiting = liveQuestion(q, ref.id(), state, now);
@@ -516,12 +667,12 @@ public class HoldService {
                     return budgetWaiting(waiting.get(), q.hop().intentWording());
                 }
                 if (onlyBudget) {
-                    return askToContinue(q, r, ref, f, askedBy, tool, tool ? callMac : null, tool ? argsJson : null,
+                    return askToContinue(q, r, ref, f, askedBy, kept, kept ? callMac : null, kept ? argsJson : null,
                             now);
                 }
             }
-            if (!tool && !handover) {
-                return refused(HoldOutcome.Result.NOT_HOLDABLE, notHoldable(hop, f, askedBy));
+            if (!call) {
+                return refused(HoldOutcome.Result.NOT_HOLDABLE, NOT_HOLDABLE);
             }
             if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
                 return refused(HoldOutcome.Result.CAP_REACHED, CAP_REACHED);
@@ -563,26 +714,29 @@ public class HoldService {
         return Optional.empty();
     }
 
-    /** The task's one "continue?" question: raised once; the slot in the database is what makes it one. */
+    /**
+     * The task's one "continue?" question: raised once; the slot in the database is what makes it one. It keeps the
+     * call that went over when that is a tool call, and since build order step 88 a prompt or a resource read.
+     */
     private HoldOutcome askToContinue(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f,
-                                      List<String> askedBy, boolean tool, String callMac, String argsJson,
+                                      List<String> askedBy, boolean kept, String callMac, String argsJson,
                                       Instant now) {
         TaskState state = r.state();
         for (int attempt = 0; attempt < 2; attempt++) {
             HoldStore.Created c = store.create(newHold(q, r, ref, f, HoldKind.BUDGET, HoldCard.BUDGET, List.of(),
-                    askedBy, tool ? callMac : null, tool ? argsJson : null), now);
+                    askedBy, kept ? callMac : null, kept ? argsJson : null), now);
             StoredHold h = c.hold();
             if (c.created()) {
                 state.questionOpened(h.id());
                 state.rearmWatchWithdraw();
                 return new HoldOutcome(HoldOutcome.Result.BUDGET_ASKED, h.id(), true,
-                        String.format(tool ? BUDGET_ASKED_TOOL : BUDGET_ASKED_STEP, h.id()));
+                        String.format(kept ? BUDGET_ASKED_TOOL : BUDGET_ASKED_STEP, h.id()));
             }
             if (h.kind() == HoldKind.BUDGET && h.status() == HoldStatus.PENDING) {
                 if (h.pendingAt(now)) {
                     // Another gateway copy raised the question first: wait on it.
                     state.questionOpened(h.id());
-                    return tool && Objects.equals(callMac, h.callMac())
+                    return kept && Objects.equals(callMac, h.callMac())
                             ? new HoldOutcome(HoldOutcome.Result.SAME, h.id(), true, String.format(HELD, h.id()))
                             : budgetWaiting(h, q.hop().intentWording());
                 }
@@ -602,12 +756,13 @@ public class HoldService {
      * these?" card as one row per value, made once for the request's life, decided from the database under the task's
      * lock. A value the person declined, or didn't add in time, refuses the step with no new card; one still waiting
      * makes the step wait on the same card; the rest are asked, within the most values one request may ask to add.
-     * The first new one keeps this step's tool call (with no call identity, so a later step the person's answer allows
-     * is never refused as handled), which runs once when every value it needs is added. A step that isn't a tool call
-     * is never kept: steps that use the values run once they are added.
+     * The first new one keeps this step's call (with no call identity, so a later step the person's answer allows is
+     * never refused as handled), which runs once when every value it needs is added: a tool call, and since build order
+     * step 88 a prompt or a resource read. Work handed to another agent is never kept: steps that use the values run
+     * once they are added.
      */
     private HoldOutcome askToAdd(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f,
-                                 List<String> askedBy, boolean tool, String argsJson, Instant now) {
+                                 List<String> askedBy, boolean kept, String argsJson, Instant now) {
         Map<String, String> values = r.toAdd();
         if (values.isEmpty()) {
             return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD); // the checks offered nothing to add
@@ -651,7 +806,7 @@ public class HoldService {
         Set<String> asked = new HashSet<>();
         for (String addKey : fresh) {
             String valueKey = wanted.get(addKey);
-            boolean carries = tool && first == null;
+            boolean carries = kept && first == null;
             String valueJson = new String(CanonicalJson.bytes(Map.of("key", valueKey, "shown", values.get(valueKey))),
                     StandardCharsets.UTF_8);
             HoldStore.Created c = store.create(newAdd(q, r, ref, f, askedBy, carries ? argsJson : null, addKey,
@@ -679,7 +834,7 @@ public class HoldService {
         }
         state.rearmWatchWithdraw();
         return new HoldOutcome(HoldOutcome.Result.ADD_ASKED, first, true,
-                String.format(tool ? ADD_ASKED_TOOL : ADD_ASKED_STEP, first), items);
+                String.format(kept ? ADD_ASKED_TOOL : ADD_ASKED_STEP, first), items);
     }
 
     /** A value already asked about that is no longer waiting and wasn't added: why the step can't use it. */
@@ -762,7 +917,7 @@ public class HoldService {
     private Optional<HoldOutcome> serveKept(HoldRequest q, StoredHold h, Instant now) {
         RequestResultStore r = results;
         Hop hop = q != null ? q.hop() : null;
-        if (r == null || hop == null || hop.capabilityType() != CapabilityType.TOOL || h.taskId() == null
+        if (r == null || hop == null || !keepsAnswer(hop.capabilityType()) || h.taskId() == null
                 || !h.taskId().equals(hop.finishes())
                 || (h.status() != HoldStatus.DONE && h.status() != HoldStatus.FAILED)) {
             return Optional.empty();
@@ -779,12 +934,29 @@ public class HoldService {
                     q.correlationId(), h.id());
             return Optional.empty();
         }
+        if (env.capability() == null || !hop.capabilityType().name().equals(env.capability().type())) {
+            return Optional.empty(); // an answer kept for one kind of step never goes to another
+        }
         Optional<RequestResultStore.Served> served = r.serveOnce(h.id(), h.taskId(), q.tenant(), hop.runId(), now);
         if (served.isEmpty()) {
             return Optional.empty();
         }
+        if (!hop.capabilityType().name().equals(served.get().answer().kind())) {
+            log.warn("Intent hold [{}]: hold {}'s kept answer isn't a {}'s; not used", q.correlationId(), h.id(),
+                    hop.capabilityType().name().toLowerCase(java.util.Locale.ROOT));
+            return Optional.empty();
+        }
         hop.serveKept(served.get().answer());
         return Optional.of(HoldOutcome.served(h.id()));
+    }
+
+    /**
+     * The steps whose approved answer is kept for the agent that asked (build order step 71: a tool call; since build
+     * order step 88 a prompt and a resource read too). Work handed to another agent isn't kept: its answer goes to the
+     * person.
+     */
+    static boolean keepsAnswer(CapabilityType type) {
+        return type == CapabilityType.TOOL || type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
     }
 
     private static HoldOutcome budgetWaiting(StoredHold question, Wording words) {
@@ -857,20 +1029,36 @@ public class HoldService {
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("v", 1);
         identity.put("task", taskId.toString());
-        // A tool call's identity is as it always was; a handover's names its kind (build order step 87).
-        identity.put("type", hop.capabilityType() == CapabilityType.SKILL ? CapabilityType.SKILL.name()
-                : CapabilityType.TOOL.name());
+        // A tool call's identity is as it always was; a handover's names its kind (build order step 87), and so do a
+        // prompt's and a resource read's (build order step 88).
+        identity.put("type", identityType(hop.capabilityType()));
         identity.put("publicName", hop.publicName());
         identity.put("server", hop.serverName());
         identity.put("original", hop.originalName());
         identity.put("args", IntentFactsService.holdIdentityArgs(hop.arguments(), label,
                 IntentFactsService.schemaInputNames(inputSchema), ownerEmail, kindsOf(task)));
+        if (hop.capabilityType() == CapabilityType.RESOURCE) {
+            identity.put("address", hop.resourceUri()); // two addresses of one template are two reads
+        }
         return keys.callId(taskId, CanonicalJson.bytes(identity)); // with the task's own key, for its whole life
+    }
+
+    /** The kind a call identity names: a tool call's is TOOL, as it always was. */
+    private static String identityType(CapabilityType type) {
+        return type == CapabilityType.SKILL || type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE
+                ? type.name() : CapabilityType.TOOL.name();
     }
 
     private NewHold newHold(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f, HoldKind kind,
                             HoldCard card, List<HoldCard> asks, List<String> askedBy, String callMac,
                             String argsJson) {
+        return newHold(q, r, ref, f, kind, card, asks, askedBy, callMac, argsJson, null);
+    }
+
+    /** A hold record; {@code fixedReason} is the card's reason when the card gives its own (build order step 88). */
+    private NewHold newHold(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f, HoldKind kind,
+                            HoldCard card, List<HoldCard> asks, List<String> askedBy, String callMac,
+                            String argsJson, String fixedReason) {
         Hop hop = q.hop();
         TaskEnvelope task = r.envelope();
         boolean hasCall = callMac != null;
@@ -881,7 +1069,9 @@ public class HoldService {
                 isTrue(f, IntentFacts.LABEL_BROKEN),
                 f.get(IntentFacts.EFFECT) instanceof String effect ? effect : null,
                 isTrue(f, IntentFacts.PASTED_VALUE)); // build order step 74
-        String reason = card == HoldCard.POLICY ? policyReason(task.tenant(), askedBy) : card == HoldCard.BUDGET ? BUDGET_REASON
+        String reason = fixedReason != null ? fixedReason
+                : card == HoldCard.POLICY ? policyReason(task.tenant(), askedBy)
+                : card == HoldCard.BUDGET ? BUDGET_REASON
                 : f.get(IntentFacts.REASON) instanceof String s ? s : null;
         return new NewHold(task.tenant(), ref.id(), ref.s256(), task.owner().sub(), task.owner().idp(), kind, card,
                 asks.stream().map(Enum::name).toList(), askedBy, hop.capabilityType().name(), hop.publicName(),
@@ -891,7 +1081,7 @@ public class HoldService {
                 flags, checkedWith(hop, task.tenant()),
                 hasCall && hop.capabilityType() == CapabilityType.TOOL ? retypeArg(hop, task.tenant()) : null, reason,
                 q.correlationId(), hop.traceId(), null, null, null, workloadOf(hop),
-                kind == HoldKind.CALL && hasCall ? hop.retypes() : List.of());
+                kind == HoldKind.CALL && hasCall && card != HoldCard.PEER_INTERRUPTED ? hop.retypes() : List.of());
     }
 
     /**
@@ -1699,11 +1889,10 @@ public class HoldService {
         if (refusingFact(f)) {
             return new WouldHave.Projection(HoldOutcome.Result.DENY_FACT, null);
         }
-        boolean tool = hop.capabilityType() == CapabilityType.TOOL;
-        boolean handover = hop.capabilityType() == CapabilityType.SKILL; // held as On holds it (build order step 87)
+        boolean call = holdable(hop.capabilityType()); // held as On holds it (build order steps 87 and 88)
         String callMac = null;
-        if (tool || handover) {
-            byte[] argBytes = CanonicalJson.bytes(hop.arguments() != null ? hop.arguments() : Map.of());
+        if (call) {
+            byte[] argBytes = CanonicalJson.bytes(heldArgs(hop));
             if (argBytes.length > properties.getMaxHeldArgsBytes()) {
                 return new WouldHave.Projection(HoldOutcome.Result.TOO_LARGE, null);
             }
@@ -1718,10 +1907,10 @@ public class HoldService {
         if (state.isStopped() || state.isSuperseded()) {
             return new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null);
         }
-        if ((tool || handover) && state.watchSent(callMac)) {
+        if (call && state.watchSent(callMac)) {
             return new WouldHave.Projection(HoldOutcome.Result.ALREADY_HANDLED, null);
         }
-        if (tool || handover) {
+        if (call) {
             Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
             if (existing.isPresent()) {
                 return statusView(existing.get(), now);
@@ -1739,7 +1928,7 @@ public class HoldService {
                 return new WouldHave.Projection(HoldOutcome.Result.BUDGET_ASKED, HoldCard.BUDGET);
             }
         }
-        if (!tool && !handover) {
+        if (!call) {
             return new WouldHave.Projection(HoldOutcome.Result.NOT_HOLDABLE, null);
         }
         if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
@@ -1752,12 +1941,13 @@ public class HoldService {
     }
 
     /**
-     * Watch only: the read-only twin of {@link #priorHold}. What On's check of an allowed tool call against the person's
-     * earlier answers would have said: empty when On would have gone on. Takes no lock and writes nothing (a waiting
-     * card past its expiry reads as expired, without expiring it). Throws if the store can't be read.
+     * Watch only: the read-only twin of {@link #priorHold}. What On's check of an allowed step (of every type, since
+     * build order step 88) against the person's earlier answers would have said: empty when On would have gone on.
+     * Takes no lock and writes nothing (a waiting card past its expiry reads as expired, without expiring it). Throws
+     * if the store can't be read.
      */
     public Optional<WouldHave.Projection> projectPrior(HoldRequest q) {
-        if (q == null || q.hop() == null || q.hop().capabilityType() != CapabilityType.TOOL) {
+        if (q == null || q.hop() == null || !holdable(q.hop().capabilityType())) {
             return Optional.empty();
         }
         Hop hop = q.hop();
@@ -1842,7 +2032,7 @@ public class HoldService {
      */
     public void noteWatchSent(Hop hop, String inputSchema) {
         if (hop == null || hop.stepMode() == null || hop.stepMode().mode() != IntentMode.WATCH
-                || hop.capabilityType() != CapabilityType.TOOL && hop.capabilityType() != CapabilityType.SKILL) {
+                || !holdable(hop.capabilityType())) {
             return;
         }
         try {

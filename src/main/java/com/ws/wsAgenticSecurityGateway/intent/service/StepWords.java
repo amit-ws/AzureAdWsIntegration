@@ -181,21 +181,12 @@ public final class StepWords {
         return notRun(words.reason(ReasonCode.CHECK_FAILED), null);
     }
 
-    /** The reasons a prompt or resource nobody can rely on isn't reviewed (build order step 85). */
-    private static final java.util.Set<ReasonCode> UNREVIEWED_READS = java.util.EnumSet.of(
-            ReasonCode.PROMPT_NOT_REVIEWED, ReasonCode.PROMPT_CHANGED, ReasonCode.RESOURCE_NOT_REVIEWED,
-            ReasonCode.RESOURCE_CHANGED);
-
     /**
-     * Why a step that needed the person's approval couldn't wait for it: a prompt or resource nobody reviewed says so,
-     * since prompts and resources can't wait for now (build order step 85); any other step says it can't be approved
-     * yet.
+     * Why a step that needed the person's approval couldn't wait for it: it can't be approved yet. Since build order
+     * step 88 every step a person can approve waits (a prompt or resource nobody reviewed too), so only a step of no
+     * kind that waits gets here.
      */
-    static Reason notHoldable(Map<String, Object> facts, Wording words) {
-        Optional<ReasonCode> code = ReasonCode.of(facts == null ? null : facts.get(IntentFacts.REASON_CODE));
-        if (code.isPresent() && UNREVIEWED_READS.contains(code.get())) {
-            return words.reason(ReasonCode.UNREVIEWED_CANT_WAIT, Map.of("why", words.reason(code.get()).text()));
-        }
+    static Reason notHoldable(Wording words) {
         return words.reason(ReasonCode.NOT_HOLDABLE);
     }
 
@@ -258,7 +249,7 @@ public final class StepWords {
             case DECLINED -> notRun(words.reason(ReasonCode.DECLINED_EARLIER), id);
             case EXPIRED -> notRun(words.reason(ReasonCode.EXPIRED_EARLIER), id);
             case CANCELLED -> notRun(words.reason(ReasonCode.REQUEST_WAS_STOPPED), id);
-            case NOT_HOLDABLE -> notRun(notHoldable(facts, words), null);
+            case NOT_HOLDABLE -> notRun(notHoldable(words), null);
             case CAP_REACHED -> notRun(words.reason(ReasonCode.HOLD_CAP_REACHED), null);
             case HOLD_LIMIT -> notRun(words.reason(ReasonCode.HOLD_LIMIT_REACHED), null);
             case TOO_LARGE -> notRun(words.reason(ReasonCode.TOO_LARGE_TO_HOLD), null);

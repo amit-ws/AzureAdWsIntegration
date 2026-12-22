@@ -37,9 +37,9 @@ import java.util.UUID;
  * the tool, or that changed beyond wording since its label was approved (build order step 41) counts as unreviewed;
  * while task checks are on, such a tool or skill is refused unless the person asked for something to be sent (and even
  * then it waits for the person, who types again each address, destination, account number or amount of money it would
- * pass on: build order step 87; one passing on more than can be checked is refused). So is a prompt or resource nobody
- * reviewed (build order step 85: prompts and resources can't wait for a person for now). The report says so before
- * anyone meets it.
+ * pass on: build order step 87; one passing on more than can be checked is refused). A prompt or resource nobody
+ * reviewed only reads, so each step of it waits for the person's approval (build order step 88; before, it was
+ * refused). The report says so before anyone meets it.
  *
  * <p>Advisory only: it changes no decision, and runs whatever the intent setting is. A re-run is logged only when its
  * result changed, so a server that reconnects doesn't repeat it. Never throws.
@@ -297,11 +297,12 @@ public class LabelCoverageReport {
                         + "handover waits for the person's approval in the same way.");
             }
             if (!g.reads().isEmpty()) {
-                // Build order step 85: prompts and resources can't wait for a person for now.
+                // Build order step 88: prompts and resources wait for the person too.
                 items.addAll(g.reads());
                 text.append(g.tools().isEmpty() && g.skills().isEmpty()
-                        ? " While task checks are on, these prompts and resources are refused."
-                        : " These prompts and resources are refused.");
+                        ? " While task checks are on, each step of these prompts and resources waits for the person's "
+                        + "approval."
+                        : " Each step of these prompts and resources waits for the person's approval.");
             }
             log.warn("Agent '{}' (tenant '{}') can use {} not reviewed as they are now: {}.{} To clear "
                     + "this, have an admin approve them on the dashboard's setup page, or take them out of the agent's "

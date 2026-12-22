@@ -766,7 +766,9 @@ public class HopOrchestrator {
         }
         HoldOutcome outcome;
         try {
-            boolean ownCredentials = hop.capabilityType() == CapabilityType.TOOL
+            // A step that would go with the caller's own credentials can't run outside its session: a tool call, and
+            // since build order step 88 a prompt or a resource read too.
+            boolean ownCredentials = usesCallerCredentials(hop.capabilityType())
                     && carriesCallerCredentials(hop, protocol);
             outcome = holds.hold(new HoldRequest(hop, chain, hop.stepMode().tenant(), protocol, agentId,
                     sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, ownCredentials, inputSchema));
@@ -775,6 +777,34 @@ public class HopOrchestrator {
             outcome = HoldOutcome.notHeld();
         }
         hop.noteHoldOutcome(outcome); // the person's step list (piece 13)
+        return outcome;
+    }
+
+    /**
+     * Build order step 88: work handed to another agent that stopped partway, held for the person (In On only). Null
+     * when it isn't held: the other agent's reply is then passed on as before. Never throws.
+     */
+    private HoldOutcome holdInterrupted(Hop hop, ActChain chain, String sessionId, String protocol, UUID agentId,
+                                        String correlationId, String clientName, PolicyEvaluationRequest pdpRequest,
+                                        PolicyEvaluationResult pdpResult, int seq,
+                                        CapabilityResult.Interruption stopped) {
+        HoldService holds = holdService;
+        if (holds == null || !hop.stepMode().mode().enforces()) {
+            return null;
+        }
+        HoldOutcome outcome;
+        try {
+            outcome = holds.holdInterrupted(new HoldRequest(hop, chain, hop.stepMode().tenant(), protocol, agentId,
+                    sessionId, correlationId, clientName, pdpRequest, pdpResult, seq, false, null), stopped)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("[{}] Intent hold failed ({}); the reply is passed on", correlationId,
+                    e.getClass().getSimpleName());
+            outcome = null;
+        }
+        if (outcome != null) {
+            hop.noteHoldOutcome(outcome); // the person's step list (piece 13)
+        }
         return outcome;
     }
 
@@ -818,13 +848,47 @@ public class HopOrchestrator {
      * Build order step 71: a tool call the person approved and that already ran, asked again by the agent that asked for
      * it while the person finishes the answer. The agent gets the call's kept answer exactly as the approved run got it
      * (its blocks, its structured part and the tool's own error flag), and nothing is sent again. The hold check
-     * recorded it; the answer was checked for what it carries when the approved call ran.
+     * recorded it; the answer was checked for what it carries when the approved call ran. Since build order step 88 a
+     * prompt's answer and a resource read's contents are kept and handed back the same way.
      */
     private CapabilityResult servedAnswer(Hop hop, HoldOutcome held, String correlationId, String publicName) {
         KeptAnswer kept = hop.keptAnswer();
-        log.info("[{}] Intent: tool='{}' got the kept answer of approved hold {}; nothing was sent again",
+        log.info("[{}] Intent: '{}' got the kept answer of approved hold {}; nothing was sent again",
                 correlationId, publicName, held.holdId());
-        return McpAdapter.answerOf(kept.toolResult());
+        return switch (hop.capabilityType()) {
+            case PROMPT -> McpAdapter.promptAnswerOf(kept.prompt());
+            case RESOURCE -> McpAdapter.resourceAnswerOf(kept.contents());
+            default -> McpAdapter.answerOf(kept.toolResult());
+        };
+    }
+
+    /**
+     * Build order step 88: whether a step of this type goes with the caller's own credentials when it has them: a tool
+     * call, a prompt and a resource read (an MCP step). Work handed to another agent goes with its delegation token.
+     */
+    static boolean usesCallerCredentials(CapabilityType type) {
+        return type == CapabilityType.TOOL || type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
+    }
+
+    /**
+     * Build order step 88: a refusal that is really a step waiting for the person carries the hold it waits on, so the
+     * door can hand the caller its reference with it (a tool's waiting handle, the asking agent's waiting task); any
+     * other refusal is returned as it is.
+     */
+    static CapabilityResult waitingOr(CapabilityResult refused, HoldOutcome held) {
+        return held != null && held.waiting() && held.holdId() != null
+                ? CapabilityResult.waiting(refused.summary(), held.holdId(), approvalDetail(held)) : refused;
+    }
+
+    /**
+     * Build order step 88: a prompt or resource step the person's answer decides, refused with the gateway's code and
+     * plain words; one that waits for the person names the hold it waits on, for the door to hand the caller.
+     */
+    static StepRefusedException heldRefusal(HoldOutcome held) {
+        String message = String.format("[%d] %s: %s", approvalCode(held).getCode(), approvalCode(held).getMessage(),
+                approvalDetail(held));
+        return held.waiting() && held.holdId() != null ? new StepRefusedException(message, held.holdId())
+                : new StepRefusedException(message);
     }
 
     /** -33020 only while a card is really waiting for the person; any other refusal is -33003. */
@@ -1404,7 +1468,8 @@ public class HopOrchestrator {
                     if (held.served() && hop.keptAnswer() != null) {
                         return servedAnswer(hop, held, correlationId, publicName);
                     }
-                    return buildErrorResult(approvalCode(held), publicName, serverName, approvalDetail(held));
+                    return waitingOr(buildErrorResult(approvalCode(held), publicName, serverName,
+                            approvalDetail(held)), held);
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', tool='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -1426,7 +1491,8 @@ public class HopOrchestrator {
                 }
                 log.warn("[{}] Intent: tool='{}' already has a hold in this request ({}); not run here",
                         correlationId, publicName, prior.result());
-                return buildErrorResult(approvalCode(prior), publicName, serverName, approvalDetail(prior));
+                return waitingOr(buildErrorResult(approvalCode(prior), publicName, serverName,
+                        approvalDetail(prior)), prior);
             }
 
         } catch (Exception e) {
@@ -1729,11 +1795,14 @@ public class HopOrchestrator {
         String requestId = "hold:" + call.holdId();
         int seq = 0;
         // Build order step 87: an approved run is a held tool call, or work handed to another agent, each checked
-        // and sent its own way.
-        boolean skill = hop.capabilityType() == CapabilityType.SKILL;
-        String kind = skill ? "SKILL" : "TOOL";
-        String noun = skill ? "Skill" : "Tool";
-        String action = skill ? "skillInvocation" : "toolCall";
+        // and sent its own way; since build order step 88 a held prompt or resource read too.
+        CapabilityType type = hop.capabilityType();
+        boolean skill = type == CapabilityType.SKILL;
+        boolean prompt = type == CapabilityType.PROMPT;
+        boolean resource = type == CapabilityType.RESOURCE;
+        String kind = skill ? "SKILL" : prompt ? "PROMPT" : resource ? "RESOURCE" : "TOOL";
+        String noun = skill ? "Skill" : prompt ? "Prompt" : resource ? "Resource" : "Tool";
+        String action = skill ? "skillInvocation" : prompt ? "promptGet" : resource ? "resourceRead" : "toolCall";
 
         // 1. The agent, by its recorded id (its session may have ended): still approved and not blocked.
         GatewayErrorCode denial = governanceDenialForAgent(call.agentId());
@@ -1757,6 +1826,8 @@ public class HopOrchestrator {
                     LocalDateTime.now(), ++seq);
             return ApprovedRun.notRun("PROFILE", skill
                             ? "The assistant that asked for this may no longer hand work to that assistant."
+                            : prompt ? "The assistant that asked for this may no longer use this prompt."
+                            : resource ? "The assistant that asked for this may no longer read this."
                             : "The assistant that asked for this may no longer use this tool.",
                     false, correlationId, traceId);
         }
@@ -1783,10 +1854,12 @@ public class HopOrchestrator {
         Optional<CapabilityDescriptor> found = registryService.lookupByPublicName(publicName);
         long lookupDuration = System.currentTimeMillis() - lookupStart;
         CapabilityDescriptor descriptor = found.orElse(null);
-        if (descriptor == null || descriptor.getType() != (skill ? CapabilityDescriptor.CapabilityType.SKILL
-                : CapabilityDescriptor.CapabilityType.TOOL)
+        // A resource is held by its address (or address template), which its registered name isn't.
+        String heldAs = descriptor == null ? null
+                : resource ? descriptor.getResourceUri() : descriptor.getOriginalName();
+        if (descriptor == null || descriptor.getType() != descriptorType(type)
                 || !Objects.equals(descriptor.getServerConfigName(), call.server())
-                || !Objects.equals(descriptor.getOriginalName(), call.original())
+                || !Objects.equals(heldAs, call.original())
                 || !Objects.equals(descriptor.getProtocol(), call.protocol())) {
             log.warn("[{}] Approved run refused: {} '{}' changed since it was held", correlationId,
                     noun.toLowerCase(java.util.Locale.ROOT), publicName);
@@ -1795,12 +1868,26 @@ public class HopOrchestrator {
                     requestId, clientName, LocalDateTime.now(), ++seq);
             return ApprovedRun.notRun("TOOL_CHANGED", skill
                             ? "What the other assistant does changed since this was held, so it won't run."
+                            : prompt ? "The prompt changed since this was held, so it won't be fetched."
+                            : resource ? "What this reads changed since it was held, so it won't be read."
                             : "The tool changed since this was held, so it won't run.",
                     false, correlationId, traceId);
         }
         String serverName = descriptor.getServerConfigName();
-        String originalName = descriptor.getOriginalName();
-        hop.resolve(serverName, originalName);
+        String originalName = resource ? heldAs : descriptor.getOriginalName();
+        String inputSchema = InputSchemas.of(descriptor);
+        if (resource && UriTemplates.isTemplate(heldAs)) {
+            // The approved address must still fit the template it was read through, its parts the read's inputs.
+            Optional<Map<String, String>> values = UriTemplates.parse(heldAs).flatMap(t -> t.match(hop.resourceUri()));
+            if (values.isEmpty()) {
+                log.warn("[{}] Approved run refused: the address no longer fits '{}'", correlationId, publicName);
+                return ApprovedRun.notRun("TOOL_CHANGED", "What this reads changed since it was held, so it won't "
+                        + "be read.", false, correlationId, traceId);
+            }
+            hop.resolveTemplate(serverName, heldAs, values.get());
+        } else {
+            hop.resolve(serverName, originalName);
+        }
         auditService.auditOrchestrationRegistryLookup(correlationId, sessionId, publicName, serverName,
                 lookupDuration, requestId, clientName, LocalDateTime.now(), ++seq);
 
@@ -1808,7 +1895,7 @@ public class HopOrchestrator {
         try {
             pdpRequest.setCorrelationId(correlationId);
             pdpRequest.setAgentApprovalStatus(agentApprovalStatus(pdpRequest.getAgentName()));
-            facts.applyForApprovedRun(hop, call.chain(), call.tenant(), pdpRequest, descriptor.getInputSchema());
+            facts.applyForApprovedRun(hop, call.chain(), call.tenant(), pdpRequest, inputSchema);
             String block = HoldService.approvedRunBlock(pdpRequest.getCustomAttributes(), call.taskRef().id(),
                     hop.intentReservation());
             if (block != null) {
@@ -1946,6 +2033,10 @@ public class HopOrchestrator {
                 OboTokenHolder.set(minted.token());
                 adapter.applyCredentials(hop, correlationId);
                 result = adapter.invokeSkill(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
+            } else if (prompt) {
+                result = adapter.getApprovedPrompt(hop); // build order step 88, with the server's own credentials
+            } else if (resource) {
+                result = adapter.readApprovedResource(hop, correlationId, LocalDateTime.now(), ++seq);
             } else {
                 result = adapter.callApprovedTool(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
             }
@@ -2008,6 +2099,16 @@ public class HopOrchestrator {
                 OboTokenHolder.clear();
             }
         }
+    }
+
+    /** The registry's kind for a step type (build order step 88: a prompt and a resource run approved too). */
+    private static CapabilityDescriptor.CapabilityType descriptorType(CapabilityType type) {
+        return switch (type) {
+            case SKILL -> CapabilityDescriptor.CapabilityType.SKILL;
+            case PROMPT -> CapabilityDescriptor.CapabilityType.PROMPT;
+            case RESOURCE -> CapabilityDescriptor.CapabilityType.RESOURCE;
+            default -> CapabilityDescriptor.CapabilityType.TOOL;
+        };
     }
 
     /** The agent's approval status by name, as the policy request is built (unknown when not found). */
@@ -2165,6 +2266,7 @@ public class HopOrchestrator {
         ActChain actChain;
         PolicyEvaluationRequest pdpRequest = null;
         PolicyEvaluationRequest offRequest = null; // Watch only: the request Off decides on (M0b)
+        PolicyEvaluationResult allowed = null; // build order step 88: the decision a stopped-partway hold records
         try {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
             pdpRequest = policyContextBuilder.buildForSkillInvocation(
@@ -2214,12 +2316,9 @@ public class HopOrchestrator {
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
                             agentIdForAccess, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
-                    CapabilityResult refused = buildSkillError(approvalCode(held), publicName, serverName,
-                            approvalDetail(held));
                     // Build order step 87: a handover that waits for the person is the asking agent's task, waiting.
-                    return held.waiting() && held.holdId() != null
-                            ? CapabilityResult.waiting(refused.summary(), held.holdId(), approvalDetail(held))
-                            : refused;
+                    return waitingOr(buildSkillError(approvalCode(held), publicName, serverName,
+                            approvalDetail(held)), held);
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', skill='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -2231,6 +2330,17 @@ public class HopOrchestrator {
             log.info("[{}] PDP ALLOWED: agent='{}', skill='{}' ({}ms)",
                     correlationId, pdpRequest.getAgentName(), publicName,
                     pdpResult.getEvaluationDurationMs());
+            allowed = pdpResult;
+
+            // Build order step 88: work handed over that already has a hold in this request goes only through it.
+            HoldOutcome prior = priorHold(hop, actChain, sessionId, descriptor.getProtocol(), agentIdForAccess,
+                    correlationId, clientName, pdpRequest, pdpResult, seq + 1, null);
+            if (prior != null) {
+                log.warn("[{}] Intent: skill='{}' already has a hold in this request ({}); not sent here",
+                        correlationId, publicName, prior.result());
+                return waitingOr(buildSkillError(approvalCode(prior), publicName, serverName,
+                        approvalDetail(prior)), prior);
+            }
 
         } catch (Exception e) {
             // Fail-CLOSED: any error building the request or evaluating policy denies the call. A fault in the
@@ -2360,6 +2470,20 @@ public class HopOrchestrator {
 
             fireEgress(hop, correlationId, sessionId, publicName, serverName, clientName, "SKILL",
                     agentIdForAccess, descriptor.getServerId(), actChain.root(), result);
+
+            if (result.interruption() != null) {
+                // Build order step 88: the other agent stopped partway for the person. In On the handover waits for
+                // them instead of failing: their reply goes to it as the next message on the same task, once.
+                HoldOutcome held = holdInterrupted(hop, actChain, sessionId, descriptor.getProtocol(),
+                        agentIdForAccess, correlationId, clientName, pdpRequest, allowed, ++seq,
+                        result.interruption());
+                if (held != null && held.waiting() && held.holdId() != null) {
+                    log.info("[{}] Intent: skill='{}' stopped partway; it waits for the person (hold {})",
+                            correlationId, publicName, held.holdId());
+                    return waitingOr(buildSkillError(approvalCode(held), publicName, serverName,
+                            approvalDetail(held)), held);
+                }
+            }
 
             log.info("SKILL ORCHESTRATION COMPLETE [{}]", correlationId);
             log.info("Skill: {} → {}.{}", publicName, serverName, originalName);
@@ -2547,10 +2671,14 @@ public class HopOrchestrator {
                 if (pdpResult.isApprovalRequired()) {
                     log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', prompt='{}', reason='{}'",
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
+                    // Build order step 88: the prompt waits for the person, as a tool call does.
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
-                            promptAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
-                    throw new StepRefusedException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
-                            approvalCode(held).getMessage(), approvalDetail(held)));
+                            promptAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq,
+                            InputSchemas.of(descriptor));
+                    if (held.served() && hop.keptAnswer() != null) {
+                        return servedAnswer(hop, held, correlationId, publicName);
+                    }
+                    throw heldRefusal(held);
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', prompt='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -2561,6 +2689,18 @@ public class HopOrchestrator {
             log.info("[{}] PDP ALLOWED: agent='{}', prompt='{}' ({}ms)",
                     correlationId, pdpRequest.getAgentName(), publicName,
                     pdpResult.getEvaluationDurationMs());
+
+            // Build order step 88: a prompt that already has a hold in this request is fetched only through it.
+            HoldOutcome prior = priorHold(hop, actChain, sessionId, descriptor.getProtocol(), promptAgentId,
+                    correlationId, clientName, pdpRequest, pdpResult, seq + 1, InputSchemas.of(descriptor));
+            if (prior != null) {
+                if (prior.served() && hop.keptAnswer() != null) {
+                    return servedAnswer(hop, prior, correlationId, publicName);
+                }
+                log.warn("[{}] Intent: prompt='{}' already has a hold in this request ({}); not fetched here",
+                        correlationId, publicName, prior.result());
+                throw heldRefusal(prior);
+            }
 
         } catch (StepRefusedException e) {
             throw e; // refused on purpose: the caller is told why
@@ -2889,10 +3029,13 @@ public class HopOrchestrator {
                 if (pdpResult.isApprovalRequired()) {
                     log.warn("[{}] PDP REQUIRE_APPROVAL: agent='{}', resource='{}', reason='{}'",
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
+                    // Build order step 88: the read waits for the person, as a tool call does.
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
-                            resourceAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
-                    throw new StepRefusedException(String.format("[%d] %s: %s", approvalCode(held).getCode(),
-                            approvalCode(held).getMessage(), approvalDetail(held)));
+                            resourceAgentId, correlationId, clientName, pdpRequest, pdpResult, ++seq, inputSchema);
+                    if (held.served() && hop.keptAnswer() != null) {
+                        return servedAnswer(hop, held, correlationId, publicName);
+                    }
+                    throw heldRefusal(held);
                 }
                 log.warn("[{}] PDP DENIED: agent='{}', resource='{}', reason='{}'",
                         correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
@@ -2903,6 +3046,18 @@ public class HopOrchestrator {
             log.info("[{}] PDP ALLOWED: agent='{}', resource='{}' ({}ms)",
                     correlationId, pdpRequest.getAgentName(), publicName,
                     pdpResult.getEvaluationDurationMs());
+
+            // Build order step 88: a read that already has a hold in this request is read only through it.
+            HoldOutcome prior = priorHold(hop, actChain, sessionId, descriptor.getProtocol(), resourceAgentId,
+                    correlationId, clientName, pdpRequest, pdpResult, seq + 1, inputSchema);
+            if (prior != null) {
+                if (prior.served() && hop.keptAnswer() != null) {
+                    return servedAnswer(hop, prior, correlationId, publicName);
+                }
+                log.warn("[{}] Intent: resource='{}' already has a hold in this request ({}); not read here",
+                        correlationId, publicName, prior.result());
+                throw heldRefusal(prior);
+            }
 
         } catch (StepRefusedException e) {
             throw e; // refused on purpose: the caller is told why

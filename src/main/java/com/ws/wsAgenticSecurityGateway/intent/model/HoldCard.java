@@ -48,7 +48,13 @@ public enum HoldCard {
     /** The request has used its allowance of steps: continue? */
     BUDGET("More steps needed"),
     /** An administrator's own approval rule, with no task fact behind it. */
-    POLICY("An approval rule asks for the person");
+    POLICY("An approval rule asks for the person"),
+    /**
+     * Work handed to another agent that stopped partway, needing more information or a sign-in from the person (build
+     * order step 88): the card shows what the other agent said, and the person's reply goes to it as the next message
+     * on the same task. It is the card's only reason, so it comes last and never leads another.
+     */
+    PEER_INTERRUPTED("Another agent stopped partway and needs the person");
 
     private final String adminLabel;
 

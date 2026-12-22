@@ -69,25 +69,35 @@ public class RequestResultStore {
 
     // ── Keeping ──────────────────────────────────────────────────────────────────────────────────────────
 
+    /** {@link #keep(UUID, UUID, String, String, Instant, String, Object, boolean, Map, Instant)} for a tool call. */
+    @Transactional(timeout = 2)
+    public boolean keep(UUID holdId, UUID taskId, String tenant, String outcome, Instant cardExpiry, Object content,
+                        boolean toolError, Map<String, Object> structured, Instant now) {
+        return keep(holdId, taskId, tenant, outcome, cardExpiry, KeptAnswer.TOOL, content, toolError, structured, now);
+    }
+
     /**
-     * Keeps the answer of an approved call that just ended (DONE, or FAILED when the tool reported its own failure).
-     * Nothing is kept for an answer that isn't a tool's answer, is too large, or whose card's time is already up.
-     * Returns whether it was kept. Never throws: a result that couldn't be kept only means finishing the answer goes
-     * on without it (the call never runs again either way).
+     * Keeps the answer of an approved step that just ended (DONE, or FAILED when the tool reported its own failure):
+     * a tool call's, and since build order step 88 a prompt's or a resource read's. Nothing is kept for an answer that
+     * isn't the answer of a step of that kind, is too large, or whose card's time is already up. Returns whether it was
+     * kept. Never throws: a result that couldn't be kept only means finishing the answer goes on without it (the step
+     * never runs again either way).
      *
-     * @param holdId     the approved call's hold
+     * @param holdId     the approved step's hold
      * @param taskId     its request
      * @param tenant     its tenant
      * @param outcome    {@link #DONE} or {@link #FAILED}
      * @param cardExpiry the card's own expiry, from its sealed record
-     * @param content    the answer's content blocks (an MCP tool's answer), or anything else for none
+     * @param kind       the step's kind: {@link KeptAnswer#TOOL}, {@link KeptAnswer#PROMPT} or
+     *                   {@link KeptAnswer#RESOURCE}, as its hold names it
+     * @param content    the answer: a tool's content blocks, a prompt's answer or a resource read's contents
      * @param toolError  whether the tool marked the answer as its own failure
      * @param structured the tool's structured part, or null
      * @param now        the time it ended
      */
     @Transactional(timeout = 2)
-    public boolean keep(UUID holdId, UUID taskId, String tenant, String outcome, Instant cardExpiry, Object content,
-                        boolean toolError, Map<String, Object> structured, Instant now) {
+    public boolean keep(UUID holdId, UUID taskId, String tenant, String outcome, Instant cardExpiry, String kind,
+                        Object content, boolean toolError, Map<String, Object> structured, Instant now) {
         if (holdId == null || taskId == null || tenant == null || cardExpiry == null
                 || !(DONE.equals(outcome) || FAILED.equals(outcome))) {
             return false;
@@ -96,13 +106,13 @@ public class RequestResultStore {
         if (!now.isBefore(keepUntil)) {
             return false;
         }
-        List<McpSchema.Content> blocks = blocks(content);
-        if (blocks == null) {
-            log.info("Kept results: the answer of hold {} isn't a tool's answer; not kept", holdId);
+        KeptAnswer answer = answerOf(kind, content, toolError, structured);
+        if (answer == null) {
+            log.info("Kept results: the answer of hold {} isn't the answer of its kind of step; not kept", holdId);
             return false;
         }
         try {
-            String json = new KeptAnswer(blocks, toolError, structured).toJson();
+            String json = answer.toJson();
             int size = json.getBytes(StandardCharsets.UTF_8).length;
             if (size > properties.getMaxKeptResultBytes()) {
                 log.info("Kept results: the answer of hold {} is {} bytes, over the {} kept; it shows on the card only",
@@ -255,6 +265,40 @@ public class RequestResultStore {
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────
 
     /** An MCP tool's content blocks, or null for anything else. */
+    /**
+     * The answer as it is kept, for a step of this kind: a tool's blocks, a prompt's answer, or a resource read's
+     * contents (build order step 88); null when the answer isn't one of its kind.
+     */
+    static KeptAnswer answerOf(String kind, Object content, boolean toolError, Map<String, Object> structured) {
+        if (KeptAnswer.PROMPT.equals(kind)) {
+            return content instanceof McpSchema.GetPromptResult prompt && prompt.messages() != null
+                    ? KeptAnswer.ofPrompt(prompt) : null;
+        }
+        if (KeptAnswer.RESOURCE.equals(kind)) {
+            List<McpSchema.ResourceContents> read = readContents(content);
+            return read != null ? KeptAnswer.ofResource(read) : null;
+        }
+        if (!KeptAnswer.TOOL.equals(kind)) {
+            return null;
+        }
+        List<McpSchema.Content> blocks = blocks(content);
+        return blocks != null ? new KeptAnswer(blocks, toolError, structured) : null;
+    }
+
+    private static List<McpSchema.ResourceContents> readContents(Object content) {
+        if (!(content instanceof List<?> list)) {
+            return null;
+        }
+        List<McpSchema.ResourceContents> out = new ArrayList<>(list.size());
+        for (Object o : list) {
+            if (!(o instanceof McpSchema.ResourceContents c)) {
+                return null;
+            }
+            out.add(c);
+        }
+        return out;
+    }
+
     private static List<McpSchema.Content> blocks(Object content) {
         if (!(content instanceof List<?> list)) {
             return null;

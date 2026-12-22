@@ -502,6 +502,39 @@ class HoldServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 88: an approved prompt asked again while the person finishes the answer gets its "
+            + "kept answer, once; an answer kept as another kind of step's is never handed over")
+    void finishingPromptServed() {
+        HoldOutcome first = service.hold(request(hop(CapabilityType.PROMPT, "crew_brief", args("flight", "BA117")),
+                facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(first.result()).isEqualTo(HoldOutcome.Result.HELD);
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer.ofPrompt(
+                        new io.modelcontextprotocol.spec.McpSchema.GetPromptResult("Brief", List.of()));
+        service.setResultStore(keptOnce(first.holdId(), kept));
+        Hop again = hop(CapabilityType.PROMPT, "crew_brief", args("flight", "BA117"));
+        again.markFinishes(taskId);
+        again.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        HoldOutcome o = service.hold(request(again, facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.SERVED);
+        assertThat(again.keptAnswer()).isSameAs(kept);
+
+        newTask();
+        HoldOutcome other = service.hold(request(hop(CapabilityType.PROMPT, "crew_brief", args("flight", "BA118")),
+                facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        store.set(other.holdId(), HoldStatus.DONE, null);
+        service.setResultStore(keptOnce(other.holdId(), new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                List.of(), false, null)));
+        Hop wrongKind = hop(CapabilityType.PROMPT, "crew_brief", args("flight", "BA118"));
+        wrongKind.markFinishes(taskId);
+        wrongKind.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        HoldOutcome refused = service.hold(request(wrongKind, facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(refused.result()).isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+        assertThat(wrongKind.keptAnswer()).isNull();
+    }
+
+    @Test
     @DisplayName("finishing the answer: an allowed call the person approved earlier is served the same way")
     void finishingAllowedCallServed() {
         HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
@@ -676,40 +709,131 @@ class HoldServiceTest {
     }
 
     @Test
-    @DisplayName("a prompt or resource can't be held for now: refused (-33003)")
-    void notHoldable() {
-        for (CapabilityType type : List.of(CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
-            HoldOutcome o = service.hold(request(hop(type, "x", args("input", "y")), facts(IntentFacts.UNLABELLED)));
-            assertThat(o.result()).as(type.name()).isEqualTo(HoldOutcome.Result.NOT_HOLDABLE);
-            assertThat(o.waiting()).isFalse();
+    @DisplayName("Build order step 88: a prompt and a resource read that ask wait for the person like a tool call: the "
+            + "prompt's inputs and the read's exact address are held, the same step again is the same hold, and its "
+            + "identity is its own kind's, never a tool call's")
+    void promptsAndReadsWait() {
+        HoldOutcome prompt = service.hold(request(hop(CapabilityType.PROMPT, "crew_brief", args("flight", "BA117")),
+                facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(prompt.result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(prompt.waiting()).isTrue();
+        assertThat(prompt.detail()).contains(prompt.holdId().toString());
+        NewHold heldPrompt = lastCreated();
+        assertThat(heldPrompt.capabilityType()).isEqualTo("PROMPT");
+        assertThat(heldPrompt.card()).isEqualTo(HoldCard.UNLABELLED);
+        assertThat(heldPrompt.argsJson()).isEqualTo("{\"flight\":\"BA117\"}");
+        assertThat(heldPrompt.ownCredentials()).isFalse();
+
+        HoldOutcome samePrompt = service.hold(request(hop(CapabilityType.PROMPT, "crew_brief", args("flight",
+                "BA117")), facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(samePrompt.result()).as("the same prompt again").isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(samePrompt.holdId()).isEqualTo(prompt.holdId());
+        HoldOutcome otherFlight = service.hold(request(hop(CapabilityType.PROMPT, "crew_brief", args("flight",
+                "BA118")), facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(otherFlight.holdId()).as("other inputs, another hold").isNotEqualTo(prompt.holdId());
+
+        Hop board = new Hop(CapabilityType.RESOURCE, "flight_status", null, "flights://BA117/status",
+                RequestContext.empty());
+        Hop otherBoard = new Hop(CapabilityType.RESOURCE, "flight_status", null, "flights://BA118/status",
+                RequestContext.empty());
+        for (Hop each : List.of(board, otherBoard)) {
+            each.resolve("server", "flights://{flight}/status");
+            each.setTraceId("trace-1");
+            each.setTaskRef(new TaskRef(taskId, S256));
+            each.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(), false, false,
+                    "flight_status", envelope));
         }
-        assertThat(store.created).isEmpty();
+        HoldOutcome read = service.hold(request(board, facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED));
+        assertThat(read.result()).isEqualTo(HoldOutcome.Result.HELD);
+        NewHold heldRead = lastCreated();
+        assertThat(heldRead.capabilityType()).isEqualTo("RESOURCE");
+        assertThat(heldRead.argsJson()).as("the exact address read").isEqualTo(
+                "{\"uri\":\"flights://BA117/status\"}");
+        HoldOutcome otherRead = service.hold(request(otherBoard, facts(IntentFacts.UNLABELLED),
+                IntentRules.UNLABELLED));
+        assertThat(otherRead.holdId()).as("another address, another hold").isNotEqualTo(read.holdId());
+
+        HoldOutcome tool = holdTool("crew_brief", args("flight", "BA117"));
+        assertThat(tool.holdId()).as("a tool call with the same name and values is another call")
+                .isNotEqualTo(prompt.holdId());
+        assertThat(service.hold(request(hop(CapabilityType.RESOURCE_TEMPLATE, "x", args()), facts(), "ask-rule"))
+                .result()).as("a step of no kind that waits is still refused").isEqualTo(
+                HoldOutcome.Result.NOT_HOLDABLE);
     }
 
     @Test
-    @DisplayName("Build order step 85: a prompt or resource that can't wait says why in plain words: nobody reviewed "
-            + "it, it changed since it was reviewed, or it needs a person's approval for another reason")
-    void notHoldableWords() {
-        Map<String, Object> changed = facts(IntentFacts.UNLABELLED, IntentFacts.TOOL_CHANGED);
-        assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), facts(IntentFacts.UNLABELLED),
-                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this prompt yet, and prompts can't "
-                + "wait for a person's approval for now, so it was not fetched.");
-        assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), changed, IntentRules.UNLABELLED))
-                .detail()).isEqualTo("This prompt changed since it was reviewed, and prompts can't wait for a "
-                + "person's approval for now, so it was not fetched.");
-        assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), facts(IntentFacts.UNLABELLED),
-                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this resource yet, and resources "
-                + "can't wait for a person's approval for now, so it was not read.");
-        assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), changed, IntentRules.UNLABELLED))
-                .detail()).isEqualTo("This resource changed since it was reviewed, and resources can't wait for a "
-                + "person's approval for now, so it was not read.");
-        assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), facts(), "ask-rule")).detail())
-                .isEqualTo("This prompt needs a person's approval, and prompts can't wait for one for now, so "
-                        + "it was not fetched.");
-        assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), facts(), "ask-rule")).detail())
-                .isEqualTo("This resource needs a person's approval, and resources can't wait for one for now, so "
-                        + "it was not read.");
-        assertThat(store.created).isEmpty();
+    @DisplayName("Build order step 88: a prompt or read the person approved and that ran is served its kept answer "
+            + "only when the agent that asked finishes the answer, and only as a step of the same kind")
+    void keptAnswersByKind() {
+        assertThat(HoldService.keepsAnswer(CapabilityType.TOOL)).isTrue();
+        assertThat(HoldService.keepsAnswer(CapabilityType.PROMPT)).isTrue();
+        assertThat(HoldService.keepsAnswer(CapabilityType.RESOURCE)).isTrue();
+        assertThat(HoldService.keepsAnswer(CapabilityType.SKILL)).as("a handover's answer is the person's").isFalse();
+        assertThat(HoldService.holdable(CapabilityType.RESOURCE_TEMPLATE)).isFalse();
+    }
+
+    @Test
+    @DisplayName("Build order step 88: work handed to another agent that stopped partway waits for the person on its "
+            + "own card, keeping what the other agent said and its task's ids beside the handover's inputs; the same "
+            + "handover again gets that hold; nothing is held outside On or for a request that isn't valid")
+    void stoppedPartwayWaits() {
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption stopped =
+                new com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption("task-7",
+                        "ctx-3", "Which fiscal year do you mean?", false);
+        Hop h = hop(CapabilityType.SKILL, "fundamentals.report", args("input", "Annual report for AAPL"));
+        Optional<HoldOutcome> o = service.holdInterrupted(allowed(h), stopped);
+        assertThat(o).isPresent();
+        assertThat(o.get().result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(o.get().waiting()).isTrue();
+        NewHold held = lastCreated();
+        assertThat(held.card()).isEqualTo(HoldCard.PEER_INTERRUPTED);
+        assertThat(held.asks()).containsExactly("PEER_INTERRUPTED");
+        assertThat(held.askedBy()).as("no rule asked; the run may not be asked anything new").isEmpty();
+        assertThat(held.reason()).isEqualTo(HoldService.PEER_NEEDS_INPUT);
+        assertThat(held.retypes()).isEmpty();
+        Map<String, Object> kept = readJson(held.argsJson());
+        assertThat(kept.get("input")).isEqualTo("Annual report for AAPL");
+        assertThat(HoldService.peerTurnOf(kept)).isEqualTo(stopped);
+        assertThat(HoldService.withoutPeerTurn(kept)).containsOnlyKeys("input");
+
+        Hop again = hop(CapabilityType.SKILL, "fundamentals.report", args("input", "Annual report for AAPL"));
+        Optional<HoldOutcome> prior = service.priorHold(allowed(again));
+        assertThat(prior).as("the same handover again waits on the same hold").isPresent();
+        assertThat(prior.get().holdId()).isEqualTo(o.get().holdId());
+        assertThat(prior.get().waiting()).isTrue();
+
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption signIn =
+                new com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption("task-8", null,
+                        "x".repeat(5000), true);
+        Hop other = hop(CapabilityType.SKILL, "fundamentals.report", args("input", "Annual report for MSFT"));
+        assertThat(service.holdInterrupted(allowed(other), signIn)).isPresent();
+        NewHold second = lastCreated();
+        assertThat(second.reason()).isEqualTo(HoldService.PEER_NEEDS_SIGN_IN);
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption read =
+                HoldService.peerTurnOf(readJson(second.argsJson()));
+        assertThat(read.contextId()).isNull();
+        assertThat(read.said()).hasSize(HoldService.MAX_PEER_SAID).endsWith("\u2026");
+
+        int made = store.created.size();
+        Hop tool = hop(CapabilityType.TOOL, "fundamentals.report", args("input", "x"));
+        assertThat(service.holdInterrupted(allowed(tool), stopped)).as("only a handover stops partway").isEmpty();
+        Hop noTask = hop(CapabilityType.SKILL, "fundamentals.report", args("input", "Report for IBM"));
+        noTask.setTaskRef(null);
+        assertThat(service.holdInterrupted(allowed(noTask), stopped)).as("no valid request").isEmpty();
+        assertThat(service.holdInterrupted(allowed(hop(CapabilityType.SKILL, "fundamentals.report",
+                args("input", "Report for IBM"))), new com.ws.wsAgenticSecurityGateway.orchestration.model
+                .CapabilityResult.Interruption(null, null, "?", false))).as("no task to continue").isEmpty();
+        assertThat(service.holdInterrupted(null, stopped)).isEmpty();
+        assertThat(store.created).hasSize(made);
+    }
+
+    private static Map<String, Object> readJson(String json) {
+        try {
+            return new com.fasterxml.jackson.databind.ObjectMapper().readValue(json,
+                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
@@ -824,16 +948,26 @@ class HoldServiceTest {
     }
 
     @Test
-    @DisplayName("over the allowance on an agent-to-agent step, prompt or resource: refused, the question still raised")
+    @DisplayName("over the allowance on an agent-to-agent step: refused, the question still raised; since build order "
+            + "step 88 a prompt or a resource read is kept with the question like a tool call")
     void budgetNonToolSteps() {
-        for (CapabilityType type : List.of(CapabilityType.SKILL, CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
+        newTask();
+        HoldOutcome skill = overBudget(CapabilityType.SKILL, "x", args("input", "sentinel request text"));
+        assertThat(skill.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(skill.waiting()).isTrue();
+        assertThat(skill.detail()).contains("This step was not run");
+        assertThat(lastCreated().hasCall()).isFalse();
+        assertThat(lastCreated().argsJson()).isNull();
+        assertThat(lastCreated().capabilityType()).isEqualTo("SKILL");
+        for (CapabilityType type : List.of(CapabilityType.PROMPT, CapabilityType.RESOURCE)) {
             newTask();
-            HoldOutcome o = overBudget(type, "x", args("input", "sentinel request text"));
+            HoldOutcome o = overBudget(type, "x", args("input", "AI202"));
             assertThat(o.result()).as(type.name()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
             assertThat(o.waiting()).isTrue();
-            assertThat(o.detail()).contains("This step was not run");
-            assertThat(lastCreated().hasCall()).isFalse();
-            assertThat(lastCreated().argsJson()).isNull();
+            assertThat(o.detail()).as(type.name()).contains("this call runs once");
+            assertThat(lastCreated().hasCall()).as(type.name()).isTrue();
+            assertThat(lastCreated().argsJson()).as(type.name()).isEqualTo(type == CapabilityType.PROMPT
+                    ? "{\"input\":\"AI202\"}" : "{\"uri\":\"file://x\"}");
             assertThat(lastCreated().capabilityType()).isEqualTo(type.name());
         }
     }
@@ -2117,6 +2251,37 @@ class HoldServiceTest {
         assertThat(o.detail()).isEqualTo(String.format(HoldService.ADD_ASKED_STEP, o.holdId()));
         assertThat(lastCreated().argsJson()).isNull();
         assertThat(lastCreated().addNeeds()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 88: a prompt or a resource read that reaches a value the request doesn't name is "
+            + "kept with its Add card like a tool call, its exact inputs or address, and runs once when it is added")
+    void addKeepsAPromptOrARead() {
+        HoldOutcome prompt = addStep(service, CapabilityType.PROMPT, "crew_brief", args("flight", "AI202"),
+                List.of("AI202"), facts(IntentFacts.ADD_OFFERED));
+        assertThat(prompt.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(prompt.detail()).isEqualTo(String.format(HoldService.ADD_ASKED_TOOL, prompt.holdId()));
+        NewHold keptPrompt = lastCreated();
+        assertThat(keptPrompt.capabilityType()).isEqualTo("PROMPT");
+        assertThat(keptPrompt.argsJson()).isEqualTo("{\"flight\":\"AI202\"}");
+        assertThat(keptPrompt.addNeeds()).containsExactly(keys.addId(taskId, key("AI202")));
+
+        Hop read = new Hop(CapabilityType.RESOURCE, "flight_status", null, "flights://AI305/status",
+                RequestContext.empty());
+        read.resolve("server", "flights://{flight}/status");
+        read.setTraceId("trace-1");
+        read.setTaskRef(new TaskRef(taskId, S256));
+        read.setIntentWording(FinanceWording.get());
+        read.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true,
+                new LinkedHashMap<>(Map.of(key("AI305"), "AI305")), false, false, "flight_status", envelope, 3));
+        HoldOutcome o = service.hold(request(read, facts(IntentFacts.ADD_OFFERED), IntentRules.ADD_OFFERED));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(o.detail()).isEqualTo(String.format(HoldService.ADD_ASKED_TOOL, o.holdId()));
+        NewHold keptRead = lastCreated();
+        assertThat(keptRead.capabilityType()).isEqualTo("RESOURCE");
+        assertThat(keptRead.argsJson()).as("the exact address read").isEqualTo(
+                "{\"uri\":\"flights://AI305/status\"}");
+        assertThat(keptRead.addNeeds()).containsExactly(keys.addId(taskId, key("AI305")));
     }
 
     @Test

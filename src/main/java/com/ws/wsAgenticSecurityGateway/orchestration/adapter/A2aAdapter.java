@@ -95,7 +95,7 @@ public class A2aAdapter implements ProtocolAdapter {
                 // Nothing is sent to an agent the gateway doesn't know (piece 13: the person's step list says so).
                 .orElseThrow(() -> new NotSentException("Unknown A2A agent: " + agentName));
 
-        String requestBody = buildMessageSend(skillId, extractInput(argsJson));
+        String requestBody = buildMessageSend(skillId, extractInput(argsJson), hop.continues());
         String obo = OboTokenHolder.get();
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(endpoint))
@@ -121,13 +121,23 @@ public class A2aAdapter implements ProtocolAdapter {
         }
     }
 
-    /** Build a spec-compliant JSON-RPC {@code message/send} envelope targeting a skill via message metadata. */
-    private String buildMessageSend(String skillId, String input) {
+    /**
+     * Build a spec-compliant JSON-RPC {@code message/send} envelope targeting a skill via message metadata. Since build
+     * order step 88 it may be the next message on a task the other agent stopped partway, which names that task (and
+     * its conversation) as A2A continues one.
+     */
+    String buildMessageSend(String skillId, String input, Hop.Continuation continues) {
         try {
             ObjectNode message = mapper.createObjectNode();
             message.put("kind", "message");
             message.put("role", "user");
             message.put("messageId", UUID.randomUUID().toString());
+            if (continues != null) {
+                message.put("taskId", continues.taskId());
+                if (continues.contextId() != null) {
+                    message.put("contextId", continues.contextId());
+                }
+            }
             ArrayNode parts = message.putArray("parts");
             ObjectNode textPart = parts.addObject();
             textPart.put("kind", "text");
@@ -171,8 +181,14 @@ public class A2aAdapter implements ProtocolAdapter {
         // Every part and the real final state, read one way for the egress check, the step list and the door (M2 Stage
         // 8): anything but a finished task or a message ended badly; the door re-reads the payload to pass it on.
         A2aReply reply = A2aReply.parse(result);
-        return CapabilityResult.ok(result, reply.summary(), reply.egressText(), 1, reply.task() ? "TASK" : "MESSAGE")
-                .withDownstreamFailed(!reply.completed());
+        CapabilityResult out = CapabilityResult.ok(result, reply.summary(), reply.egressText(), 1,
+                reply.task() ? "TASK" : "MESSAGE").withDownstreamFailed(!reply.completed());
+        if (reply.interrupted() && reply.taskId() != null) {
+            // Build order step 88: the task stopped partway for the person; the spine decides if it waits for them.
+            out = out.withInterruption(new CapabilityResult.Interruption(reply.taskId(), reply.contextId(),
+                    reply.egressText(), reply.state() == A2aReply.State.AUTH_REQUIRED));
+        }
+        return out;
     }
 
     /**

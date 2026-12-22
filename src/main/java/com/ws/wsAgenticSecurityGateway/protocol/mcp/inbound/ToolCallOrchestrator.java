@@ -1,16 +1,19 @@
 package com.ws.wsAgenticSecurityGateway.protocol.mcp.inbound;
 import com.ws.wsAgenticSecurityGateway.orchestration.HopOrchestrator;
+import com.ws.wsAgenticSecurityGateway.orchestration.StepRefusedException;
 
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
+import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * The MCP inbound facade over the protocol-neutral {@link HopOrchestrator} spine.
@@ -45,6 +48,17 @@ public class ToolCallOrchestrator {
 
     static final Map<String, Object> NOT_RECORDED_META = Map.of(NOT_RUN_KEY, NOT_RECORDED);
 
+    /**
+     * Build order step 88: the gateway's key on its answer to a step that waits for the person, a waiting handle
+     * holding the hold's reference ({@code ref}). Asking again with the same step returns its outcome: the same
+     * reference while it waits, and the stored outcome once the person has answered. Only the gateway sets it: on a
+     * tool's waiting result, and in the error data of a waiting prompt or resource read.
+     */
+    public static final String WAITING_KEY = "io.whiteswansec/waiting";
+
+    /** The JSON-RPC code every MCP door gives a refused prompt or resource read, as it always has. */
+    static final int REFUSED_STEP_CODE = McpSchema.ErrorCodes.INTERNAL_ERROR;
+
     private final HopOrchestrator hopOrchestrator;
 
     public ToolCallOrchestrator(HopOrchestrator hopOrchestrator) {
@@ -62,6 +76,11 @@ public class ToolCallOrchestrator {
             // The gateway's own refusal, marked so the client can say it wasn't a block (build order step 56).
             return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(result.summary())), true, null,
                     NOT_RECORDED_META);
+        }
+        if (result.waitingOn() != null) {
+            // Build order step 88: the gateway's own refusal of a call waiting for the person, with its handle.
+            return new McpSchema.CallToolResult(List.of(new McpSchema.TextContent(result.summary())), true, null,
+                    waitingHandle(result.waitingOn()));
         }
         if (result.error()) {
             return new McpSchema.CallToolResult(result.summary(), true); // the gateway's own refusal
@@ -82,7 +101,29 @@ public class ToolCallOrchestrator {
                 McpRequestContextFactory.from(exchange));
         // Prompt errors surface as exceptions from the spine (not error results), so a returned
         // result is always a successful GetPromptResult payload.
-        return (McpSchema.GetPromptResult) hopOrchestrator.handle(hop).payload();
+        try {
+            return (McpSchema.GetPromptResult) hopOrchestrator.handle(hop).payload();
+        } catch (StepRefusedException refused) {
+            throw withWaitingHandle(refused);
+        }
+    }
+
+    /** Build order step 88: the waiting handle of a step waiting for the person on this hold. */
+    static Map<String, Object> waitingHandle(UUID holdId) {
+        return Map.of(WAITING_KEY, Map.of("ref", holdId.toString()));
+    }
+
+    /**
+     * Build order step 88: a prompt or resource read waiting for the person is refused with the same code and words as
+     * always, its waiting handle as the error's data (a door that passes error data on hands it to the caller; the
+     * words carry the reference either way). Any other refusal is passed on as it is.
+     */
+    static RuntimeException withWaitingHandle(StepRefusedException refused) {
+        if (refused.waitingOn() == null) {
+            return refused;
+        }
+        return McpError.builder(REFUSED_STEP_CODE).message(refused.getMessage())
+                .data(waitingHandle(refused.waitingOn())).build();
     }
 
     /** A read of one address for a published name already worked out. */
@@ -107,7 +148,12 @@ public class ToolCallOrchestrator {
             hop.refuseAddress(where.refusal());
         }
         // Resource errors surface as exceptions from the spine (not error results).
-        CapabilityResult result = hopOrchestrator.handle(hop);
+        CapabilityResult result;
+        try {
+            result = hopOrchestrator.handle(hop);
+        } catch (StepRefusedException refused) {
+            throw withWaitingHandle(refused);
+        }
         return new McpSchema.ReadResourceResult((List<McpSchema.ResourceContents>) result.payload());
     }
 }

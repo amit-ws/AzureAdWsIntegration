@@ -34,8 +34,9 @@ import java.util.Map;
  * <ul>
  *   <li>{@code GET /api/approvals}: the waiting actions;</li>
  *   <li>{@code GET /api/approvals/{id}}: where one action is now;</li>
- *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks, and
- *   {@code {"retypedValues": ["...", ...]}} for each box a held handover's card shows, in its order): run it once;</li>
+ *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks,
+ *   {@code {"retypedValues": ["...", ...]}} for each box a held handover's card shows, in its order, and
+ *   {@code {"reply": "..."}} on the card of another agent that stopped partway): run it once;</li>
  *   <li>{@code POST /api/approvals/{id}/reject}: decline it;</li>
  *   <li>{@code POST /api/approvals/{id}/continue}: allow more steps (and run the waiting one);</li>
  *   <li>{@code POST /api/approvals/{id}/stop}: stop the request.</li>
@@ -94,7 +95,12 @@ public class ApprovalController {
         if (retypedValues == null) {
             return badRequest(VALUES_NOT_TEXT);
         }
-        return reply(approvals.approve(who.person(), id, retyped, retypedValues, now));
+        // Build order step 88: the person's reply to another agent that stopped partway, when its card asks for one.
+        Object reply = body != null ? body.get("reply") : null;
+        if (reply != null && !(reply instanceof String)) {
+            return badRequest(REPLY_NOT_TEXT);
+        }
+        return reply(approvals.approve(who.person(), id, retyped, retypedValues, (String) reply, now));
     }
 
     @PostMapping("/{id}/reject")
@@ -199,6 +205,9 @@ public class ApprovalController {
     private static ResponseEntity<Map<String, Object>> badRequest() {
         return badRequest("The re-typed value must be text.");
     }
+
+    /** Build order step 88: the reply to another agent that stopped partway isn't text. */
+    static final String REPLY_NOT_TEXT = "The reply to the other assistant must be text.";
 
     /** Build order step 87: what the person typed in a handover card's boxes isn't a short list of short text. */
     static final String VALUES_NOT_TEXT = "Each value typed again must be short text, one for each box on the card.";

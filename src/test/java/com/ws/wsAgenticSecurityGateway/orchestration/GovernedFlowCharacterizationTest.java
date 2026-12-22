@@ -756,6 +756,8 @@ class GovernedFlowCharacterizationTest {
         java.util.UUID id = store.rows.keySet().iterator().next();
         assertThat(text(first)).startsWith("[-33020] Waiting for approval: tool 'github_create_issue' on server 'github'")
                 .contains("Held for the person's approval (ref " + id + ")").doesNotContain("ask-rule");
+        assertThat(first.meta()).as("build order step 88: the waiting handle beside the words").isEqualTo(Map.of(
+                ToolCallOrchestrator.WAITING_KEY, Map.of("ref", id.toString())));
         com.ws.wsAgenticSecurityGateway.intent.model.NewHold held = store.created.get(0);
         assertThat(held.kind()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldKind.CALL);
         assertThat(held.card()).isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldCard.UNLABELLED);
@@ -768,6 +770,7 @@ class GovernedFlowCharacterizationTest {
 
         McpSchema.CallToolResult again = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(text(again)).contains("-33020").contains("(ref " + id + ")");
+        assertThat(again.meta()).isEqualTo(first.meta());
         assertThat(store.created).hasSize(1);
         verify(auditService).auditIntentHold(eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_HOLD_REUSED),
                 any(), any(), any(), any(), any(), eq(TOOL_PUBLIC), eq("TOOL"), eq(SERVER), any(), eq(-33020), any(),
@@ -808,23 +811,47 @@ class GovernedFlowCharacterizationTest {
     }
 
     @Test
-    @DisplayName("hold: prompt and resource steps can't be held yet: refused (-33003), never sent")
-    void hold_notHoldable() {
+    @DisplayName("hold: since build order step 88 a prompt and a resource read wait for the person like a tool call: "
+            + "the caller is refused at once with the reference in its words and in the error's waiting handle; the "
+            + "same step again gets the same reference; nothing is sent")
+    void hold_promptsAndReadsWait() {
         com.ws.wsAgenticSecurityGateway.intent.service.FakeHoldStore store = holdsOn();
-        // Build order step 85: a prompt or resource says so in its own words.
         givenPrompt();
-        assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
-                .hasMessageStartingWith("[-33003]").hasMessageContaining("This prompt needs a person's approval, and "
-                        + "prompts can't wait for one for now, so it was not fetched.");
-        givenResource();
-        assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
-                .hasMessageStartingWith("[-33003]").hasMessageContaining("This resource needs a person's approval, "
-                        + "and resources can't wait for one for now, so it was not read.");
+        Throwable prompt = org.assertj.core.api.Assertions.catchThrowable(
+                () -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()));
+        assertThat(prompt).isInstanceOf(io.modelcontextprotocol.spec.McpError.class)
+                .hasMessageStartingWith("[-33020]").hasMessageContaining("Held for the person's approval (ref ");
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).capabilityType()).isEqualTo("PROMPT");
+        java.util.UUID promptHold = waitingRef(prompt);
+        assertThat(prompt.getMessage()).contains(promptHold.toString());
+        Throwable again = org.assertj.core.api.Assertions.catchThrowable(
+                () -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()));
+        assertThat(waitingRef(again)).as("the same prompt again").isEqualTo(promptHold);
+        assertThat(store.created).hasSize(1);
 
-        assertThat(store.created).isEmpty();
+        givenResource();
+        Throwable read = org.assertj.core.api.Assertions.catchThrowable(
+                () -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI));
+        assertThat(read).isInstanceOf(io.modelcontextprotocol.spec.McpError.class)
+                .hasMessageStartingWith("[-33020]");
+        assertThat(store.created).hasSize(2);
+        assertThat(store.created.get(1).capabilityType()).isEqualTo("RESOURCE");
+        assertThat(waitingRef(read)).isNotEqualTo(promptHold);
+
         verify(mcpClientService, never()).getPrompt(any(), any(), any());
         verify(mcpClientService, never()).readResource(any(), any(), any(), any(), any());
-        assertThat(stepsUsed(intentRegistry)).isZero();
+    }
+
+    /** Build order step 88: the hold a refused prompt or read waits on, from its error's waiting handle. */
+    @SuppressWarnings("unchecked")
+    private static java.util.UUID waitingRef(Throwable t) {
+        assertThat(t).isInstanceOf(io.modelcontextprotocol.spec.McpError.class);
+        Object data = ((io.modelcontextprotocol.spec.McpError) t).getJsonRpcError().data();
+        assertThat(data).isInstanceOf(Map.class);
+        Object handle = ((Map<String, Object>) data).get(ToolCallOrchestrator.WAITING_KEY);
+        assertThat(handle).isInstanceOf(Map.class);
+        return java.util.UUID.fromString((String) ((Map<String, Object>) handle).get("ref"));
     }
 
     @Test
@@ -892,8 +919,16 @@ class GovernedFlowCharacterizationTest {
         McpSchema.CallToolResult result = orchestrator.orchestrate(exchange, TOOL_PUBLIC, Map.of("title", "x"));
         assertThat(text(result)).startsWith("[-33003] Policy decision: access denied")
                 .contains("couldn't be held for it, so it was not run").doesNotContain("db down");
+        assertThat(result.meta()).as("not waiting: no waiting handle").isNull();
         verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
         assertThat(stepsUsed(intentRegistry)).isZero();
+        // Build order step 88: a prompt that can't be held is refused as before, with no waiting handle either.
+        givenPrompt();
+        Throwable prompt = org.assertj.core.api.Assertions.catchThrowable(
+                () -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()));
+        assertThat(prompt).hasMessageStartingWith("[-33003]").hasMessageContaining("couldn't be held for it");
+        assertThat(prompt instanceof io.modelcontextprotocol.spec.McpError e ? e.getJsonRpcError().data() : null)
+                .isNull();
     }
 
     @Test

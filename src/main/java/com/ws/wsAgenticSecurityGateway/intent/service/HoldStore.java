@@ -58,10 +58,15 @@ import java.util.regex.Pattern;
 public class HoldStore {
 
     /**
-     * The sealed format written now: 5 since build order step 87 (a held step may be a handover; a hold records the
-     * asking agent's own verified identity and the values the person types again).
+     * The sealed format written now: 6 since build order step 88 (a held step may also be a prompt or a resource read,
+     * and a handover the other agent stopped partway has its own card).
      */
-    static final int FORMAT_VERSION = 5;
+    static final int FORMAT_VERSION = 6;
+    /**
+     * The format of build order step 87 (a held step may be a handover; a hold records the asking agent's own verified
+     * identity and the values the person types again): read as it is, a held step a tool call or a handover only.
+     */
+    static final int FIFTH_FORMAT = 5;
     /**
      * The format of build order step 74 (a hold's flags say whether the value to type on its card wasn't one the person
      * typed): read with no verified identity of the asking agent and no value to type again.
@@ -989,14 +994,24 @@ public class HoldStore {
     }
 
     /**
+     * Whether a hold of this format may hold a call of this kind: a tool call always; a handover from format 5; a
+     * prompt or a resource read from format 6 (build order step 88).
+     */
+    static boolean heldCallType(int v, String type) {
+        return "TOOL".equals(type) || v >= FIFTH_FORMAT && "SKILL".equals(type)
+                || v >= FORMAT_VERSION && ("PROMPT".equals(type) || "RESOURCE".equals(type));
+    }
+
+    /**
      * The verified view: every field from the sealed bytes, which must be complete and consistent (a lifetime no
      * longer than the approval time allows, a "continue?" card only on a question, a value to add only on its own
      * card, a held call only on a tool); throws otherwise.
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
-        if ((env.v() != FORMAT_VERSION && env.v() != FOURTH_FORMAT && env.v() != THIRD_FORMAT
-                && env.v() != SECOND_FORMAT && env.v() != FIRST_FORMAT) || !id.toString().equals(env.id())) {
+        if ((env.v() != FORMAT_VERSION && env.v() != FIFTH_FORMAT && env.v() != FOURTH_FORMAT
+                && env.v() != THIRD_FORMAT && env.v() != SECOND_FORMAT && env.v() != FIRST_FORMAT)
+                || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
         }
         if (env.label() != null && (env.v() == FIRST_FORMAT || !isUuid(env.label().id())
@@ -1022,10 +1037,15 @@ public class HoldStore {
             throw new IllegalArgumentException("a value to add that doesn't fit the hold");
         }
         HoldEnvelope.Call call = env.call();
-        // Build order step 87: a held call is a tool call, or, from format 5, work handed to another agent.
-        if (call != null && !"TOOL".equals(env.capability().type())
-                && !(env.v() >= FORMAT_VERSION && "SKILL".equals(env.capability().type()))) {
-            throw new IllegalArgumentException("a held call that isn't a tool call or a handover");
+        // Build order step 87: a held call is a tool call, or, from format 5, work handed to another agent; since
+        // build order step 88 (format 6) a prompt or a resource read too.
+        if (call != null && !heldCallType(env.v(), env.capability().type())) {
+            throw new IllegalArgumentException("a held call that isn't a step of a kind that waits");
+        }
+        // Build order step 88: only a handover held as a call, from format 6, waits on the stopped-partway card.
+        if (card == HoldCard.PEER_INTERRUPTED && (env.v() < FORMAT_VERSION || kind != HoldKind.CALL
+                || !"SKILL".equals(env.capability().type()))) {
+            throw new IllegalArgumentException("a card that doesn't fit the hold");
         }
         if (!retypesFit(env.retypes(), kind, call)) {
             throw new IllegalArgumentException("values to type again that don't fit the hold");
@@ -1200,8 +1220,12 @@ public class HoldStore {
             throw new IllegalArgumentException("Values to type again only on a held call, at most "
                     + com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.MAX_RETYPES);
         }
-        if (!"TOOL".equals(h.capabilityType()) && !"SKILL".equals(h.capabilityType()) && h.callMac() != null) {
-            throw new IllegalArgumentException("A held call is a tool call or a handover");
+        if (h.callMac() != null && !heldCallType(FORMAT_VERSION, h.capabilityType())) {
+            throw new IllegalArgumentException("A held call is a tool call, a handover, a prompt or a resource read");
+        }
+        if (h.card() == HoldCard.PEER_INTERRUPTED && (h.kind() != HoldKind.CALL
+                || !"SKILL".equals(h.capabilityType()) || !h.retypes().isEmpty())) {
+            throw new IllegalArgumentException("Only a held handover waits as one the other agent stopped partway");
         }
         if (h.flags() == null) {
             throw new IllegalArgumentException("A hold needs its flags");
@@ -1210,8 +1234,8 @@ public class HoldStore {
 
     /**
      * What a value to add must have (build order step 69): its own card, its identity and value, no call identity, and
-     * a waiting call only with both copies, on a tool, and with the identities of every value it needs (its own among
-     * them, sorted, each once).
+     * a waiting call only with both copies, on a tool (since build order step 88 a prompt or a resource read too), and
+     * with the identities of every value it needs (its own among them, sorted, each once).
      */
     private static void validateAdd(NewHold h) {
         if (h.card() != HoldCard.ADD) {
@@ -1229,8 +1253,10 @@ public class HoldStore {
         if (anyCopy && !bothCopies) {
             throw new IllegalArgumentException("A waiting call needs its arguments and policy request");
         }
-        if (bothCopies && !"TOOL".equals(h.capabilityType())) {
-            throw new IllegalArgumentException("Only a tool call waits on a value to add");
+        // Build order step 88: a prompt or a resource read waits on its values too, as a tool call does.
+        if (bothCopies && !("TOOL".equals(h.capabilityType()) || "PROMPT".equals(h.capabilityType())
+                || "RESOURCE".equals(h.capabilityType()))) {
+            throw new IllegalArgumentException("Only a tool call, a prompt or a resource read waits on a value to add");
         }
         List<String> needs = h.addNeeds() == null ? List.of() : h.addNeeds();
         if (bothCopies != !needs.isEmpty() || (bothCopies && !needs.contains(h.addKey()))

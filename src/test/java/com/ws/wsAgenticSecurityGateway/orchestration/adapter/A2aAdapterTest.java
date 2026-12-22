@@ -205,6 +205,43 @@ class A2aAdapterTest {
     }
 
     @Test
+    void invokeSkill_stoppedPartway_keepsTheTaskToContinue_andTheNextMessageContinuesIt() throws Exception {
+        // Build order step 88: a task that needs more from the person is noted with its ids and the other agent's
+        // words; the person's reply goes as the next message on that same task.
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\",\"id\":\"t1\","
+                + "\"contextId\":\"c1\",\"status\":{\"state\":\"auth-required\",\"message\":{\"role\":\"agent\","
+                + "\"parts\":[{\"kind\":\"text\",\"text\":\"Sign in to the billing portal first\"}]}}}}";
+        CapabilityResult stopped = adapter.invokeSkill(skillHop(), mapper.createObjectNode().put("input", "x"), "c",
+                LocalDateTime.now(), 1);
+        assertThat(stopped.interruption()).isEqualTo(new CapabilityResult.Interruption("t1", "c1",
+                "Sign in to the billing portal first", true));
+        assertThat(stopped.downstreamFailed()).isTrue();
+        JsonNode first = mapper.readTree(capturedBody.get()).path("params").path("message");
+        assertThat(first.has("taskId")).as("a new handover starts a new task").isFalse();
+        assertThat(first.has("contextId")).isFalse();
+
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\",\"id\":\"t1\","
+                + "\"status\":{\"state\":\"completed\",\"message\":{\"role\":\"agent\","
+                + "\"parts\":[{\"kind\":\"text\",\"text\":\"done\"}]}}}}";
+        Hop next = skillHop();
+        next.continueTask(new Hop.Continuation("t1", "c1"));
+        CapabilityResult done = adapter.invokeSkill(next, mapper.createObjectNode().put("input", "signed in"), "c",
+                LocalDateTime.now(), 2);
+        assertThat(done.interruption()).isNull();
+        JsonNode reply = mapper.readTree(capturedBody.get()).path("params").path("message");
+        assertThat(reply.path("taskId").asText()).isEqualTo("t1");
+        assertThat(reply.path("contextId").asText()).isEqualTo("c1");
+        assertThat(reply.path("parts").get(0).path("text").asText()).isEqualTo("signed in");
+
+        // A task that stopped partway with no usable id has nothing to continue: passed on as before.
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\","
+                + "\"status\":{\"state\":\"input-required\"}}}";
+        assertThat(adapter.invokeSkill(skillHop(), mapper.createObjectNode().put("input", "x"), "c",
+                LocalDateTime.now(), 3).interruption()).isNull();
+    }
+
+    @Test
     void endedBadly_readsBothSpellingsOfTheTaskState() throws Exception {
         // M2 Stage 8: anything but a finished task or a message ended badly, including needing input or a sign-in,
         // unfinished, unrecognised, blank, and a result that isn't a reply at all.

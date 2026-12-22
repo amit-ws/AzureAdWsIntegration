@@ -179,8 +179,14 @@ public class McpAdapter implements ProtocolAdapter {
 
     @Override
     public CapabilityResult getPrompt(Hop hop) {
-        McpSchema.GetPromptResult result =
-                mcpClientService.getPrompt(hop.serverName(), hop.originalName(), hop.arguments());
+        return promptAnswerOf(mcpClientService.getPrompt(hop.serverName(), hop.originalName(), hop.arguments()));
+    }
+
+    /**
+     * A prompt's answer for the spine, as {@link #getPrompt} hands it back; also a prompt's answer kept from an
+     * approved fetch (build order step 88), handed back when the person finishes the answer.
+     */
+    public static CapabilityResult promptAnswerOf(McpSchema.GetPromptResult result) {
         int messageCount = result != null && result.messages() != null ? result.messages().size() : 0;
         return CapabilityResult.ok(result, summarizePrompt(result), fullTextPrompt(result), messageCount, "PROMPT");
     }
@@ -225,8 +231,15 @@ public class McpAdapter implements ProtocolAdapter {
                                          LocalDateTime firedAt, int eventSequence) {
         String address = UriTemplates.isTemplate(hop.originalName()) && hop.resourceUri() != null
                 ? hop.resourceUri() : hop.originalName();
-        List<McpSchema.ResourceContents> contents = mcpClientService.readResource(correlationId,
-                hop.serverName(), address, firedAt, eventSequence);
+        return resourceAnswerOf(mcpClientService.readResource(correlationId, hop.serverName(), address, firedAt,
+                eventSequence));
+    }
+
+    /**
+     * A resource read's answer for the spine, as {@link #readResource} hands it back; also a read's contents kept from
+     * an approved read (build order step 88), handed back when the person finishes the answer.
+     */
+    public static CapabilityResult resourceAnswerOf(List<McpSchema.ResourceContents> contents) {
         return CapabilityResult.ok(contents, summarizeResource(contents), fullTextResource(contents),
                 contents != null ? contents.size() : 0, typesOfResource(contents));
     }

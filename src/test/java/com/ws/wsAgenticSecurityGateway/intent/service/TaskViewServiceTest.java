@@ -549,8 +549,9 @@ class TaskViewServiceTest {
             StoredHold second = hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.PENDING);
             List<Map<String, Object>> a = approvals(DURING);
             assertThat(a).extracting(m -> m.get("id")).containsExactly(first.id().toString(), second.id().toString());
-            assertThat(a.get(0).keySet()).containsExactly("id", "ref", "kind", "title", "status", "message",
+            assertThat(a.get(0).keySet()).containsExactly("id", "ref", "kind", "title", "step", "status", "message",
                     "label", "meaning", "ruleKind", "carriesCall", "expiresAt", "tool");
+            assertThat(a.get(0).get("step")).as("build order step 88: what kind of step waits").isEqualTo("tool");
             // Build order step 53: the label and meaning every screen shows, in the request's door's words.
             assertThat(a.get(0).get("label")).isEqualTo("Waiting for you");
             assertThat(a.get(0).get("meaning")).isNull();
@@ -609,6 +610,7 @@ class TaskViewServiceTest {
                 case BUDGET -> "This request needs more lookups. Continue?";
                 case ADD -> "Add these companies to your request?";
                 case POLICY -> "An approval rule asks you to confirm this action";
+                case PEER_INTERRUPTED -> "The other assistant stopped partway and needs more from you";
             });
         }
 

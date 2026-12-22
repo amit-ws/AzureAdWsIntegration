@@ -151,13 +151,43 @@ public class ApprovalService {
      *
      * @param label the label the step was checked with, which applies now exactly as then (null when none did then and
      *              none does now): the run is decided with this one (build order step 35)
+     * @param peer  build order step 88: the other agent's task a stopped-partway handover continues, or null
      */
     record Prepared(Map<String, Object> args, PolicyEvaluationRequest request, ActChain chain, UUID agentId,
-                    StoredLabel label, String cannot) {
+                    StoredLabel label, String cannot, CapabilityResult.Interruption peer) {
+        Prepared(Map<String, Object> args, PolicyEvaluationRequest request, ActChain chain, UUID agentId,
+                 StoredLabel label, String cannot) {
+            this(args, request, chain, agentId, label, cannot, null);
+        }
+
         static Prepared cannot(String why) {
             return new Prepared(null, null, null, null, null, why);
         }
+
+        /**
+         * Build order step 88: the run of a stopped-partway handover: the person's reply is the message, checked by
+         * the rules as the handover's message is, and it goes to the other agent's task as its next message.
+         */
+        Prepared replying(String reply) {
+            Map<String, Object> continued = new LinkedHashMap<>(args);
+            continued.put(HANDOVER_INPUT, reply);
+            request.setArguments(continued);
+            return new Prepared(java.util.Collections.unmodifiableMap(continued), request, chain, agentId, label,
+                    cannot, peer);
+        }
     }
+
+    /** The input that carries a handover's message to the other agent. */
+    static final String HANDOVER_INPUT = "input";
+
+    /** Build order step 88: the longest reply the person may send to another agent that stopped partway. */
+    static final int MAX_REPLY = 2000;
+
+    /** Build order step 88: what the person is told when the reply their stopped-partway card asks for is missing. */
+    static final String REPLY_NEEDED = "Type your reply to the other assistant first. Nothing was sent.";
+
+    /** Build order step 88: what the person is told when that reply is too long or can't be sent as it is. */
+    static final String REPLY_TOO_LONG = "Your reply can be at most 2,000 characters, as plain text. Nothing was sent.";
 
     /** The label that applies to a held tool now if it is the one the step was checked with, or why not. */
     record LabelNow(StoredLabel label, String cannot) {
@@ -411,7 +441,8 @@ public class ApprovalService {
                 item.put("ref", ref(o.hold().id()));
                 item.put("kind", kindWord(o.hold().kind()));
                 Wording w = wordsOf(p, o, words);
-                item.put("title", title(o.hold().card(), w));
+                item.put("title", title(o.hold().card(), w, typeOf(o.env())));
+                item.put("step", stepWord(o.env())); // build order step 88: what kind of step it is
                 if (o.hold().kind() == HoldKind.ADD) {
                     item.put("value", shownOf(o.check())); // build order step 69: the value, only to its owner
                 }
@@ -475,6 +506,16 @@ public class ApprovalService {
      * card's order: it runs once only when every one matches.
      */
     public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, Instant now) {
+        return approve(p, id, retyped, retypedValues, null, now);
+    }
+
+    /**
+     * Approve a held action, with the values its card asks the person to type again and, for work handed to another
+     * agent that stopped partway (build order step 88), the person's reply, which goes to it as the next message on
+     * the same task.
+     */
+    public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, String reply,
+                         Instant now) {
         String answer = "APPROVE";
         Owned o = owned(p, id);
         if (o == null) {
@@ -509,6 +550,14 @@ public class ApprovalService {
         if (typedAgain != null) {
             return typedAgain;
         }
+        if (r.peer() != null) {
+            String sent = replyOf(reply);
+            if (sent == null) {
+                return refusedWaiting(p, o, answer, 422, reply == null || reply.isBlank() ? "REPLY_NEEDED"
+                        : "REPLY_INVALID", reply == null || reply.isBlank() ? REPLY_NEEDED : REPLY_TOO_LONG);
+            }
+            r = r.replying(sent);
+        }
         Ran ran = runHeld(p, o, r, t, answer, needsRetype(o.env()) || !o.env().retypes().isEmpty());
         if (ran.claim() == HoldService.Claim.WON) {
             Map<String, Object> body = runBody(ran);
@@ -516,6 +565,27 @@ public class ApprovalService {
             return ok(body);
         }
         return notRunReply(p, o, answer, ran, now);
+    }
+
+    /**
+     * Build order step 88: the person's reply as it is sent: trimmed, at most {@link #MAX_REPLY} characters, plain text
+     * (line breaks and tabs allowed, no other control characters); null when there is none or it can't be sent.
+     */
+    static String replyOf(String reply) {
+        if (reply == null) {
+            return null;
+        }
+        String r = reply.strip().replace("\r\n", "\n");
+        if (r.isEmpty() || r.length() > MAX_REPLY) {
+            return null;
+        }
+        for (int i = 0; i < r.length(); i++) {
+            char c = r.charAt(i);
+            if (Character.isISOControl(c) && c != '\n' && c != '\t') {
+                return null;
+            }
+        }
+        return r;
     }
 
     /** What the person is told when a value their card asks them to type again is missing (build order step 87). */
@@ -822,12 +892,20 @@ public class ApprovalService {
     private Ran runCall(Owned o, Prepared r, List<String> askedBy, String answer,
                         java.util.function.Supplier<HoldService.Claim> claimer) {
         HoldEnvelope env = o.env();
-        // Build order step 87: a held call is a tool call or work handed to another agent, run as it was held.
-        CapabilityType type = "SKILL".equals(env.capability().type()) ? CapabilityType.SKILL : CapabilityType.TOOL;
-        Hop hop = new Hop(type, env.capability().publicName(), r.args(), null, RequestContext.empty());
+        // Build order step 87: a held call is a tool call or work handed to another agent, run as it was held; since
+        // build order step 88 a prompt (with its inputs) or a resource read (at the exact address it read).
+        CapabilityType type = typeOf(env);
+        Hop hop = type == CapabilityType.RESOURCE
+                ? new Hop(type, env.capability().publicName(), null, heldAddress(r.args()), RequestContext.empty())
+                : new Hop(type, env.capability().publicName(), r.args(), null, RequestContext.empty());
+        if (r.peer() != null) {
+            // Build order step 88: the person's reply is the next message on the task the other agent stopped.
+            hop.continueTask(new Hop.Continuation(r.peer().taskId(), r.peer().contextId()));
+        }
         // The run is decided with the label the person's card was checked with (build order step 35): a label
-        // approved or changed from here on applies to the next step, never to this one.
-        hop.keepLabelRead(new LabelRead(r.label()));
+        // approved or changed from here on applies to the next step, never to this one. With none, a label that
+        // stopped deciding because what the step uses changed still names that change (build order step 88).
+        hop.keepLabelRead(new LabelRead(r.label(), r.label() == null ? changedNow(env) : null));
         if (o.hold().kind() == HoldKind.CALL) {
             // Build order step 72: one exact tool call the person approved, the one run a request their newer message
             // ended still allows.
@@ -1142,8 +1220,9 @@ public class ApprovalService {
 
     /**
      * Build order step 71: keeps the answer of an approved call that ran (or whose tool reported its own failure), so
-     * the person can finish the answer with it. Only a call a later step can find again (one with a call identity) has
-     * its answer kept; one whose call may or may not have run has none. Never throws.
+     * the person can finish the answer with it; since build order step 88 a prompt's and a resource read's too (work
+     * handed to another agent keeps none: its answer is the person's). Only a call a later step can find again (one
+     * with a call identity) has its answer kept; one whose call may or may not have run has none. Never throws.
      */
     private void keepResult(Owned o, ApprovedRun run, HoldStatus status, Instant now) {
         RequestResultStore r = results;
@@ -1152,14 +1231,15 @@ public class ApprovalService {
         // (no token, the service not connected) has no answer to keep.
         boolean answered = run != null && ("DONE".equals(run.code()) || "TOOL_ERROR".equals(run.code()));
         if (r == null || result == null || result.error() || !answered || o.hold().callMac() == null
-                || (status != HoldStatus.DONE && status != HoldStatus.FAILED)) {
+                || (status != HoldStatus.DONE && status != HoldStatus.FAILED)
+                || !HoldService.keepsAnswer(typeOf(o.env()))) {
             return;
         }
         try {
             r.keep(o.hold().id(), o.hold().taskId(), o.env().tenant(),
                     status == HoldStatus.DONE ? RequestResultStore.DONE : RequestResultStore.FAILED,
-                    Instant.ofEpochSecond(o.env().exp()), result.payload(), result.downstreamFailed(),
-                    result.structured(), now);
+                    Instant.ofEpochSecond(o.env().exp()), typeOf(o.env()).name(), result.payload(),
+                    result.downstreamFailed(), result.structured(), now);
         } catch (RuntimeException e) {
             log.warn("Intent approval: hold {}'s answer couldn't be kept ({})", o.hold().id(),
                     e.getClass().getSimpleName());
@@ -1490,7 +1570,13 @@ public class ApprovalService {
         if (label.cannot() != null) {
             return Prepared.cannot(label.cannot());
         }
-        return new Prepared(args, request, chain, agentId, label.label(), null);
+        // Build order step 88: a stopped-partway handover's hold keeps the other agent's task beside its inputs.
+        CapabilityResult.Interruption peer = HoldCard.PEER_INTERRUPTED.name().equals(env.card())
+                ? HoldService.peerTurnOf(args) : null;
+        if (HoldCard.PEER_INTERRUPTED.name().equals(env.card()) && peer == null) {
+            return Prepared.cannot("This action's stored details can't be read, so it can't be run from here.");
+        }
+        return new Prepared(HoldService.withoutPeerTurn(args), request, chain, agentId, label.label(), null, peer);
     }
 
     /**
@@ -1509,9 +1595,8 @@ public class ApprovalService {
         }
         Optional<StoredLabel> now;
         try {
-            CapabilityType type = CapabilityType.valueOf(env.capability().type());
-            now = catalog.applyingNow(env.tenant(), type, env.capability().server(), env.capability().original(),
-                    env.capability().publicName());
+            now = catalog.applyingNow(env.tenant(), heldLabelType(env), env.capability().server(),
+                    env.capability().original(), env.capability().publicName());
         } catch (RuntimeException e) {
             log.warn("Intent approval: the label of hold {}'s tool couldn't be read ({}); it can't run now", env.id(),
                     e.getClass().getSimpleName());
@@ -1525,6 +1610,33 @@ public class ApprovalService {
             return new LabelNow(null, REVIEW_CHANGED);
         }
         return new LabelNow(now.get(), null);
+    }
+
+    /**
+     * The kind of label a held step is decided by (build order step 88): its own kind, but a resource read through an
+     * address template by the template's label, as when it was held.
+     */
+    private static CapabilityType heldLabelType(HoldEnvelope env) {
+        CapabilityType held = CapabilityType.valueOf(env.capability().type());
+        CapabilityType type = ToolLabelCatalog.labelType(held, env.capability().original());
+        return type != null ? type : held;
+    }
+
+    /**
+     * When no label decides a held step because what it uses changed since its review (build order step 41), that
+     * label, which decides nothing, so the approved run says it changed, as the person's card did (build order step
+     * 88). Null otherwise, and when the labels can't be read.
+     */
+    private StoredLabel changedNow(HoldEnvelope env) {
+        if (labels == null || env.capability() == null) {
+            return null;
+        }
+        try {
+            return labels.changedByKey(env.tenant(), heldLabelType(env), env.capability().server(),
+                    env.capability().original()).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**
@@ -1613,7 +1725,8 @@ public class ApprovalService {
         card.put("id", h.id().toString());
         card.put("ref", ref(h.id()));
         card.put("kind", question ? "continue" : "action");
-        card.put("title", title(h.card(), said));
+        card.put("title", title(h.card(), said, typeOf(env)));
+        card.put("step", stepWord(env)); // build order step 88: a tool call, a handover, a prompt or a read
         // Build order step 53: the label and its meaning every screen shows, and who asked.
         card.put("label", label(o, now, said));
         card.put("meaning", meaning(o, now, said));
@@ -1680,6 +1793,11 @@ public class ApprovalService {
             typeAgain.add(box);
         }
         card.put("retypeValues", typeAgain.isEmpty() ? null : typeAgain);
+        // Build order step 88: work handed to another agent that stopped partway shows what it said, and asks the
+        // person for the reply that goes to it.
+        CapabilityResult.Interruption peer = r != null ? r.peer() : null;
+        card.put("partway", peer == null ? null : Map.of("said", peer.said(), "signIn", peer.signIn()));
+        card.put("reply", peer != null ? Map.of("max", MAX_REPLY) : null);
         card.put("answers", question ? List.of("continue", "stop") : List.of("approve", "reject"));
         card.put("canRun", canRun);
         card.put("note", canRun ? null
@@ -1924,9 +2042,80 @@ public class ApprovalService {
         }
     }
 
+    /** Build order step 88: the address a held resource read keeps, or null when it has none. */
+    static String heldAddress(Map<String, Object> args) {
+        Object address = args != null ? args.get(HoldService.RESOURCE_ADDRESS) : null;
+        return address instanceof String s && !s.isBlank() ? s : null;
+    }
+
     /** A card's title in the gateway's neutral words. */
     static String title(HoldCard card) {
         return title(card, Wording.NEUTRAL);
+    }
+
+    /**
+     * Build order step 88: a card's title for the kind of step it holds. A prompt's or a resource read's card says
+     * what it uses or reads where a tool call's says "tool"; every other title reads as for a tool call.
+     */
+    static String title(HoldCard card, Wording w, CapabilityType type) {
+        if (type == CapabilityType.PROMPT) {
+            switch (card) {
+                case CHANGED_TOOL -> {
+                    return "This uses a prompt that changed since it was reviewed";
+                }
+                case UNLABELLED -> {
+                    return "This uses a prompt nobody has reviewed yet";
+                }
+                case UNCOVERED_INPUT -> {
+                    return "This uses an input of the prompt nobody has reviewed";
+                }
+                default -> {
+                    return title(card, w);
+                }
+            }
+        }
+        if (type == CapabilityType.RESOURCE) {
+            switch (card) {
+                case CHANGED_TOOL -> {
+                    return "This reads a resource that changed since it was reviewed";
+                }
+                case UNLABELLED -> {
+                    return "This reads a resource nobody has reviewed yet";
+                }
+                case UNCOVERED_INPUT -> {
+                    return "This reads a resource with an input nobody has reviewed";
+                }
+                default -> {
+                    return title(card, w);
+                }
+            }
+        }
+        return title(card, w);
+    }
+
+    /** The kind of step a hold holds, from its sealed record: a tool call unless it names another kind. */
+    static CapabilityType typeOf(HoldEnvelope env) {
+        String type = env != null && env.capability() != null ? env.capability().type() : null;
+        if (CapabilityType.SKILL.name().equals(type)) {
+            return CapabilityType.SKILL;
+        }
+        if (CapabilityType.PROMPT.name().equals(type)) {
+            return CapabilityType.PROMPT;
+        }
+        if (CapabilityType.RESOURCE.name().equals(type)) {
+            return CapabilityType.RESOURCE;
+        }
+        return CapabilityType.TOOL;
+    }
+
+    /** Build order step 88: the screens' word for the kind of step a hold holds. */
+    static String stepWord(HoldEnvelope env) {
+        return switch (typeOf(env)) {
+            case SKILL -> "handover";
+            case PROMPT -> "prompt";
+            case RESOURCE -> "resource";
+            default -> "tool";
+        };
     }
 
     /**
@@ -1948,6 +2137,7 @@ public class ApprovalService {
             case BUDGET -> w.text(WordingKey.CARD_MORE_CALLS);
             case ADD -> w.text(WordingKey.CARD_ADD);
             case POLICY -> "An approval rule asks you to confirm this action";
+            case PEER_INTERRUPTED -> "The other assistant stopped partway and needs more from you";
         };
     }
 

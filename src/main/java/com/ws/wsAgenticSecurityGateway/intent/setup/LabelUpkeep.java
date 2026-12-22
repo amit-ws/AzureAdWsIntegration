@@ -68,16 +68,18 @@ public class LabelUpkeep {
             + "how: the label no longer applies, so the %s counts as unknown, a change and a send, and is blocked or "
             + "asks until someone approves it again.";
     /**
-     * Build order step 85: the same for a prompt, resource or address template, which can't wait for a person yet, so
-     * a step it can't be relied on for is refused.
+     * Build order step 85: the same for a prompt, resource or address template, which only reads, so a change never
+     * makes it a change or a send. Since build order step 88 a step it can't be relied on for waits for the person, as
+     * a prompt or resource nobody reviewed does (before, it was refused).
      */
     static final String READ_INPUT_ADDED_REASON = "This %s gained inputs after its label was approved (%s), which a "
-            + "request may leave out. The label still applies to requests that leave them out; one that uses them is "
-            + "refused until someone approves the %s again.";
+            + "request may leave out. The label still applies to requests that leave them out; one that uses them asks "
+            + "the person until someone approves the %s again.";
     static final String READ_CHANGED_REASON = "This %s changed after its label was approved (%s): the label no longer "
-            + "applies, so it is refused until someone approves it again.";
+            + "applies, so it counts as not reviewed and asks the person until someone approves it again.";
     static final String READ_UNCLEAR_REASON = "This %s changed after its label was approved, and the gateway can't "
-            + "tell how: the label no longer applies, so it is refused until someone approves it again.";
+            + "tell how: the label no longer applies, so it counts as not reviewed and asks the person until someone "
+            + "approves it again.";
     /** The words of the kinds that only read (build order step 85). */
     private static final java.util.Set<String> READ_WORDS = java.util.Set.of("prompt", "resource",
             "address template");

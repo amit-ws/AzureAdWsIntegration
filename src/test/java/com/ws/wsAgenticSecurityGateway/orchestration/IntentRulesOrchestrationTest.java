@@ -972,7 +972,8 @@ class IntentRulesOrchestrationTest {
 
     @Test
     @DisplayName("Build order step 85: a labelled prompt is checked value by value like a tool: fetched for the "
-            + "company the request names, refused for another; one nobody reviewed is refused in plain words")
+            + "company the request names, refused for another; one nobody reviewed waits for the person (build order "
+            + "step 88), unfetched")
     void promptCheckedByValue() {
         start(true);
         FakeHoldStore store = holds();
@@ -1000,16 +1001,22 @@ class IntentRulesOrchestrationTest {
         labelStore.clear();
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(CapabilityType.PROMPT,
                         BRIEF, Map.of("symbol", "TSLA"), null, RequestContext.empty())))
-                .hasMessageContaining("Nobody has reviewed this prompt yet, and prompts can't wait for a "
-                        + "person's approval for now, so it was not fetched.");
+                .hasMessageStartingWith("[-33020] Waiting for approval: Held for the person's approval (ref ")
+                .hasMessageNotContaining("can't wait");
         verify(mcpClientService, times(1)).getPrompt(any(), any(), any());
-        assertThat(store.created).isEmpty();
+        assertThat(store.created).singleElement().satisfies(h -> {
+            assertThat(h.capabilityType()).isEqualTo("PROMPT");
+            assertThat(h.publicName()).isEqualTo(BRIEF);
+            assertThat(h.card()).isEqualTo(HoldCard.UNLABELLED);
+            assertThat(h.askedBy()).containsExactly(IntentRules.UNLABELLED);
+        });
     }
 
     @Test
     @DisplayName("Build order step 85: a read through an address template is checked value by value like a tool: the "
             + "company the request names is read at its own address; another one is refused and never read; an "
-            + "address that doesn't fit the template is refused in plain words; a template nobody reviewed is refused")
+            + "address that doesn't fit the template is refused in plain words; a template nobody reviewed waits for "
+            + "the person (build order step 88), unread")
     void templateReadCheckedByValue() {
         start(true);
         FakeHoldStore store = holds();
@@ -1048,13 +1055,18 @@ class IntentRulesOrchestrationTest {
                         .FITS_SEVERAL);
         verify(mcpClientService, times(1)).readResource(any(), any(), any(), any(), any());
 
+        assertThat(store.created).as("nothing waited for the person yet").isEmpty();
         labelStore.clear();
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(
                         CapabilityType.RESOURCE, status, null, "broker://TSLA/status", RequestContext.empty())))
-                .hasMessageContaining("Nobody has reviewed this resource yet, and resources can't wait for a "
-                        + "person's approval for now, so it was not read.");
+                .hasMessageStartingWith("[-33020] Waiting for approval: Held for the person's approval (ref ")
+                .hasMessageNotContaining("can't wait");
         verify(mcpClientService, times(1)).readResource(any(), any(), any(), any(), any());
-        assertThat(store.created).as("nothing waits for the person").isEmpty();
+        assertThat(store.created).singleElement().satisfies(h -> {
+            assertThat(h.capabilityType()).isEqualTo("RESOURCE");
+            assertThat(h.card()).isEqualTo(HoldCard.UNLABELLED);
+            assertThat(h.askedBy()).containsExactly(IntentRules.UNLABELLED);
+        });
     }
 
     @Test

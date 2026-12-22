@@ -91,6 +91,49 @@ class SkillHandoverMarkTest {
     }
 
     @Test
+    @DisplayName("Build order step 88: the other agent stopped partway for the person: in On the asking agent is told "
+            + "at once that it waits for the person (-33020 with its ref); outside On, or with no hold, the reply is "
+            + "passed on as before")
+    void stoppedPartwayWaits() {
+        com.ws.wsAgenticSecurityGateway.intent.service.HoldService holds =
+                mock(com.ws.wsAgenticSecurityGateway.intent.service.HoldService.class);
+        hopOrchestrator.setHoldService(holds);
+        java.util.UUID id = java.util.UUID.randomUUID();
+        CapabilityResult.Interruption stopped = new CapabilityResult.Interruption("t1", "c1", "Which market?", false);
+        when(holds.holdInterrupted(any(), eq(stopped))).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome(
+                        com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome.Result.HELD, id, true,
+                        "Held for the person's approval (ref " + id + ")")));
+        CapabilityResult reply = CapabilityResult.ok(Map.of(), "Which market?", UNFINISHED, 1, "TASK")
+                .withDownstreamFailed(true).withInterruption(stopped);
+        when(adapter.invokeSkill(any(), any(), any(), any(), any(Integer.class))).thenReturn(reply);
+
+        Hop on = new Hop(CapabilityType.SKILL, SKILL, Map.of("input", "price?"), null, RequestContext.empty());
+        on.stampMode(new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode("acme",
+                com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON, 1L,
+                com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED));
+        CapabilityResult waiting = hopOrchestrator.handle(on);
+        assertThat(waiting.error()).isTrue();
+        assertThat(waiting.waitingOn()).isEqualTo(id);
+        assertThat(waiting.summary()).startsWith("[-33020]").contains("(ref " + id + ")");
+
+        Hop off = new Hop(CapabilityType.SKILL, SKILL, Map.of("input", "price?"), null, RequestContext.empty());
+        off.stampMode(new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode("acme",
+                com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF, 1L,
+                com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED));
+        CapabilityResult passedOn = hopOrchestrator.handle(off);
+        assertThat(passedOn.error()).as("Off: exactly as before").isFalse();
+        assertThat(passedOn.summary()).isEqualTo("Which market?");
+
+        when(holds.holdInterrupted(any(), any())).thenReturn(Optional.empty());
+        Hop notHeld = new Hop(CapabilityType.SKILL, SKILL, Map.of("input", "price?"), null, RequestContext.empty());
+        notHeld.stampMode(new com.ws.wsAgenticSecurityGateway.intent.mode.StepMode("acme",
+                com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON, 1L,
+                com.ws.wsAgenticSecurityGateway.intent.mode.StepMode.Source.STORED));
+        assertThat(hopOrchestrator.handle(notHeld).error()).as("no hold: the reply is passed on").isFalse();
+    }
+
+    @Test
     @DisplayName("a finished reply carries no mark")
     void finishedReplyUnmarked() {
         ask(CapabilityResult.ok(Map.of(), "AAPL 200.10", "AAPL 200.10", 1, "MESSAGE"));

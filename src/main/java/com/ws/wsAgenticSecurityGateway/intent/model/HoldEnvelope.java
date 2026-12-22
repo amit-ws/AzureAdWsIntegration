@@ -12,8 +12,10 @@ import java.util.List;
  * task check, fresh facts), and that re-check reserves the step, the repeat count and any room for unnamed values
  * again.
  *
- * @param v          format version: 5 since build order step 87 (a held step may be a handover; it records the asking
- *                   agent's own verified identity and the values the person types again); 4 since build order step 74
+ * @param v          format version: 6 since build order step 88 (a held step may also be a prompt or a resource read,
+ *                   and a handover the other agent stopped partway has its own card); 5 since build order step 87 (a
+ *                   held step may be a handover; it records the asking agent's own verified identity and the values
+ *                   the person types again); 4 since build order step 74
  *                   (its flags say whether the value to type on the card wasn't one the person typed); 3 since build
  *                   order step 69 (a hold may be a value to add); 2 since build order step 35 (a hold records the
  *                   label it was checked with); 1 before, readable but with no label recorded

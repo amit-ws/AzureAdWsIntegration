@@ -315,9 +315,9 @@ public enum ReasonCode {
     /** The step needed approval this kind of step can't get yet. */
     NOT_HOLDABLE(Group.HOLD, "it needed your approval, which can't be given for this kind of step yet"),
     /**
-     * Build order step 85: a prompt or resource nobody reviewed ({why}, as the step's reason says it), which can't wait
-     * for the person's approval for now (only tool calls and work handed to another assistant can, since build order
-     * step 87).
+     * Build order step 85: a prompt or resource nobody reviewed ({why}, as the step's reason says it), which couldn't
+     * wait for the person's approval then. Kept only so steps recorded before build order step 88 still read: since
+     * then prompts and resources wait like any other step, and no step gets this reason.
      */
     UNREVIEWED_CANT_WAIT(Group.HOLD, "{why}, and it can't wait for your approval for now"),
     /** Too many actions of the request were already waiting. */

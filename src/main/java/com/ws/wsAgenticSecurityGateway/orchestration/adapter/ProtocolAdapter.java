@@ -50,11 +50,34 @@ public interface ProtocolAdapter {
     CapabilityResult getPrompt(Hop hop);
 
     /**
+     * Build order step 88: fetch a prompt a person approved, like {@link #getPrompt}. Throws {@link NotSentException}
+     * when it certainly wasn't sent; any other failure means it may have run.
+     */
+    default CapabilityResult getApprovedPrompt(Hop hop) {
+        if (!isTargetConnected(hop.serverName())) {
+            throw new NotSentException("the server isn't connected");
+        }
+        return getPrompt(hop);
+    }
+
+    /**
      * Read a resource from the resolved downstream target ({@code hop.originalName()} holds the uri);
      * payload carries the protocol's resource-contents result.
      */
     CapabilityResult readResource(Hop hop, String correlationId,
                                   LocalDateTime firedAt, int eventSequence);
+
+    /**
+     * Build order step 88: read a resource a person approved, like {@link #readResource}. Throws
+     * {@link NotSentException} when it certainly wasn't sent; any other failure means it may have run.
+     */
+    default CapabilityResult readApprovedResource(Hop hop, String correlationId, LocalDateTime firedAt,
+                                                  int eventSequence) {
+        if (!isTargetConnected(hop.serverName())) {
+            throw new NotSentException("the server isn't connected");
+        }
+        return readResource(hop, correlationId, firedAt, eventSequence);
+    }
 
     /** Applies protocol-specific downstream credentials for this hop; returns true if any were applied. */
     boolean applyCredentials(Hop hop, String correlationId);

@@ -123,6 +123,25 @@ public final class Hop {
     public void setProtocol(String protocol) { this.protocol = protocol; }
 
     /** Set by the spine after the capability-registry lookup resolves the public name. */
+    /**
+     * Build order step 88: the next message on another agent's task that stopped partway: the task and its
+     * conversation, as the other agent named them.
+     */
+    public record Continuation(String taskId, String contextId) {
+    }
+
+    private volatile Continuation continues;
+
+    /** Build order step 88: this handover is the next message on the other agent's task given (null for a new one). */
+    public void continueTask(Continuation task) {
+        this.continues = task;
+    }
+
+    /** Build order step 88: the other agent's task this handover continues, or null when it starts a new one. */
+    public Continuation continues() {
+        return continues;
+    }
+
     public void resolve(String serverName, String originalName) {
         this.serverName = serverName;
         this.originalName = originalName;

@@ -242,7 +242,8 @@ class HoldProjectTest {
             h.setIntentReservation(null);
             return t.asked(h, t.facts(IntentFacts.CHANGE_IN_READ_ONLY));
         }, HoldOutcome.Result.NO_TASK, null);
-        // Build order step 87: work handed to another agent waits like a tool call; a prompt still can't.
+        // Build order step 87: work handed to another agent waits like a tool call; since build order step 88 a
+        // prompt and a resource read do too.
         agrees("work handed to another agent", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.SKILL,
                 "news.sentiment", args("input", "x")), t.facts()), HoldOutcome.Result.HELD, HoldCard.POLICY);
         agrees("a handover asked by the handover rule", t -> { }, (t, mode) -> t.asked(t.hop(mode,
@@ -255,7 +256,14 @@ class HoldProjectTest {
                         args("input", "refund order 1042")), t.facts(IntentFacts.HANDOVER_ASK),
                         IntentRules.HANDOVER_ASK), HoldOutcome.Result.ALREADY_HANDLED, null);
         agrees("a prompt", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.PROMPT, "brief",
-                args("symbol", "x")), t.facts()), HoldOutcome.Result.NOT_HOLDABLE, null);
+                args("symbol", "x")), t.facts()), HoldOutcome.Result.HELD, HoldCard.POLICY);
+        agrees("a prompt a Watch only step already fetched", t -> t.service.noteWatchSent(t.hop(IntentMode.WATCH,
+                CapabilityType.PROMPT, "brief", args("symbol", "x")), null), (t, mode) -> t.asked(t.hop(mode,
+                CapabilityType.PROMPT, "brief", args("symbol", "x")), t.facts()),
+                HoldOutcome.Result.ALREADY_HANDLED, null);
+        agrees("a step of no kind that waits", t -> { }, (t, mode) -> t.asked(t.hop(mode,
+                CapabilityType.RESOURCE_TEMPLATE, "brief", args("symbol", "x")), t.facts()),
+                HoldOutcome.Result.NOT_HOLDABLE, null);
         agrees("too large to hold", t -> { }, (t, mode) -> t.asked(t.hop(mode, CapabilityType.TOOL, ORDER,
                 args("symbol", "x".repeat(70_000))), t.facts(IntentFacts.CHANGE_IN_READ_ONLY)),
                 HoldOutcome.Result.TOO_LARGE, null);

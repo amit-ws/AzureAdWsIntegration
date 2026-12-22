@@ -173,6 +173,68 @@ class RequestResultStoreTest {
     }
 
     @Test
+    @DisplayName("Build order step 88: an approved prompt's or resource read's answer is kept and handed back as its "
+            + "own kind of answer; one that isn't its kind's answer isn't kept")
+    void promptsAndReadsKept() {
+        McpSchema.GetPromptResult prompt = new McpSchema.GetPromptResult("Brief for BA117", List.of(
+                new McpSchema.PromptMessage(McpSchema.Role.USER, new McpSchema.TextContent("Summarise BA117"))));
+        assertThat(store.keep(hold, task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.PROMPT, prompt, false,
+                null, RAN)).isTrue();
+        KeptAnswer back = store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(5)).orElseThrow().answer();
+        assertThat(back.kind()).isEqualTo(KeptAnswer.PROMPT);
+        assertThat(back.prompt().description()).isEqualTo("Brief for BA117");
+        assertThat(((McpSchema.TextContent) back.prompt().messages().get(0).content()).text())
+                .isEqualTo("Summarise BA117");
+
+        UUID read = UUID.randomUUID();
+        List<McpSchema.ResourceContents> contents = List.of(new McpSchema.TextResourceContents(
+                "flights://BA117/status", "application/json", "{\"status\":\"on time\"}"));
+        assertThat(store.keep(read, task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.RESOURCE, contents, false,
+                null, RAN)).isTrue();
+        KeptAnswer readBack = store.serveOnce(read, task, TENANT, run, RAN.plusSeconds(5)).orElseThrow().answer();
+        assertThat(readBack.kind()).isEqualTo(KeptAnswer.RESOURCE);
+        assertThat(readBack.contents()).hasSize(1);
+        assertThat(((McpSchema.TextResourceContents) readBack.contents().get(0)).text())
+                .isEqualTo("{\"status\":\"on time\"}");
+        assertThat(rows.get(read).getResultEnc()).doesNotContain("on time");
+
+        int kept = rows.size();
+        assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.PROMPT,
+                answer("blocks, not a prompt"), false, null, RAN)).isFalse();
+        assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.RESOURCE,
+                answer("blocks, not contents"), false, null, RAN)).isFalse();
+        assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.TOOL, prompt,
+                false, null, RAN)).isFalse();
+        assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, "SKILL",
+                answer("a handover's answer is the person's"), false, null, RAN)).isFalse();
+        assertThat(rows).hasSize(kept);
+    }
+
+    @Test
+    @DisplayName("Build order step 88: a tool's answer is stored exactly as before; a prompt's or read's names its kind, "
+            + "and a stored form that doesn't fit its kind isn't read")
+    void storedFormByKind() {
+        assertThat(new KeptAnswer(answer("one"), false, null).toJson()).startsWith("{\"v\":1,\"content\":[")
+                .doesNotContain("kind\":\"");
+        KeptAnswer prompt = KeptAnswer.ofPrompt(new McpSchema.GetPromptResult(null, List.of()));
+        assertThat(prompt.toJson()).startsWith("{\"v\":2,\"kind\":\"PROMPT\"");
+        assertThat(KeptAnswer.fromJson(prompt.toJson()).kind()).isEqualTo(KeptAnswer.PROMPT);
+        KeptAnswer read = KeptAnswer.ofResource(List.of(new McpSchema.BlobResourceContents("file://a", "image/png",
+                "AAAA")));
+        assertThat(((McpSchema.BlobResourceContents) KeptAnswer.fromJson(read.toJson()).contents().get(0)).blob())
+                .isEqualTo("AAAA");
+        assertThat(read.toString()).isEqualTo("KeptAnswer[resource, 1 item(s)]");
+        for (String bad : List.of("{\"v\":2,\"kind\":\"PROMPT\"}", "{\"v\":2,\"kind\":\"RESOURCE\",\"contents\":{}}",
+                "{\"v\":2,\"kind\":\"TOOL\",\"content\":[],\"isError\":false}",
+                "{\"v\":2,\"kind\":\"PROMPT\",\"prompt\":{\"description\":\"no messages\"}}")) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> KeptAnswer.fromJson(bad)).as(bad)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new KeptAnswer(KeptAnswer.PROMPT, null, false, null,
+                null, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
     @DisplayName("a hold's result is kept once: a second keep doesn't replace it")
     void keptOnce() {
         assertThat(keep(hold, answer("first"), false, null)).isTrue();

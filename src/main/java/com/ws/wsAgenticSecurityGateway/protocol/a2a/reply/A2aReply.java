@@ -110,18 +110,30 @@ public final class A2aReply {
     public record Artifact(String id, String name, String description, List<Part> parts) {
     }
 
+    /** A task's or conversation's id as the other agent named it: printable, no spaces, at most 256 characters. */
+    private static final Pattern ID = Pattern.compile("[\\x21-\\x7E]{1,256}");
+
     private final State state;
     private final boolean task;
     private final boolean agentText;
     private final List<Part> parts;
     private final List<Artifact> artifacts;
+    private final String taskId;
+    private final String contextId;
 
     private A2aReply(State state, boolean task, boolean agentText, List<Part> parts, List<Artifact> artifacts) {
+        this(state, task, agentText, parts, artifacts, null, null);
+    }
+
+    private A2aReply(State state, boolean task, boolean agentText, List<Part> parts, List<Artifact> artifacts,
+                     String taskId, String contextId) {
         this.state = state;
         this.task = task;
         this.agentText = agentText;
         this.parts = List.copyOf(parts);
         this.artifacts = List.copyOf(artifacts);
+        this.taskId = taskId;
+        this.contextId = contextId;
     }
 
     /** Reads a {@code message/send} result. Never throws: anything that isn't a reply reads as {@link State#UNREADABLE}. */
@@ -175,7 +187,32 @@ public final class A2aReply {
                 }
             }
         }
-        return new A2aReply(state, isTask, agentText, parts, artifacts);
+        // Build order step 88: a task's own ids, for the next message on the same task when it stopped partway.
+        return new A2aReply(state, isTask, agentText, parts, artifacts, isTask ? id(node.get("id")) : null,
+                isTask ? id(node.get("contextId")) : null);
+    }
+
+    /** An id as the other agent named it, or null when there is none or it can't be used as it is. */
+    static String id(JsonNode value) {
+        return value != null && value.isTextual() && ID.matcher(value.asText()).matches() ? value.asText() : null;
+    }
+
+    /**
+     * Build order step 88: whether the other agent's task stopped partway because it needs more information or a
+     * sign-in from the person, which the next message on the same task continues.
+     */
+    public boolean interrupted() {
+        return task && (state == State.INPUT_REQUIRED || state == State.AUTH_REQUIRED);
+    }
+
+    /** Build order step 88: the other agent's task id as it named it; null for a message or an unusable id. */
+    public String taskId() {
+        return taskId;
+    }
+
+    /** Build order step 88: the conversation the task belongs to, as the other agent named it, or null. */
+    public String contextId() {
+        return contextId;
     }
 
     /** The state as the caller is told it; failed, rejected and canceled are kept, every other unfinished state fails. */

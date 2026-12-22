@@ -81,6 +81,36 @@ class A2aReplyTest {
     }
 
     @Test
+    @DisplayName("Build order step 88: a task that stopped partway (input or sign-in needed) says so and keeps its own "
+            + "ids, so the next message can continue it; a finished task, a message or an unusable id doesn't")
+    void stoppedPartway() {
+        A2aReply input = A2aReply.parse(json("{\"kind\":\"task\",\"id\":\"task-7\",\"contextId\":\"ctx-3\","
+                + "\"status\":{\"state\":\"input-required\",\"message\":{\"kind\":\"message\",\"role\":\"agent\","
+                + "\"parts\":[{\"kind\":\"text\",\"text\":\"Which fiscal year?\"}]}}}"));
+        assertThat(input.interrupted()).isTrue();
+        assertThat(input.taskId()).isEqualTo("task-7");
+        assertThat(input.contextId()).isEqualTo("ctx-3");
+        assertThat(input.egressText()).isEqualTo("Which fiscal year?");
+        A2aReply signIn = A2aReply.parse(json("{\"task\":{\"id\":\"task-8\",\"status\":{\"state\":"
+                + "\"TASK_STATE_AUTH_REQUIRED\"}}}"));
+        assertThat(signIn.interrupted()).as("the 1.0 wrapper").isTrue();
+        assertThat(signIn.taskId()).isEqualTo("task-8");
+        assertThat(signIn.contextId()).isNull();
+        assertThat(task03("completed", "[]").interrupted()).isFalse();
+        assertThat(task03("completed", "[]").taskId()).as("a finished task keeps its id too").isEqualTo("t");
+        A2aReply message = A2aReply.parse(json("{\"kind\":\"message\",\"role\":\"agent\",\"taskId\":\"x\","
+                + "\"parts\":[{\"kind\":\"text\",\"text\":\"hi\"}]}"));
+        assertThat(message.interrupted()).isFalse();
+        assertThat(message.taskId()).isNull();
+        for (String bad : List.of("\"has space\"", "\"" + "a".repeat(257) + "\"", "5", "{}", "\"\"", "\"t\\u00e9\"")) {
+            A2aReply r = A2aReply.parse(json("{\"kind\":\"task\",\"id\":" + bad + ",\"status\":{\"state\":"
+                    + "\"input-required\"}}"));
+            assertThat(r.taskId()).as(bad).isNull();
+            assertThat(r.interrupted()).as("still stopped partway, but with nothing to continue").isTrue();
+        }
+    }
+
+    @Test
     @DisplayName("a blank, numeric or object state can't be passed on; a task with no state is finished")
     void oddStates() {
         assertThat(task03("", "[]").state()).isEqualTo(State.UNREADABLE);

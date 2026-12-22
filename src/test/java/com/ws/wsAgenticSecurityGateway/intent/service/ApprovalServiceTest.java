@@ -218,6 +218,19 @@ class ApprovalServiceTest {
         assertThat(status(id)).as(why).isEqualTo(HoldStatus.PENDING);
     }
 
+    /** The same envelope with these of its parts in place of its own. */
+    private static HoldEnvelope withParts(HoldEnvelope e, Map<String, Object> parts) throws Exception {
+        java.lang.reflect.RecordComponent[] all = HoldEnvelope.class.getRecordComponents();
+        Object[] values = new Object[all.length];
+        Class<?>[] types = new Class<?>[all.length];
+        for (int i = 0; i < all.length; i++) {
+            types[i] = all[i].getType();
+            values[i] = parts.containsKey(all[i].getName()) ? parts.get(all[i].getName())
+                    : all[i].getAccessor().invoke(e);
+        }
+        return HoldEnvelope.class.getDeclaredConstructor(types).newInstance(values);
+    }
+
     /** The same envelope at another format version, sealing another label (or none). */
     private static HoldEnvelope with(HoldEnvelope e, int v, HoldEnvelope.Label label) throws Exception {
         java.lang.reflect.RecordComponent[] parts = HoldEnvelope.class.getRecordComponents();
@@ -357,6 +370,46 @@ class ApprovalServiceTest {
         fake.restore(raw);
     }
 
+    @Test
+    @DisplayName("Build order step 88: a read held through an address template is checked at approval with the "
+            + "template's own label, as it was when held")
+    void templateReadCheckedWithItsTemplateLabel() throws Exception {
+        String template = "flights://{flight_number}/status";
+        fake.put("ops", template, new ToolLabel(CapabilityType.RESOURCE_TEMPLATE, template, ToolEffect.READ, null,
+                false, null, null, null, false, "n"));
+        StoredLabel label = fake.store().deciding(TENANT).byKey(CapabilityType.RESOURCE_TEMPLATE, "ops", template)
+                .get(0);
+        HoldEnvelope read = withParts(store.verify(quoteHold("T")).hold().envelope(), Map.of(
+                "capability", new HoldEnvelope.Capability("RESOURCE", "ops_flight_status", "ops", template, "MCP"),
+                "label", new HoldEnvelope.Label(label.id().toString(), label.version())));
+        ApprovalService.LabelNow now = ApprovalService.labelNow(labels, read);
+        assertThat(now.cannot()).as("the template's label still applies").isNull();
+        assertThat(now.label().id()).isEqualTo(label.id());
+
+        fake.set(label.id(), label.version() + 1, LabelStatus.APPROVED);
+        assertThat(ApprovalService.labelNow(labels, read).cannot()).as("its label was reviewed again since")
+                .isEqualTo(ApprovalService.REVIEW_CHANGED);
+    }
+
+    @Test
+    @DisplayName("Build order step 88: the approved run of a step held because what it uses changed since its review "
+            + "still says so, as the person's card did")
+    void approvedRunOfAChangedToolSaysItChanged() {
+        StoredLabel label = quoteLabel();
+        StoredLabel raw = fake.raw(label.id());
+        fake.changed(label.id(), "CHANGED", "inputs");
+        UUID id = quoteHold("K");
+        assertThat(store.verify(id).hold().envelope().label()).as("no label decided it").isNull();
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(approve(id).status()).isEqualTo(200);
+        ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
+        verify(orchestrator).runApproved(any(), hop.capture(), any());
+        assertThat(hop.getValue().labelRead().label()).isNull();
+        assertThat(hop.getValue().labelRead().toolChanged()).isTrue();
+        assertThat(hop.getValue().labelRead().changed().id()).isEqualTo(label.id());
+        fake.restore(raw);
+    }
+
     // ── Builders ───────────────────────────────────────────────────────────────────────────────────────────
 
     private void taskIs(TaskCheck.Result result) {
@@ -479,15 +532,15 @@ class ApprovalServiceTest {
         assertThat(approve(ran).status()).isEqualTo(200);
         verify(results).keep(eq(ran), eq(task), eq(TENANT),
                 eq(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.DONE),
-                eq(Instant.ofEpochSecond(env.exp())), eq(answer.payload()), eq(false), eq(Map.of("price", 250)),
-                any());
+                eq(Instant.ofEpochSecond(env.exp())), eq("TOOL"), eq(answer.payload()), eq(false),
+                eq(Map.of("price", 250)), any());
 
         UUID failed = quoteHold("K2");
         CapabilityResult toolSaidNo = toolAnswer("Market closed").withDownstreamFailed(true);
         runsWithCode(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", toolSaidNo);
         assertThat(approve(failed).status()).isEqualTo(200);
         verify(results).keep(eq(failed), any(), eq(TENANT),
-                eq(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.FAILED), any(),
+                eq(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.FAILED), any(), eq("TOOL"),
                 eq(toolSaidNo.payload()), eq(true), any(), any());
     }
 
@@ -507,10 +560,10 @@ class ApprovalServiceTest {
         UUID gatewayError = quoteHold("N3");
         runsWithCode(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", CapabilityResult.error("the tool said no"));
         assertThat(approve(gatewayError).status()).isEqualTo(200);
-        verify(results, never()).keep(any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+        verify(results, never()).keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
 
         UUID ok = quoteHold("N4");
-        when(results.keep(any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+        when(results.keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
                 .thenThrow(new IllegalStateException("db down"));
         runsWithCode(ApprovedRun.Outcome.DONE, "DONE", toolAnswer("Quote: 250"));
         assertThat(approve(ok).status()).isEqualTo(200);
@@ -819,6 +872,96 @@ class ApprovalServiceTest {
             assertThat(h.publicName()).isEqualTo("refunds.refund");
             assertThat(h.arguments()).isEqualTo(Map.of("input", REFUND_MESSAGE));
         });
+    }
+
+    // ── Build order step 88: work another agent stopped partway ────────────────────────────────────────────
+
+    /** Work handed to another agent that stopped partway and needs more from the person. */
+    private UUID stoppedPartway(String said, boolean signIn) {
+        Map<String, Object> args = new HashMap<>(Map.of("input", "Annual report for AAPL"));
+        Hop h = hop(CapabilityType.SKILL, "fundamentals.report", args);
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor")
+                .action("skillInvocation").resourceType("Skill").resourceName("fundamentals.report").serverName("news")
+                .arguments(args).actChain(chain("advisor", true).toClaim()).customAttributes(facts("READ")).build();
+        HoldOutcome o = holds.holdInterrupted(new HoldRequest(h, chain("advisor", true), TENANT, "A2A", AGENT_ID,
+                "session-1", "corr-held", "advisor", pdp, PolicyEvaluationResult.allow(Set.of("permit"), 1L), 3,
+                false, null), new CapabilityResult.Interruption("task-7", "ctx-3", said, signIn)).orElseThrow();
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        return o.holdId();
+    }
+
+    @Test
+    @DisplayName("Build order step 88: a handover the other agent stopped partway waits on its own card, with what the "
+            + "other agent said and a box for the person's reply; nothing to type again")
+    void stoppedPartwayCard() {
+        UUID id = stoppedPartway("Which fiscal year do you mean?", false);
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("id", id.toString())
+                .containsEntry("title", "The other assistant stopped partway and needs more from you")
+                .containsEntry("step", "handover")
+                .containsEntry("partway", Map.of("said", "Which fiscal year do you mean?", "signIn", false))
+                .containsEntry("reply", Map.of("max", 2000))
+                .containsEntry("retypeValues", null);
+        rows.clear();
+        quoteHold();
+        assertThat(onlyCard()).containsEntry("partway", null).containsEntry("reply", null).containsEntry("step", "tool");
+    }
+
+    @Test
+    @DisplayName("Build order step 88: the person's reply is sent once as the next message on the other agent's same "
+            + "task, and the rules check it as that message; no reply, a blank one, one too long or with control "
+            + "characters is refused and nothing is sent")
+    void stoppedPartwayReply() {
+        UUID id = stoppedPartway("Sign in to the billing portal first", true);
+        assertThat(onlyCard()).containsEntry("partway", Map.of("said", "Sign in to the billing portal first",
+                "signIn", true));
+        List<Hop> ran = new ArrayList<>();
+        List<Map<String, Object>> checked = new ArrayList<>();
+        doAnswer(inv -> {
+            BooleanSupplier claim = inv.getArgument(2);
+            if (!claim.getAsBoolean()) {
+                return ApprovedRun.notClaimed("corr-run", "trace-held");
+            }
+            Hop hop = inv.getArgument(1);
+            ApprovedCall call = inv.getArgument(0);
+            ran.add(hop);
+            checked.add(call.request().getArguments());
+            hop.markDispatched();
+            return new ApprovedRun(ApprovedRun.Outcome.DONE, "DONE", "what happened", false, ok(), "corr-run",
+                    "trace-held");
+        }).when(orchestrator).runApproved(any(), any(), any());
+
+        for (String none : new String[]{null, "", "   "}) {
+            ApprovalService.Reply r = service.approve(person, id.toString(), null, List.of(), none, Instant.now());
+            assertThat(r.status()).as(String.valueOf(none)).isEqualTo(422);
+            assertThat(r.body()).containsEntry("error", ApprovalService.REPLY_NEEDED)
+                    .containsEntry("stillWaiting", true);
+        }
+        for (String bad : new String[]{"x".repeat(2001), "signed\u0007in", "line\rbreak"}) {
+            ApprovalService.Reply r = service.approve(person, id.toString(), null, List.of(), bad, Instant.now());
+            assertThat(r.status()).isEqualTo(422);
+            assertThat(r.body()).containsEntry("error", ApprovalService.REPLY_TOO_LONG)
+                    .containsEntry("stillWaiting", true);
+        }
+        assertThat(ran).isEmpty();
+        assertThat(status(id)).isEqualTo(HoldStatus.PENDING);
+
+        String sent = "I've signed in.\nGo ahead\t(FY2025)";
+        ApprovalService.Reply done = service.approve(person, id.toString(), null, List.of(),
+                "  I've signed in.\r\nGo ahead\t(FY2025)  ", Instant.now());
+        assertThat(done.status()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+        assertThat(ran).singleElement().satisfies(h -> {
+            assertThat(h.capabilityType()).isEqualTo(CapabilityType.SKILL);
+            assertThat(h.publicName()).isEqualTo("fundamentals.report");
+            assertThat(h.arguments()).isEqualTo(Map.of("input", sent));
+            assertThat(h.continues()).isEqualTo(new Hop.Continuation("task-7", "ctx-3"));
+        });
+        assertThat(checked).singleElement().as("the rules check the reply as the message sent")
+                .isEqualTo(Map.of("input", sent));
+        assertThat(service.approve(person, id.toString(), null, List.of(), "again", Instant.now()).status())
+                .as("once").isNotEqualTo(200);
+        assertThat(ran).hasSize(1);
     }
 
     @Test
@@ -2899,6 +3042,50 @@ class ApprovalServiceTest {
         verify(orchestrator, times(1)).runApproved(any(), any(), any());
         assertThat(listed()).isEmpty();
         assertThat(state.addedCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("Build order step 88: Add runs a read waiting on its value once, at the exact address it read through "
+            + "an address template, under the template's own label")
+    void addRunsAWaitingTemplateRead() {
+        String template = "flights://{flight_number}/status";
+        fake.put("ops", template, new ToolLabel(CapabilityType.RESOURCE_TEMPLATE, template, ToolEffect.READ,
+                "flight_number", false, null, null, null, false, "n"));
+        StoredLabel label = fake.store().deciding(TENANT).byKey(CapabilityType.RESOURCE_TEMPLATE, "ops", template)
+                .get(0);
+        Hop read = new Hop(CapabilityType.RESOURCE, "ops_flight_status", null, "flights://AI305/status",
+                RequestContext.empty());
+        read.resolveTemplate("ops", template, Map.of("flight_number", "AI305"));
+        read.setTraceId("trace-held");
+        read.setTaskRef(new TaskRef(taskId, S256));
+        read.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true,
+                new LinkedHashMap<>(Map.of(valueKey("AI305"), "AI305")), false, false, "ops_flight_status", envelope,
+                3));
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("resourceRead")
+                .resourceType("Resource").resourceName("ops_flight_status").serverName("ops")
+                .actChain(chain("advisor", true).toClaim())
+                .customAttributes(facts("READ", IntentFacts.ADD_OFFERED)).build();
+        HoldOutcome o = holds.hold(new HoldRequest(read, chain("advisor", true), TENANT, "MCP", AGENT_ID,
+                "session-1", "corr-add", "advisor", pdp, PolicyEvaluationResult.requireApproval(
+                Set.of(IntentRules.ADD_OFFERED), 1L), 3, false, null));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        UUID row = addRow("AI305");
+        assertThat(store.verify(row).hold().envelope().label())
+                .isEqualTo(new HoldEnvelope.Label(label.id().toString(), label.version()));
+
+        runs(ApprovedRun.Outcome.DONE, ok());
+        ApprovalService.Reply added = approve(row);
+        assertThat(added.status()).isEqualTo(200);
+        assertThat(added.body()).containsEntry("outcome", "added");
+        List<Map<String, Object>> ran = list(added.body(), "runs");
+        assertThat(ran).hasSize(1);
+        assertThat(ran.get(0)).containsEntry("outcome", "done");
+        ArgumentCaptor<Hop> hop = ArgumentCaptor.forClass(Hop.class);
+        verify(orchestrator, times(1)).runApproved(any(), hop.capture(), any());
+        assertThat(hop.getValue().capabilityType()).isEqualTo(CapabilityType.RESOURCE);
+        assertThat(hop.getValue().resourceUri()).isEqualTo("flights://AI305/status");
+        assertThat(hop.getValue().labelRead().label().id()).isEqualTo(label.id());
+        assertThat(status(row)).isEqualTo(HoldStatus.DONE);
     }
 
     @Test

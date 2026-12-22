@@ -28,9 +28,29 @@ import java.util.Map;
  *                  error (M2 Stage 6)
  * @param structured the tool's structured result (an MCP tool's {@code structuredContent}), passed on to the agent
  *                  as it came; null when there is none
+ * @param interruption build order step 88: another agent's task that stopped partway for the person, or null
  */
 public record CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
-                               String fullText, boolean downstreamFailed, Map<String, Object> structured) {
+                               String fullText, boolean downstreamFailed, Map<String, Object> structured,
+                               Interruption interruption) {
+
+    /**
+     * Build order step 88: another agent's task that stopped partway because it needs more information or a sign-in
+     * from the person (A2A input-required or auth-required), which the next message on the same task continues.
+     *
+     * @param taskId    the other agent's task, as it named it
+     * @param contextId the conversation the task belongs to, as the other agent named it, or null
+     * @param said      what the other agent said, as the outgoing check read it
+     * @param signIn    whether it asked for a sign-in (else for more information)
+     */
+    public record Interruption(String taskId, String contextId, String said, boolean signIn) {
+    }
+
+    /** A result with its structured part, and no task stopped partway. */
+    public CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
+                            String fullText, boolean downstreamFailed, Map<String, Object> structured) {
+        this(error, summary, itemCount, itemTypes, payload, fullText, downstreamFailed, structured, null);
+    }
 
     /** A result with no structured part. */
     public CapabilityResult(boolean error, String summary, int itemCount, String itemTypes, Object payload,
@@ -47,14 +67,22 @@ public record CapabilityResult(boolean error, String summary, int itemCount, Str
     /** This result, marked as one where the server or agent itself reported a failure (when {@code failed}). */
     public CapabilityResult withDownstreamFailed(boolean failed) {
         return failed == downstreamFailed ? this
-                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, failed, structured);
+                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, failed, structured,
+                interruption);
     }
 
     /** This result, carrying the tool's structured part (null for none). */
     public CapabilityResult withStructured(Map<String, Object> structuredPart) {
         return structuredPart == structured ? this
                 : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, downstreamFailed,
-                structuredPart);
+                structuredPart, interruption);
+    }
+
+    /** Build order step 88: this result, as another agent's task that stopped partway (null for none). */
+    public CapabilityResult withInterruption(Interruption stopped) {
+        return stopped == interruption ? this
+                : new CapabilityResult(error, summary, itemCount, itemTypes, payload, fullText, downstreamFailed,
+                structured, stopped);
     }
 
     /** A successful result carrying the adapter's wire payload plus neutral audit/in-flight metadata. */

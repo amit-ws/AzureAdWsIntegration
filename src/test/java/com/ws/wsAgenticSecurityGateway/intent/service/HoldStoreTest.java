@@ -393,9 +393,13 @@ class HoldStoreTest {
 
         reseal(a, "{\"v\":1}");
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        assertThat(json).contains("\"v\":5");
-        reseal(a, json.replace("\"v\":5", "\"v\":6"));
+        assertThat(json).contains("\"v\":6");
+        reseal(a, json.replace("\"v\":6", "\"v\":7"));
         assertThat(store.verify(a).result()).as("a format the gateway never wrote").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":6", "\"v\":5"));
+        assertThat(store.verify(a).result()).as("build order step 88: a format 5 tool call reads as it is")
+                .isEqualTo(HoldCheck.Result.VALID);
+        json = json.replace("\"v\":6", "\"v\":5");
         reseal(a, json.replace("\"v\":5", "\"v\":4"));
         assertThat(store.verify(a).result()).as("a format 4 hold never records a value to type again")
                 .isEqualTo(HoldCheck.Result.EDITED);
@@ -757,14 +761,38 @@ class HoldStoreTest {
         row(a).setCard("BUDGET");
         assertThat(store.verify(a).result()).as("a continue card on a held call").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCard("CHANGE_IN_RESEARCH");
-        // Build order step 87: a held call is a tool call or, from format 5, work handed to another agent; never a
-        // prompt's or a resource's.
+        // Build order step 87: a held call is a tool call or, from format 5, work handed to another agent; since
+        // build order step 88 (format 6) a prompt or a resource read too, and nothing else.
         reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\""));
         row(a).setCapabilityType("SKILL");
         assertThat(store.verify(a).result()).as("a held handover").isEqualTo(HoldCheck.Result.VALID);
-        reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"PROMPT\""));
-        row(a).setCapabilityType("PROMPT");
-        assertThat(store.verify(a).result()).as("a held call on a prompt").isEqualTo(HoldCheck.Result.EDITED);
+        for (String type : List.of("PROMPT", "RESOURCE")) {
+            reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"" + type + "\""));
+            row(a).setCapabilityType(type);
+            assertThat(store.verify(a).result()).as("a held " + type).isEqualTo(HoldCheck.Result.VALID);
+            reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"" + type + "\"")
+                    .replace("\"v\":6", "\"v\":5"));
+            assertThat(store.verify(a).result()).as("a format 5 hold never holds a " + type)
+                    .isEqualTo(HoldCheck.Result.EDITED);
+        }
+        reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"RESOURCE_TEMPLATE\""));
+        row(a).setCapabilityType("RESOURCE_TEMPLATE");
+        assertThat(store.verify(a).result()).as("a held call of no kind that waits").isEqualTo(
+                HoldCheck.Result.EDITED);
+        // ... and only a held handover waits on the stopped-partway card (build order step 88).
+        row(a).setCapabilityType("TOOL");
+        reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"PEER_INTERRUPTED\""));
+        row(a).setCard("PEER_INTERRUPTED");
+        assertThat(store.verify(a).result()).as("a tool call on the stopped-partway card").isEqualTo(
+                HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"PEER_INTERRUPTED\"")
+                .replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\""));
+        row(a).setCapabilityType("SKILL");
+        assertThat(store.verify(a).result()).as("a handover on it").isEqualTo(HoldCheck.Result.VALID);
+        reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"PEER_INTERRUPTED\"")
+                .replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\"").replace("\"v\":6", "\"v\":5"));
+        assertThat(store.verify(a).result()).as("never in format 5").isEqualTo(HoldCheck.Result.EDITED);
+        row(a).setCard("CHANGE_IN_RESEARCH");
         row(a).setCapabilityType("TOOL");
         reseal(a, json);
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
@@ -870,9 +898,9 @@ class HoldStoreTest {
         assertThat(store.verify(a).result()).as("a value that isn't a fingerprint").isEqualTo(HoldCheck.Result.EDITED);
         reseal(a, json.replace("\"words\":\"an email address\"", "\"words\":\"" + "w".repeat(65) + "\""));
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        reseal(a, json.replace("\"type\":\"SKILL\"", "\"type\":\"PROMPT\""));
-        row(a).setCapabilityType("PROMPT");
-        assertThat(store.verify(a).result()).as("a prompt never waits").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"type\":\"SKILL\"", "\"type\":\"RESOURCE_TEMPLATE\""));
+        row(a).setCapabilityType("RESOURCE_TEMPLATE");
+        assertThat(store.verify(a).result()).as("a step of no kind that waits").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCapabilityType("SKILL");
         reseal(a, json);
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
