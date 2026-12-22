@@ -60,6 +60,8 @@ public class A2aInboundController {
     private static final String METHOD_MESSAGE_SEND = "message/send";
     /** Build order step 87: an agent reads its waiting handover. */
     private static final String METHOD_TASKS_GET = "tasks/get";
+    /** Build order step 106: a signed-in caller reads its own card (A2A's authenticated extended card). */
+    static final String METHOD_EXTENDED_CARD = "agent/getAuthenticatedExtendedCard";
     /** The A2A error for a task the caller can't see: none, or not theirs. */
     static final int TASK_NOT_FOUND = -32001;
 
@@ -107,12 +109,18 @@ public class A2aInboundController {
     /** Agent discovery (public, served at the spec's well-known root): the gateway's self-describing Agent Card. */
     @GetMapping(value = "/.well-known/agent-card.json", produces = MediaType.APPLICATION_JSON_VALUE)
     public String agentCard() throws Exception {
-        return JsonUtil.toJson(agentCardService.buildCard());
+        // Build order step 106: the card says a signed-in caller can read its own, in this door's A2A 0.3 words too
+        // (the library writes only the 1.0 flag, capabilities.extendedAgentCard).
+        ObjectNode card = (ObjectNode) objectMapper.readTree(JsonUtil.toJson(agentCardService.buildCard()));
+        card.put("supportsAuthenticatedExtendedCard", true);
+        return objectMapper.writeValueAsString(card);
     }
 
     /**
      * The A2A JSON-RPC data-plane endpoint (authenticated — registered as a protected prefix by
-     * {@code A2aTransportConfig}). Only {@code message/send} is handled; each call is governed as a SKILL hop.
+     * {@code A2aTransportConfig}). {@code message/send} is governed as a SKILL hop; besides it, an agent reads its
+     * waiting handover ({@code tasks/get}, build order step 87) and a caller its own card with the skills it may use
+     * ({@code agent/getAuthenticatedExtendedCard}, build order step 106). Any other method is not found.
      */
     @PostMapping(value = "/a2a", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public String handle(@RequestBody String body, HttpServletRequest request) throws Exception {
@@ -178,6 +186,9 @@ public class A2aInboundController {
             }
             if (METHOD_TASKS_GET.equals(method)) {
                 return taskGet(envelope, idNode, presenterId, tenantDecision.tenant());
+            }
+            if (METHOD_EXTENDED_CARD.equals(method)) {
+                return callerCard(request, idNode, presenterId, tenantDecision.tenant());
             }
             if (presenter != null) {
                 // The delegated OBO carries no roles/groups; the calling agent's OWN verified assertion supplies
@@ -307,6 +318,33 @@ public class A2aInboundController {
         JsonNode written = objectMapper.readTree(JsonUtil.toJson(task));
         JsonNode inner = written.has("task") ? written.get("task") : written;
         return jsonRpcResult(idNode, objectMapper.writeValueAsString(inner));
+    }
+
+    /**
+     * Build order step 106: the card a signed-in caller reads, with only the skills its capability profile lets it use
+     * ({@link A2aAgentCardService#cardFor}), read after the door's checks on who is asking, as a call is. The caller is
+     * the agent that proved itself, else the one the sign-in's client id names. One an administrator deprovisioned or
+     * blocked is refused, in the door's words, and recorded as a refused connection is.
+     */
+    private String callerCard(HttpServletRequest request, JsonNode idNode, String presenterId, String tenant)
+            throws Exception {
+        String caller = presenterId != null ? presenterId
+                : text(request.getAttribute(GatewayOAuth2Filter.ATTR_CLIENT_ID));
+        A2aAgentCardService.CallerCard shown = agentCardService.cardFor(caller, tenant);
+        if (shown.refusalCode() != null) {
+            log.warn("A2A card refused: {}", shown.recordReason());
+            try {
+                auditService.auditAgentConnectionRejected(null, idNode != null ? idNode.asText() : null, caller, null,
+                        METHOD_EXTENDED_CARD, "A2A", shown.recordReason(), shown.refusalCode(),
+                        GatewayOAuth2Filter.senderOf(request, clientAddress.of(request), tenant));
+            } catch (RuntimeException e) {
+                log.warn("A2A: couldn't record the refusal ({})", e.getClass().getSimpleName());
+            }
+            return jsonRpcError(idNode, shown.refusalCode().getCode(), shown.refusal());
+        }
+        log.info("A2A card for '{}': {} skill(s){}", caller, shown.card().skills().size(),
+                shown.emptyBecause() != null ? " (" + shown.emptyBecause() + ")" : "");
+        return jsonRpcResult(idNode, JsonUtil.toJson(shown.card()));
     }
 
     /** A handover the door was asked for: the skill it names, or null when it names none. */
