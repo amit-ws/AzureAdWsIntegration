@@ -142,7 +142,10 @@ public enum ReasonCode {
     QUANTITY_DIFFERS(Group.OUTSIDE, WordingKey.QUANTITY_DIFFERS),
     /** A send whose recipient isn't one plain address. */
     RECIPIENT_NOT_ONE(Group.OUTSIDE, "the send's recipient isn't one plain address"),
-    /** A send to someone the request didn't name. */
+    /**
+     * A send to someone the request didn't name where nobody can be asked: the run an approved card caused (build order
+     * step 91), or a send to a group its server picks with no input naming the group.
+     */
     RECIPIENT_NOT_NAMED(Group.OUTSIDE, WordingKey.RECIPIENT_NOT_NAMED),
     /** A step past the room an open request has for values it didn't name. */
     OPEN_ROOM_USED(Group.OUTSIDE, WordingKey.OPEN_ROOM),
@@ -272,6 +275,18 @@ public enum ReasonCode {
     READ_ONLY_REQUEST(Group.ASK, WordingKey.READ_ONLY_REQUEST),
     /** A change the person asked for, to confirm. */
     CHANGE_TO_CONFIRM(Group.ASK, WordingKey.CHANGE_TO_CONFIRM),
+    /**
+     * Build order step 91: a send to someone the request didn't name, which waits for the person, who types the
+     * recipient again on its card, as a bank confirms a new payee.
+     */
+    NEW_RECIPIENT(Group.ASK, "it goes to someone your request didn't name, so it needs your OK with the recipient "
+            + "typed again"),
+    /**
+     * Build order step 91: a send after a request the gateway couldn't read, which waits for the person, who types the
+     * recipient again on its card.
+     */
+    SEND_REQUEST_NOT_READ(Group.ASK, "your request couldn't be read, so this send needs your OK with the recipient "
+            + "typed again"),
     /** A send, to confirm. */
     SEND_TO_CONFIRM(Group.ASK, WordingKey.SEND_TO_CONFIRM),
     /** The request used its allowance of calls. */
@@ -339,6 +354,12 @@ public enum ReasonCode {
      * they approved can't ask them again, so it wasn't run.
      */
     APPROVED_RUN_NO_ASK(Group.HOLD, "it goes beyond the work you approved, which can't ask you again"),
+    /**
+     * Build order step 91: a step needing the person's approval that goes with the asking agent's own sign-in to the
+     * service, which a step run after an approval can't use.
+     */
+    OWN_CREDENTIALS(Group.HOLD, "it needed your approval, but it uses the assistant's own sign-in to the service, "
+            + "which an approved step can't use"),
     /**
      * Build order step 71: the step got the result of this exact action, which the person approved and which already
      * ran, so nothing was sent again while the answer was finished.

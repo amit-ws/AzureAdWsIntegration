@@ -91,6 +91,8 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.CHANGE_NOT_CONFIRMED, "A change in a request that asked for one."));
         e.add(yesNo(IntentFacts.ANY_SEND, "The step sends something, such as an email."));
         e.add(yesNo(IntentFacts.SEND_NOT_ASKED, "A send in a request that didn't ask for one."));
+        e.add(yesNo(IntentFacts.NEW_RECIPIENT, "A send to someone the request didn't name. It waits for the person, "
+                + "who types the recipient again on its card."));
         e.add(yesNo(IntentFacts.QUESTION_OR_CONDITION, "The step changes or sends something the request only asked "
                 + "about, like \"did we pay it?\", or asked for only on a condition, like \"pay it if it's due\"."));
         e.add(new Entry(IntentFacts.STEP_MOOD, TEXT, Arrays.stream(Clause.Mood.values()).map(Enum::name).toList(),

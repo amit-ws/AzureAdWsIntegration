@@ -172,6 +172,12 @@ public class HoldService {
      */
     static final String APPROVED_RUN_NO_ASK = "This step goes beyond the work the person approved, which can't ask "
             + "them again, so it was not run.";
+    /**
+     * Build order step 91: a step needing the person's approval that goes with the asking agent's own sign-in to the
+     * service can't wait for it: an approved step runs outside the agent's session, without that sign-in.
+     */
+    static final String OWN_CREDENTIALS = "This step needs a person's approval, but it uses the assistant's own "
+            + "sign-in to the service, which an approved step can't use, so it was not run.";
     /** On, for a call a Watch only step of the same request already sent (M0b): there is no card, so no ref. */
     static final String WATCH_SENT = "This exact action already ran for this request, so it will not run again.";
     static final String STOPPED = "This request was stopped, so this action was not run and won't be.";
@@ -625,7 +631,9 @@ public class HoldService {
         boolean call = holdable(hop.capabilityType());
         // A step whose answer goes back to the agent (a tool call, and since build order step 88 a prompt or a resource
         // read) is kept with an "Add these?" or "continue?" card too, and runs once when the person answers yes.
-        boolean kept = keepsAnswer(hop.capabilityType());
+        // Build order step 91: a step going with the asking agent's own sign-in to the service can't run from a card,
+        // so an "Add these?" or "continue?" card keeps none of it; the agent tries it again once the person answers.
+        boolean kept = keepsAnswer(hop.capabilityType()) && !q.ownCredentials();
         String argsJson = null;
         String callMac = null;
         if (call) {
@@ -686,6 +694,9 @@ public class HoldService {
             }
             if (!call) {
                 return refused(HoldOutcome.Result.NOT_HOLDABLE, NOT_HOLDABLE);
+            }
+            if (q.ownCredentials()) {
+                return refused(HoldOutcome.Result.OWN_CREDENTIALS, OWN_CREDENTIALS); // build order step 91
             }
             if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
                 return refused(HoldOutcome.Result.CAP_REACHED, CAP_REACHED);
@@ -2044,6 +2055,9 @@ public class HoldService {
         }
         if (!call) {
             return new WouldHave.Projection(HoldOutcome.Result.NOT_HOLDABLE, null);
+        }
+        if (q.ownCredentials()) {
+            return new WouldHave.Projection(HoldOutcome.Result.OWN_CREDENTIALS, null); // build order step 91
         }
         if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
             return new WouldHave.Projection(HoldOutcome.Result.CAP_REACHED, null);

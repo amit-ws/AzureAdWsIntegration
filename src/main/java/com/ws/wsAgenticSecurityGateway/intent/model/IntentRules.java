@@ -197,7 +197,8 @@ public final class IntentRules {
                     "No current request"),
             new Rule(SEND_NOT_ASKED, 22, Kind.DENY, IntentFacts.SEND_NOT_ASKED,
                     "Blocks sending anything, or using a tool nobody has reviewed, when the person didn't ask for "
-                            + "something to be sent." + APPLIES,
+                            + "something to be sent. After a request the gateway couldn't read, a reviewed send to "
+                            + "one recipient asks instead." + APPLIES,
                     "The person didn't ask for anything to be sent, so this step was not run.",
                     "A send, or an unreviewed tool, the person didn't ask for"),
             new Rule(OFF_TASK, 23, Kind.DENY, IntentFacts.OFF_TASK,
@@ -247,8 +248,10 @@ public final class IntentRules {
                     "Asks the person to confirm every change they asked for." + APPLIES, null,
                     "A change to confirm", Card.of(HoldCard.CHANGE_NOT_CONFIRMED), 40),
             new Rule(ANY_SEND, 43, Kind.ASK, IntentFacts.ANY_SEND,
-                    "Asks the person before anything is sent." + APPLIES, null,
-                    "Anything sent", Card.of(HoldCard.SEND), 50),
+                    "Asks the person before anything is sent. For a recipient the request didn't name, or after a "
+                            + "request the gateway couldn't read, the person types the recipient again." + APPLIES,
+                    null, "Anything sent",
+                    new Card(HoldCard.SEND, IntentFacts.NEW_RECIPIENT, Boolean.TRUE, HoldCard.NEW_RECIPIENT), 50),
             new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,
                     "Asks the person whether to go on when a request has used up its allowance of steps." + APPLIES,
                     null, "The request's step allowance"),

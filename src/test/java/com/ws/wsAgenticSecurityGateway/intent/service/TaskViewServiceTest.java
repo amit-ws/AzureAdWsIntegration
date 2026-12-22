@@ -605,6 +605,7 @@ class TaskViewServiceTest {
                 case QUESTION -> "Your request only asked about this";
                 case CHANGE_IN_RESEARCH -> "This places an order, but your request was research-only";
                 case CHANGE_NOT_CONFIRMED -> "Confirm this order";
+                case NEW_RECIPIENT -> "This sends to someone your request didn't name"; // build order step 91
                 case SEND -> "Confirm this send";
                 case FREE_TEXT -> "This step's text carries an address or an amount your request doesn't include";
                 case BUDGET -> "This request needs more lookups. Continue?";

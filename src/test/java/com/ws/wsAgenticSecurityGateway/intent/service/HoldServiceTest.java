@@ -302,8 +302,8 @@ class HoldServiceTest {
     // ── Holding a call ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("the card is the first reason to ask: changed or unreviewed > order in research > order > send > an "
-            + "approval rule")
+    @DisplayName("the card is the first reason to ask: changed or unreviewed > order in research > order > send (to "
+            + "someone the request didn't name first, build order step 91) > an approval rule")
     void cardPrecedence() {
         Map<String[], HoldCard> cases = new LinkedHashMap<>();
         // Build order step 41: an unreviewed tool that was reviewed once and changed since says so.
@@ -314,6 +314,7 @@ class HoldServiceTest {
                 HoldCard.CHANGE_IN_RESEARCH); // the fact alone is never a reason to ask
         cases.put(new String[]{IntentFacts.CHANGE_IN_READ_ONLY}, HoldCard.CHANGE_IN_RESEARCH);
         cases.put(new String[]{IntentFacts.CHANGE_NOT_CONFIRMED}, HoldCard.CHANGE_NOT_CONFIRMED);
+        cases.put(new String[]{IntentFacts.ANY_SEND, IntentFacts.NEW_RECIPIENT}, HoldCard.NEW_RECIPIENT);
         cases.put(new String[]{IntentFacts.ANY_SEND}, HoldCard.SEND);
         cases.put(new String[]{}, HoldCard.POLICY);
         int i = 0;
@@ -384,10 +385,42 @@ class HoldServiceTest {
     }
 
     @Test
-    @DisplayName("whether the agent brought its own server credentials is kept on the hold (piece 9 must not swap them)")
-    void ownCredentialsKept() {
-        service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(), chain("advisor"), true));
-        assertThat(store.created.get(0).ownCredentials()).isTrue();
+    @DisplayName("build order step 91: a step on the agent's own sign-in to the service is refused with the plain "
+            + "reason, never held as a card that can't run; Watch says the same; a step without it is held")
+    void ownCredentialsRefused() {
+        HoldRequest own = request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")), facts(), chain("advisor"),
+                true);
+        HoldOutcome o = service.hold(own);
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.OWN_CREDENTIALS);
+        assertThat(o.waiting()).isFalse();
+        assertThat(o.holdId()).isNull();
+        assertThat(o.detail()).isEqualTo("This step needs a person's approval, but it uses the assistant's own sign-in "
+                + "to the service, which an approved step can't use, so it was not run.");
+        assertThat(store.created).isEmpty();
+        assertThat(service.project(own).result()).isEqualTo(HoldOutcome.Result.OWN_CREDENTIALS);
+        assertThat(holdTool(QUOTE, args("symbol", "TSLA")).result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(store.created.get(0).ownCredentials()).isFalse();
+    }
+
+    @Test
+    @DisplayName("build order step 91: over the allowance, a step on the agent's own sign-in gets a 'continue?' card "
+            + "that keeps no call, since it couldn't run from there; the agent tries it again once the person answers")
+    void ownCredentialsQuestionKeepsNoCall() {
+        HoldOutcome o = service.hold(request(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA")),
+                facts(IntentFacts.BUDGET_REACHED), chain("advisor"), true, IntentRules.CALL_BUDGET));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.BUDGET_ASKED);
+        assertThat(store.created).hasSize(1);
+        assertThat(store.created.get(0).hasCall()).isFalse();
+
+        newTask();
+        Hop gm = hop(CapabilityType.TOOL, QUOTE, args("symbol", "GM"));
+        gm.setIntentReservation(new IntentReservation(taskId, state, "loop-key", true, Map.of(key("GM"), "GM"), false,
+                false, QUOTE, envelope, 3));
+        HoldOutcome add = service.hold(request(gm, facts(IntentFacts.ADD_OFFERED), chain("advisor"), true,
+                IntentRules.ADD_OFFERED));
+        assertThat(add.result()).as("an add-a-company question keeps no call either")
+                .isEqualTo(HoldOutcome.Result.ADD_ASKED);
+        assertThat(lastCreated().hasCall()).isFalse();
     }
 
     @Test

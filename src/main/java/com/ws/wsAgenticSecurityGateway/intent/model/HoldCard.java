@@ -33,6 +33,11 @@ public enum HoldCard {
     CHANGE_IN_RESEARCH("Change in a read-only request"),
     /** A change the request asked for, which the person confirms. */
     CHANGE_NOT_CONFIRMED("Change to confirm"),
+    /**
+     * A send to someone the request didn't name (build order step 91): the person types the recipient again before it
+     * runs, as a bank confirms a new payee. Leads instead of {@link #SEND}.
+     */
+    NEW_RECIPIENT("Send to someone the request didn't name"),
     /** A send. */
     SEND("Send to confirm"),
     /**

@@ -369,6 +369,8 @@ final class RunTexts {
             Map.entry("ALREADY_HANDLED", "Refused: this exact call was already approved and handled"),
             Map.entry("APPROVED_RUN_NO_ASK", "Refused without a card: it goes beyond the work the person approved, "
                     + "which can't ask them again"),
+            Map.entry("OWN_CREDENTIALS", "Refused without a card: it uses the assistant's own sign-in to the "
+                    + "service, which an approved step can't use"),
             Map.entry("APPROVED_CHANGE_MADE", "Refused: the change the person approved was already made once"),
             Map.entry("CANCELLED", "Refused: the request was stopped"),
             Map.entry("BUDGET_WAITING", "Refused without a new card: the request's question about going on is "

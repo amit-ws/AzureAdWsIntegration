@@ -155,7 +155,7 @@ class HoldFlowTest {
         ActChain chain = new ActChain(List.of(Principal.human(SUB, "person", IDP, true),
                 Principal.agent("id-advisor", "advisor", "KEYCLOAK", true)));
         return new HoldRequest(hop, chain, TENANT, "MCP", UUID.randomUUID(), "session-1", "corr-1", "advisor", pdp,
-                PolicyEvaluationResult.requireApproval(Set.of(askedBy), 1L), 3, true, null);
+                PolicyEvaluationResult.requireApproval(Set.of(askedBy), 1L), 3, false, null);
     }
 
     @Test
@@ -183,7 +183,8 @@ class HoldFlowTest {
         assertThat(env.capability()).isEqualTo(new HoldEnvelope.Capability("TOOL", ORDER, "broker", "place_order",
                 "MCP"));
         assertThat(env.actor().key()).isEqualTo(IntentFactsService.actorKey(request(h, pdp, "x").chain()));
-        assertThat(env.actor().ownCredentials()).isTrue();
+        assertThat(env.actor().ownCredentials()).as("a step on the agent's own sign-in is never held (build order "
+                + "step 91)").isFalse();
         assertThat(env.retypeArg()).isEqualTo("quantity");
         assertThat(env.flags().effect()).isEqualTo("WRITE");
 

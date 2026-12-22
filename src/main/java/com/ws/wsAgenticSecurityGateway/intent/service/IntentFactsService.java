@@ -21,6 +21,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
@@ -498,7 +499,7 @@ public class IntentFactsService {
             return switch (held.result()) {
                 case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
                      DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RECORD_CHANGED, APPROVED_CHANGE_MADE,
-                     APPROVED_RUN_NO_ASK -> true;
+                     APPROVED_RUN_NO_ASK, OWN_CREDENTIALS -> true;
                 case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED, ADD_ASKED,
                      ADD_WAITING, ADD_RETRY, SERVED -> false;
             };
@@ -846,7 +847,7 @@ public class IntentFactsService {
                         List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
                         List<String> unasked, FreeText freeText, boolean handoverAsk,
                         MessageScanner.Retypes retypes, boolean byCard, MessageScanner.Retypes outside,
-                        Set<Integer> mayUse, HandedClaim.Value handedOut) {
+                        Set<Integer> mayUse, HandedClaim.Value handedOut, boolean newRecipient) {
 
         /**
          * The values the person types again on the step's card (build order steps 87 and 90), in order: what a held
@@ -1020,13 +1021,26 @@ public class IntentFactsService {
         // A change the approved card covers had every input read against the request and the card already.
         FreeText freeText = rolesApply && !sends && !byCard ? freeText(label, hop.arguments(), spec, envelope, kinds)
                 : FreeText.NONE;
+        // Build order step 91: when the reader was asked about the request and couldn't tell what it was (it was down,
+        // slow or unsure), a reviewed send to one plain recipient naming nothing else waits for the person, who types
+        // the recipient again on its card, instead of being refused: whether it was asked for can't be told. A request
+        // the reader was never asked about (its app isn't set up for it, or nothing in it was typed) sends nothing.
+        boolean unreadSend = fallback && readerFailed(spec) && effect == ToolEffect.SEND && type == CapabilityType.TOOL
+                && label != null && !broken && label.recipientArg() != null && called.isEmpty()
+                && !notOnePlainValue(hop.arguments(), label.recipientArg())
+                && sentTo(label, hop.arguments(), envelope, kinds) != null;
+        // Build order step 91: a reviewed send the request asked for, to one recipient it didn't name, asks the person,
+        // who types the recipient again on its card, instead of being refused, as a bank confirms a new payee.
+        boolean newRecipient = effect == ToolEffect.SEND && type == CapabilityType.TOOL && label != null && !broken
+                && !fallback && !byCard && !off.off() && spec.sendAsked() && label.recipientArg() != null
+                && !recipientNamed(label, hop.arguments(), spec, envelope, kinds);
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
-                sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ && !byCard,
+                sends && !spec.sendAsked() && !unreadSend, changes && spec.mode() == TaskMode.READ && !byCard,
                 changes && spec.mode() == TaskMode.WRITE && !byCard, sends && !byCard, scan, unlabelledValue,
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
                 notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed, byCard,
-                outside, mayUse, handedOut);
+                outside, mayUse, handedOut, newRecipient);
     }
 
     /**
@@ -1499,6 +1513,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.TOOL_CHANGED, s.toolChanged());
         facts.put(IntentFacts.OFF_TASK, offTask);
         facts.put(IntentFacts.SEND_NOT_ASKED, s.sendNotAsked());
+        facts.put(IntentFacts.NEW_RECIPIENT, s.newRecipient()); // build order step 91
         facts.put(IntentFacts.CHANGE_IN_READ_ONLY, s.changeInReadOnly());
         facts.put(IntentFacts.CHANGE_NOT_CONFIRMED, s.changeNotConfirmed());
         facts.put(IntentFacts.ANY_SEND, s.anySend());
@@ -1537,7 +1552,7 @@ public class IntentFactsService {
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
                 s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed(), s.outsideScope(),
-                s.unasked(), s.freeText(), s.handoverAsk(), s.retypes()), words);
+                s.unasked(), s.freeText(), s.handoverAsk(), s.retypes(), s.newRecipient()), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1764,9 +1779,13 @@ public class IntentFactsService {
                 if (notOnePlainValue(args, label.recipientArg())) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_ONE));
                 }
-                String asked = resolveRecipient(spec.recipient(), envelope, kinds);
-                String to = resolveRecipient(label.recipient(args).orElse(null), envelope, kinds);
-                if (!kinds.same(DoorKinds.RECIPIENT, asked, to)) {
+                // Build order step 91: a recipient the request didn't name is asked about, the person typing it again
+                // on the card (see reading()), when the request asked for a send or the reader couldn't read it. The
+                // run an approved card caused can't ask again, so there it is refused, and so is a send to no one the
+                // gateway can tell ("me" with no address for the person, say), which couldn't be typed again.
+                boolean mayAsk = card == null && (spec.sendAsked() || readerFailed(spec));
+                if (!recipientNamed(label, args, spec, envelope, kinds)
+                        && (!mayAsk || sentTo(label, args, envelope, kinds) == null)) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
                 }
                 if (!unnamed.isEmpty()) {
@@ -2255,7 +2274,8 @@ public class IntentFactsService {
                        boolean unlabelledValue, ValueScan.Result scan, boolean changeInReadOnly,
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
                        Clause.Mood mood, List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
-                       List<String> unasked, FreeText freeText, boolean handoverAsk, MessageScanner.Retypes retypes) {
+                       List<String> unasked, FreeText freeText, boolean handoverAsk, MessageScanner.Retypes retypes,
+                       boolean newRecipient) {
     }
 
     /**
@@ -2394,6 +2414,13 @@ public class IntentFactsService {
         }
         if (w.changeNotConfirmed()) {
             return words.reason(ReasonCode.CHANGE_TO_CONFIRM);
+        }
+        if (w.newRecipient()) {
+            return words.reason(ReasonCode.NEW_RECIPIENT); // build order step 91: its recipient is typed again
+        }
+        if (w.anySend() && w.fallback()) {
+            // Build order step 91: only a send after a request the reader couldn't read gets this far; it waits too.
+            return words.reason(ReasonCode.SEND_REQUEST_NOT_READ);
         }
         if (w.anySend()) {
             return words.reason(ReasonCode.SEND_TO_CONFIRM);
@@ -2698,6 +2725,32 @@ public class IntentFactsService {
      * them: an email address in plain characters, ignoring case, so a look-alike address (a dotless "ı" for an "i")
      * is a different one (build order step 61).
      */
+    /**
+     * Build order step 91: whether a send goes to the recipient its request named, compared by the door's kind for who
+     * is told ("me" being the request's owner). False when the request named none.
+     */
+    private static boolean recipientNamed(ToolLabel label, Map<String, Object> args, TaskSpec spec,
+                                          TaskEnvelope envelope, DoorKinds kinds) {
+        String asked = resolveRecipient(spec.recipient(), envelope, kinds);
+        return kinds.same(DoorKinds.RECIPIENT, asked, sentTo(label, args, envelope, kinds));
+    }
+
+    /** Build order step 91: who a send goes to, "me" read as the request's owner; null when that can't be told. */
+    private static String sentTo(ToolLabel label, Map<String, Object> args, TaskEnvelope envelope, DoorKinds kinds) {
+        return resolveRecipient(label.recipient(args).orElse(null), envelope, kinds);
+    }
+
+    /**
+     * Build order step 91: whether a request that couldn't be read was given to the reader, which couldn't tell what
+     * it was (it was down, slow or unsure); not one it was never given (its app isn't set up for it, or nothing in it
+     * was typed).
+     */
+    static boolean readerFailed(TaskSpec spec) {
+        CaptureInfo capture = spec != null ? spec.capture() : null;
+        String cause = capture != null && capture.method() == CaptureMethod.FALLBACK ? capture.fallbackCause() : null;
+        return cause != null && !ReaderCauses.NOT_THE_READER.contains(cause);
+    }
+
     private static String resolveRecipient(Object slotOrText, TaskEnvelope envelope, DoorKinds kinds) {
         String text = slotOrText instanceof TaskSlot slot ? slot.value()
                 : slotOrText instanceof String s ? s : null;

@@ -81,7 +81,8 @@ class IntentFactContractTest {
             Map.entry(20, "672c1b278b1398acd5ee9abfd56e1b91631010000a2bdf76b7196507bf8e8148"),
             Map.entry(21, "de265ad4939f3e27e7c8ee76109b37243abbe27574a2f85a2f3077e425a7b4eb"),
             Map.entry(22, "9371048967782231f8c025032184924d049b570891b3be2a13c486b94fac4b54"),
-            Map.entry(23, "e2f71d64255bf0a96d27d26d67107436927adb34f618776cf4825ce204504e13"));
+            Map.entry(23, "e2f71d64255bf0a96d27d26d67107436927adb34f618776cf4825ce204504e13"),
+            Map.entry(24, "838fddf1af39d2743f2ecf6b911c1bd14128c3ce197ed2ef2b176451f000cfc8"));
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -629,7 +630,7 @@ class IntentFactContractTest {
                     "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue", "intentToolChanged",
                     "intentQuestionOrCondition", "intentAddOffered", "intentPastedValue", "intentEarlierValue",
                     "intentUncoveredInput", "intentInputNotAllowed", "intentFreeTextValue", "intentHandoverAsk",
-                    "intentPlantedInstructions", "intentNarrowed", "intentHandsOn")) {
+                    "intentPlantedInstructions", "intentNarrowed", "intentHandsOn", "intentNewRecipient")) {
                 f.put(b, false);
             }
             f.put("intentEffect", "READ");

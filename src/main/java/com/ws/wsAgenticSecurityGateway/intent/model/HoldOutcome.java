@@ -105,7 +105,13 @@ public record HoldOutcome(Result result, UUID holdId, boolean waiting, String de
          * Build order step 89: a step caused by work the person approved on a card (its {@code holdId}) needed a card
          * of its own: approved work can't ask the person again, so it wasn't run.
          */
-        APPROVED_RUN_NO_ASK
+        APPROVED_RUN_NO_ASK,
+        /**
+         * Build order step 91: the step needed the person's yes, but it goes with the asking agent's own sign-in to the
+         * service, which a step run after an approval can't use (it runs outside the agent's session): refused with
+         * that reason, never shown as a card that can't run.
+         */
+        OWN_CREDENTIALS
     }
 
     /** Build order step 71: the call's kept answer was handed to the agent finishing the answer; nothing was sent. */

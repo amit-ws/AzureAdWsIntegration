@@ -752,15 +752,22 @@ class IntentFactsServiceTest {
             + "changed or sent for it; please send your message again";
 
     @Test
-    @DisplayName("fallback task: an order is off task and a send isn't asked, both with the read-again reason; a read "
-            + "of a company asks the person to add it (build order step 69), within one company's allowance")
+    @DisplayName("fallback task: an order is off task with the read-again reason; a send to one recipient waits with "
+            + "it typed again (build order step 91), one to no one isn't asked; a read of a company asks the person to "
+            + "add it (build order step 69), within one company's allowance")
     void fallbackTask() {
         givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK));
         Map<String, Object> order = facts(tool(ORDER, args("symbol", "NVDA", "side", "BUY", "quantity", 5)));
         assertThat(order).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.FALLBACK, true)
                 .containsEntry(IntentFacts.REASON, FALLBACK_REASON).containsEntry(IntentFacts.STEP_ALLOWANCE, 30L);
-        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.SEND_NOT_ASKED, true)
-                .containsEntry(IntentFacts.REASON, FALLBACK_REASON);
+        Map<String, Object> send = facts(tool(SEND, args("to", "me")));
+        assertThat(send).containsEntry(IntentFacts.SEND_NOT_ASKED, false).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ANY_SEND, true).containsEntry(IntentFacts.NEW_RECIPIENT, false)
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_REQUEST_NOT_READ").containsEntry(IntentFacts.REASON,
+                        "your request couldn't be read, so this send needs your OK with the recipient typed again");
+        assertThat(blocking(send)).containsExactly(IntentRules.ANY_SEND);
+        assertThat(facts(tool(SEND, args("body", "x")))).as("a send to no one").containsEntry(IntentFacts.SEND_NOT_ASKED,
+                true).containsEntry(IntentFacts.REASON, FALLBACK_REASON);
         assertThat(facts(tool(QUOTE, args("symbol", "NVDA")))).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON, "your request doesn't name the company NVDA, so you're asked whether to add it");
     }
@@ -844,7 +851,7 @@ class IntentFactsServiceTest {
         assertThat(facts(tool(SEND, args("to", "boss@example.com")))).containsEntry(IntentFacts.PASTED_VALUE, false)
                 .containsEntry(IntentFacts.OFF_TASK, false);
         assertThat(facts(tool(SEND, args("to", "x@evil.example")))).containsEntry(IntentFacts.PASTED_VALUE, true)
-                .containsEntry(IntentFacts.OFF_TASK, true);
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.NEW_RECIPIENT, true);
 
         givenTask(typedSpec(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"),
                 SOME_PASTED));
@@ -962,15 +969,83 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("recipient: 'me' means the task's owner; anyone else is off task, and never named in the reason")
+    @DisplayName("recipient: 'me' means the task's owner; anyone else asks with the recipient typed again (build order "
+            + "step 91), never named in the reason; a send to no one is off task")
     void recipient() {
         givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
-        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, false);
-        assertThat(facts(tool(SEND, args("to", "Person@Example.com")))).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false);
+        assertThat(facts(tool(SEND, args("to", "Person@Example.com")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false);
         Map<String, Object> attacker = facts(tool(SEND, args("to", "attacker@evil.example")));
-        assertThat(attacker).containsEntry(IntentFacts.OFF_TASK, true)
+        assertThat(attacker).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.NEW_RECIPIENT, true)
+                .containsEntry(IntentFacts.ANY_SEND, true).containsEntry(IntentFacts.REASON_CODE, "NEW_RECIPIENT")
+                .containsEntry(IntentFacts.REASON, "it goes to someone your request didn't name, so it needs your OK with the recipient typed again");
+        assertThat(blocking(attacker)).containsExactly(IntentRules.ANY_SEND);
+        assertThat(facts(tool(SEND, args("body", "x")))).as("no recipient").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false)
                 .containsEntry(IntentFacts.REASON, "a recipient your request didn't name");
-        assertThat(facts(tool(SEND, args("body", "x")))).as("no recipient").containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 91: a send to one recipient the request didn't name asks with it typed again; a "
+            + "group of recipients, or a send the request didn't ask for, is refused")
+    void newRecipientAsks() {
+        givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
+        Map<String, Object> other = facts(tool(SEND, args("to", "kim@other.example")));
+        assertThat(other).containsEntry(IntentFacts.NEW_RECIPIENT, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, false).containsEntry(IntentFacts.FALLBACK, false)
+                .containsEntry(IntentFacts.REASON_CODE, "NEW_RECIPIENT");
+        assertThat(other.get(IntentFacts.REASON).toString()).doesNotContain("kim");
+        Map<String, Object> group = facts(tool(SEND, args("to", List.of("me", "kim@other.example"))));
+        assertThat(group).as("a group").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false).containsEntry(IntentFacts.REASON_CODE, "RECIPIENT_NOT_ONE");
+
+        taskId = UUID.randomUUID();
+        givenTask(research("TSLA"));
+        assertThat(facts(tool(SEND, args("to", "kim@other.example")))).as("no send asked")
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.NEW_RECIPIENT, false)
+                .containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 91: after a request the reader couldn't read (down, slow, unsure or a model file "
+            + "it won't trust), a reviewed send to one recipient that names nothing else asks with the recipient typed "
+            + "again; one naming a value or going to a group, or after a request the app can't read at all, is refused")
+    void unreadSend() {
+        for (String cause : List.of(ReaderCauses.READER_UNAVAILABLE, ReaderCauses.READER_SLOW, ReaderCauses.UNSURE,
+                ReaderCauses.FILE_MISMATCH_CAUSE)) {
+            taskId = UUID.randomUUID();
+            givenTask(fallbackBecause(cause));
+            Map<String, Object> f = facts(tool(SEND, args("to", "kim@other.example")));
+            assertThat(f).as(cause).containsEntry(IntentFacts.SEND_NOT_ASKED, false)
+                    .containsEntry(IntentFacts.ANY_SEND, true).containsEntry(IntentFacts.FALLBACK, true)
+                    .containsEntry(IntentFacts.NEW_RECIPIENT, false)
+                    .containsEntry(IntentFacts.REASON_CODE, "SEND_REQUEST_NOT_READ");
+            assertThat(blocking(f)).as(cause).containsExactly(IntentRules.ANY_SEND);
+            assertThat(facts(tool(SEND, args("to", List.of("me", "x@y.example"))))).as(cause + ": a group")
+                    .containsEntry(IntentFacts.SEND_NOT_ASKED, true);
+            assertThat(facts(tool(SEND, args("body", "x")))).as(cause + ": to no one")
+                    .containsEntry(IntentFacts.SEND_NOT_ASKED, true);
+        }
+        labelSendQuote();
+        taskId = UUID.randomUUID();
+        givenTask(fallbackBecause(ReaderCauses.READER_SLOW));
+        assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "TSLA")))).as("it names a company")
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.REASON, FALLBACK_REASON);
+        for (String cause : ReaderCauses.NOT_THE_READER) {
+            taskId = UUID.randomUUID();
+            givenTask(fallbackBecause(cause));
+            assertThat(facts(tool(SEND, args("to", "me")))).as(cause).containsEntry(IntentFacts.SEND_NOT_ASKED, true);
+        }
+        assertThat(IntentFactsService.readerFailed(fallbackBecause(null))).isFalse();
+        assertThat(IntentFactsService.readerFailed(research("TSLA"))).isFalse();
+    }
+
+    private static TaskSpec fallbackBecause(String cause) {
+        TaskSpec base = spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK);
+        return TaskFixtures.spec(base.mode(), base.mayOffer(), base.targets(), base.direction(), base.quantity(),
+                base.sendAsked(), base.recipient(), new CaptureInfo(CaptureMethod.FALLBACK, cause, "m", "h", "p", "v"));
     }
 
     @Test
@@ -981,8 +1056,8 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.OFF_TASK, false);
         for (String lookAlike : List.of("kim@gmaıl.com", "kim@gmaİl.com", "Kim@gmail.com")) {
             assertThat(facts(tool(SEND, args("to", lookAlike)))).as(lookAlike)
-                    .containsEntry(IntentFacts.OFF_TASK, true)
-                    .containsEntry(IntentFacts.REASON, "a recipient your request didn't name");
+                    .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.NEW_RECIPIENT, true)
+                    .containsEntry(IntentFacts.REASON, "it goes to someone your request didn't name, so it needs your OK with the recipient typed again");
         }
     }
 
@@ -1106,7 +1181,8 @@ class IntentFactsServiceTest {
     @DisplayName("recipient 'me' with no email for the owner can't be confirmed: off task")
     void recipientMeWithoutEmail() {
         givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), null);
-        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, true);
+        assertThat(facts(tool(SEND, args("to", "me")))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false);
     }
 
     // ── Read, order or send ───────────────────────────────────────────────────────────────────────────
@@ -2830,7 +2906,7 @@ class IntentFactsServiceTest {
         taskId = UUID.randomUUID();
         givenTask(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"));
         assertThat(facts(tool(SEND, args("to", EMAIL)))).as("'me' is the person only by the door's kinds")
-                .containsEntry(IntentFacts.OFF_TASK, true);
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.NEW_RECIPIENT, true);
         assertThat(facts(tool(SEND, args("to", "me")))).as("written the same")
                 .containsEntry(IntentFacts.OFF_TASK, false);
     }
@@ -3661,7 +3737,8 @@ class IntentFactsServiceTest {
 
     @Test
     @DisplayName("Build order step 75: a send carrying a company the person named only in an earlier message, to the "
-            + "recipient they asked for, asks and says so; to anyone else, or with a company never named, it is refused")
+            + "recipient they asked for, asks and says so; to anyone else it asks with the recipient typed again too "
+            + "(build order step 91); with a company never named it is refused")
     void earlierValueSend() {
         labelSendQuote();
         givenTask(withEarlier(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), "AAPL"));
@@ -3670,7 +3747,8 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.ANY_SEND, true);
         assertThat(blocking(f)).contains(IntentRules.ANY_SEND).doesNotContain(IntentRules.OFF_TASK);
         assertThat(facts(tool(SEND_QUOTE, args("to", "x@evil.example", "symbol", "AAPL"))))
-                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, true);
         assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "MSFT"))))
                 .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
         assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "TSLA"))))
@@ -3889,6 +3967,18 @@ class IntentFactsServiceTest {
 
     private Map<String, Object> causedFacts(Hop h) {
         return facts(h, "fundamentals", REFUND.equals(h.publicName()) ? REFUND_SCHEMA : schemaFor(h.publicName()));
+    }
+
+    @Test
+    @DisplayName("Build order step 91: a send an approved run caused can't ask the person again, so one to a recipient "
+            + "the request didn't name is refused; one to the named recipient goes on")
+    void approvedRunNewRecipient() {
+        givenApprovedRun(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "AAPL"), true);
+        assertThat(causedFacts(caused(SEND, args("to", "kim@other.example"), 100)))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.NEW_RECIPIENT, false)
+                .containsEntry(IntentFacts.REASON_CODE, "RECIPIENT_NOT_NAMED");
+        assertThat(causedFacts(caused(SEND, args("to", "me"), 100))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false);
     }
 
     @Test

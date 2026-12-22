@@ -458,15 +458,20 @@ class ApprovalServiceTest {
     /** A held tool call, made the way the gateway makes it. */
     private UUID hold(String tool, Map<String, Object> args, String schema, Map<String, Object> facts,
                       ActChain recorded, boolean ownCredentials, UUID agentId, String... askedBy) {
+        HoldOutcome o = holds.hold(holdRequest(tool, args, schema, facts, recorded, ownCredentials, agentId, askedBy));
+        assertThat(o.holdId()).as(o.result().name()).isNotNull();
+        return o.holdId();
+    }
+
+    private HoldRequest holdRequest(String tool, Map<String, Object> args, String schema, Map<String, Object> facts,
+                                    ActChain recorded, boolean ownCredentials, UUID agentId, String... askedBy) {
         Hop h = hop(CapabilityType.TOOL, tool, args);
         PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
                 .resourceType("Tool").resourceName(tool).serverName("alphavantage").arguments(args)
                 .actChain(recorded.toClaim()).customAttributes(facts).build();
-        HoldOutcome o = holds.hold(new HoldRequest(h, chain("advisor", true), TENANT, "MCP", agentId, "session-1",
+        return new HoldRequest(h, chain("advisor", true), TENANT, "MCP", agentId, "session-1",
                 "corr-held", "advisor", pdp, PolicyEvaluationResult.requireApproval(Set.of(askedBy), 1L), 3,
-                ownCredentials, schema));
-        assertThat(o.holdId()).as(o.result().name()).isNotNull();
-        return o.holdId();
+                ownCredentials, schema);
     }
 
     private UUID quoteHold() {
@@ -710,18 +715,20 @@ class ApprovalServiceTest {
     }
 
     @Test
-    @DisplayName("a call that can't run from here (the agent's own credentials, no recorded agent, a record that doesn't "
-            + "match who asked) is refused and stays waiting, so the person can decline it")
+    @DisplayName("a call that can't run from here (no recorded agent, a record that doesn't match who asked) is refused "
+            + "and stays waiting, so the person can decline it; one on the agent's own sign-in is never held "
+            + "(build order step 91)")
     void cannotRunFromHere() {
-        UUID own = hold(QUOTE, Map.of("symbol", "A"), QUOTE_SCHEMA, facts("READ"), chain("advisor", true), true,
-                AGENT_ID, "admin-quotes");
+        assertThat(holds.hold(holdRequest(QUOTE, Map.of("symbol", "A"), QUOTE_SCHEMA, facts("READ"),
+                chain("advisor", true), true, AGENT_ID, "admin-quotes")).result())
+                .isEqualTo(HoldOutcome.Result.OWN_CREDENTIALS);
         UUID noAgent = hold(QUOTE, Map.of("symbol", "B"), QUOTE_SCHEMA, facts("READ"), chain("advisor", true), false,
                 null, "admin-quotes");
         UUID otherActor = hold(QUOTE, Map.of("symbol", "C"), QUOTE_SCHEMA, facts("READ"), chain("market-data", true),
                 false, AGENT_ID, "admin-quotes");
         UUID unverifiedRoot = hold(QUOTE, Map.of("symbol", "D"), QUOTE_SCHEMA, facts("READ"), chain("advisor", false),
                 false, AGENT_ID, "admin-quotes");
-        for (UUID id : List.of(own, noAgent, otherActor, unverifiedRoot)) {
+        for (UUID id : List.of(noAgent, otherActor, unverifiedRoot)) {
             ApprovalService.Reply r = approve(id);
             assertThat(r.status()).isEqualTo(409);
             assertThat((String) r.body().get("error")).contains("can't be run from here").endsWith("You can decline it.");
@@ -1001,6 +1008,33 @@ class ApprovalServiceTest {
         assertThat(service.approve(person, id.toString(), null, List.of(), "again", Instant.now()).status())
                 .as("once").isNotEqualTo(200);
         assertThat(ran).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("Build order step 91: a send to someone the request didn't name opens its own card and asks for the "
+            + "recipient typed again, saying why; nothing is sent until it is, and then only to that recipient")
+    void newRecipientRetype() {
+        UUID id = hold(SEND_TOOL, new HashMap<>(Map.of("to", "kim@other.example", "body", "x")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND, IntentFacts.NEW_RECIPIENT), chain("advisor", true), false,
+                AGENT_ID, IntentRules.ANY_SEND);
+        assertThat(store.verify(id).hold().card())
+                .isEqualTo(com.ws.wsAgenticSecurityGateway.intent.model.HoldCard.NEW_RECIPIENT);
+        assertThat(store.verify(id).hold().envelope().flags().fallback()).isFalse();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> card = ((List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                .get("approvals")).get(0);
+        assertThat(card).containsEntry("title", "This sends to someone your request didn't name")
+                .containsEntry("retype", Map.of("field", "to", "what", "recipient", "because", "unnamed"))
+                .containsEntry("outside", null);
+        runs(ApprovedRun.Outcome.DONE, ok());
+
+        ApprovalService.Reply missing = service.approve(person, id.toString(), null, Instant.now());
+        assertThat(missing.status()).isEqualTo(422);
+        assertThat(missing.body()).containsEntry("error", "Type the recipient to confirm this action.");
+        assertThat(service.approve(person, id.toString(), "kim@other.exampl", Instant.now()).status()).isEqualTo(422);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        assertThat(service.approve(person, id.toString(), "kim@other.example", Instant.now()).status()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
     }
 
     @Test
@@ -1448,16 +1482,25 @@ class ApprovalServiceTest {
 
     @Test
     @DisplayName("continue when the waiting call can't run (here, or any more): the question is still answered, the call "
-            + "isn't sent and is recorded as not run")
+            + "isn't sent and is recorded as not run; a step on the agent's own sign-in left no call to run (build "
+            + "order step 91)")
     void continueWhenTheCallCantRun() {
         UUID own = questionWithCall(true);
         ApprovalService.Reply r = service.continueRequest(person, own.toString(), null, Instant.now());
         assertThat(r.status()).isEqualTo(200);
-        assertThat(r.body()).containsEntry("ran", "not_run");
-        assertThat((String) r.body().get("message")).startsWith("Continued: more lookups are allowed for this request, "
-                + "but the waiting lookup "
-                + "wasn't run.");
-        assertThat(status(own)).isEqualTo(HoldStatus.FAILED);
+        assertThat(r.body()).containsEntry("ran", null)
+                .containsEntry("message", "Continued: more lookups are allowed for this request.");
+        assertThat(state.allowanceGrants()).isEqualTo(1);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+
+        newTaskState();
+        UUID gone = hold(QUOTE, new HashMap<>(Map.of("symbol", SECRET_VALUE)), QUOTE_SCHEMA,
+                facts("READ", IntentFacts.BUDGET_REACHED), chain("advisor", true), false, null, IntentRules.CALL_BUDGET);
+        ApprovalService.Reply r0 = service.continueRequest(person, gone.toString(), null, Instant.now());
+        assertThat(r0.body()).containsEntry("ran", "not_run");
+        assertThat((String) r0.body().get("message")).startsWith("Continued: more lookups are allowed for this "
+                + "request, but the waiting lookup wasn't run.");
+        assertThat(status(gone)).isEqualTo(HoldStatus.FAILED);
         assertThat(state.allowanceGrants()).isEqualTo(1);
         verify(orchestrator, never()).runApproved(any(), any(), any());
 
@@ -1853,13 +1896,13 @@ class ApprovalServiceTest {
     @Test
     @DisplayName("a card for an action that can't run here says so, and offers Decline")
     void cardCantRun() {
-        hold(QUOTE, Map.of("symbol", "A"), QUOTE_SCHEMA, facts("READ"), chain("advisor", true), true, AGENT_ID,
+        hold(QUOTE, Map.of("symbol", "A"), QUOTE_SCHEMA, facts("READ"), chain("advisor", true), false, null,
                 "admin-quotes");
         @SuppressWarnings("unchecked")
         Map<String, Object> card = ((List<Map<String, Object>>) service.list(person, Instant.now()).body()
                 .get("approvals")).get(0);
         assertThat(card).containsEntry("canRun", false).containsEntry("values", Map.of("symbol", "A"));
-        assertThat((String) card.get("note")).contains("assistant's own sign-in").endsWith("You can decline it.");
+        assertThat((String) card.get("note")).contains("isn't recorded").endsWith("You can decline it.");
     }
 
     @Test

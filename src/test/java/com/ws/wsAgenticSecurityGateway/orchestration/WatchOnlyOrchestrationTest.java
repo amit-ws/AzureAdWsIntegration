@@ -115,6 +115,7 @@ class WatchOnlyOrchestrationTest {
     private final ToolLabelCatalog labels = labelStore.catalog(registryService);
     private final StsJwtDecoder sts = mock(StsJwtDecoder.class);
     private final HoldService holds = mock(HoldService.class);
+    private McpAdapter adapter;
     private final CedarPolicyEngine engine = new CedarPolicyEngine();
     private final IntentProperties props = new IntentProperties();
 
@@ -131,9 +132,10 @@ class WatchOnlyOrchestrationTest {
         ActChainBuilder chains = mock(ActChainBuilder.class);
         when(chains.fromTransportContext(any(), any()))
                 .thenReturn(new ActChain(List.of(Principal.human(SUB, "person", IDP, true))));
+        adapter = new McpAdapter(mcpClientService, mcpSessionManager);
         orchestrator = new HopOrchestrator(registryService, auditService, mock(InFlightRequestRegistry.class),
                 new ObjectMapper(), mock(AgentRegistryService.class), mock(AgentCapabilityFilterService.class), engine,
-                policyContextBuilder, List.of(new McpAdapter(mcpClientService, mcpSessionManager)),
+                policyContextBuilder, List.of(adapter),
                 mock(HopTokenMinter.class), chains,
                 mock(com.ws.wsAgenticSecurityGateway.postprocessor.service.EgressClassificationService.class));
         orchestrator.setIntentModeSource(new IntentModeSource() {
@@ -291,6 +293,25 @@ class WatchOnlyOrchestrationTest {
                 .containsEntry(IntentFacts.ON, true);
         assertThat(recorded.get(1).getCustomAttributes()).as("On: the facts it decided on")
                 .containsEntry(IntentFacts.ON, true);
+    }
+
+    @Test
+    @DisplayName("build order step 91: On's answer is worked out knowing whether the step goes with the agent's own "
+            + "sign-in to the service, as On's hold would; one the gateway can't tell about counts as the agent's own")
+    void onsAnswerKnowsTheAgentsOwnSignIn() {
+        quote("turn-1");
+        ArgumentCaptor<com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest> asked =
+                ArgumentCaptor.forClass(com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest.class);
+        verify(holds).projectPrior(asked.capture());
+        assertThat(asked.getValue().ownCredentials()).isFalse();
+
+        com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager sessions =
+                mock(com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager.class);
+        when(sessions.getCurrentSession()).thenThrow(new IllegalStateException("can't tell"));
+        adapter.setSessionManager(sessions);
+        quote("turn-2");
+        verify(holds, times(2)).projectPrior(asked.capture());
+        assertThat(asked.getValue().ownCredentials()).isTrue();
     }
 
     @Test

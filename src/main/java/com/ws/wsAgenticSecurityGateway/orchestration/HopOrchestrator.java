@@ -267,7 +267,7 @@ public class HopOrchestrator {
      * requests are the same object.
      */
     private Checked checkPolicy(Hop hop, PolicyEvaluationRequest offRequest, PolicyEvaluationRequest onRequest,
-                                Instant at, String inputSchema) {
+                                Instant at, String inputSchema, String protocol) {
         StepMode step = hop.stepMode();
         Checked checked = switch (step.mode()) {
             case ON -> {
@@ -277,7 +277,7 @@ public class HopOrchestrator {
             }
             case OFF -> new Checked(cedarPolicyEngine.evaluate(step.tenant(), offRequest,
                     CedarPolicyEngine.RuleView.WITHOUT_INTENT, at), null, null);
-            case WATCH -> watchCheck(hop, offRequest, onRequest, at, inputSchema);
+            case WATCH -> watchCheck(hop, offRequest, onRequest, at, inputSchema, protocol);
         };
         previewCheck(hop, onRequest, at, checked);
         return checked;
@@ -392,13 +392,13 @@ public class HopOrchestrator {
      * working out On's side never changes Off's: it is recorded as a failed would-have check.
      */
     private Checked watchCheck(Hop hop, PolicyEvaluationRequest offRequest, PolicyEvaluationRequest onRequest,
-                               Instant at, String inputSchema) {
+                               Instant at, String inputSchema, String protocol) {
         CedarPolicyEngine.WatchEvaluation w = cedarPolicyEngine.evaluateWatch(hop.stepMode().tenant(), offRequest,
                 onRequest, at);
         long start = System.nanoTime();
         WouldHave would;
         try {
-            would = projected(hop, onRequest, w.wouldHave(), inputSchema);
+            would = projected(hop, onRequest, w.wouldHave(), inputSchema, protocol);
         } catch (RuntimeException e) {
             log.warn("Intent (Watch only): working out what On would have done failed ({}); not enforced either way",
                     e.getClass().getSimpleName());
@@ -416,7 +416,7 @@ public class HopOrchestrator {
 
     /** On's answer as On's hold would have finished it. Read-only; may throw (the caller records a failed check). */
     private WouldHave projected(Hop hop, PolicyEvaluationRequest onRequest, PolicyEvaluationResult r,
-                                String inputSchema) {
+                                String inputSchema, String protocol) {
         if (r == null) {
             return WouldHave.evalError(0L);
         }
@@ -424,8 +424,12 @@ public class HopOrchestrator {
         if (holds == null) {
             return WouldHave.of(r, 0L, null);
         }
+        // Build order step 91: a step on the asking agent's own sign-in is refused, as On would refuse it. The step's
+        // protocol is set on it only once it is sent, so it comes from the step's capability, as On's hold has it.
+        boolean own = protocol != null && usesCallerCredentials(hop.capabilityType())
+                && carriesCallerCredentials(hop, protocol);
         HoldRequest q = new HoldRequest(hop, null, hop.stepMode().tenant(), null, null, null,
-                MDC.get("correlationId"), null, onRequest, r, 0, false, inputSchema);
+                MDC.get("correlationId"), null, onRequest, r, 0, own, inputSchema);
         if (r.isApprovalRequired()) {
             return WouldHave.of(r, 0L, holds.project(q));
         }
@@ -1491,7 +1495,8 @@ public class HopOrchestrator {
                     LocalDateTime.now(), ++seq);
             hop.markPolicyRequested();
 
-            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), descriptor.getInputSchema());
+            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), descriptor.getInputSchema(),
+                    descriptor.getProtocol());
             PolicyEvaluationResult pdpResult = checked.enforced();
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
@@ -2357,7 +2362,8 @@ public class HopOrchestrator {
                     LocalDateTime.now(), ++seq);
             hop.markPolicyRequested();
 
-            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), descriptor.getInputSchema());
+            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), descriptor.getInputSchema(),
+                    descriptor.getProtocol());
             PolicyEvaluationResult pdpResult = checked.enforced();
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
@@ -2726,7 +2732,7 @@ public class HopOrchestrator {
                     LocalDateTime.now(), ++seq);
             hop.markPolicyRequested();
 
-            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), null);
+            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), null, descriptor.getProtocol());
             PolicyEvaluationResult pdpResult = checked.enforced();
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 
@@ -3084,7 +3090,7 @@ public class HopOrchestrator {
                     LocalDateTime.now(), ++seq);
             hop.markPolicyRequested();
 
-            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), null);
+            Checked checked = checkPolicy(hop, offRequest, pdpRequest, Instant.now(), null, descriptor.getProtocol());
             PolicyEvaluationResult pdpResult = checked.enforced();
             hop.notePolicyDecision(pdpResult.getDecision(), pdpResult.decidedBy()); // the person's step list (piece 13)
 

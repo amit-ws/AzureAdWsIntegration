@@ -1675,8 +1675,14 @@ public class ApprovalService {
 
     private static boolean needsRetype(HoldEnvelope env) {
         return env.flags() != null
-                && (env.flags().outsideContent() || env.flags().fallback() || env.flags().pastedValue())
+                && (env.flags().outsideContent() || env.flags().fallback() || env.flags().pastedValue()
+                || newRecipient(env))
                 && env.retypeArg() != null;
+    }
+
+    /** Build order step 91: a send to someone the request didn't name, whose recipient the person types again. */
+    static boolean newRecipient(HoldEnvelope env) {
+        return env.asks() != null && env.asks().contains(HoldCard.NEW_RECIPIENT.name());
     }
 
     /**
@@ -1705,6 +1711,14 @@ public class ApprovalService {
      */
     static String retypeBecause(HoldEnvelope.Flags f) {
         return f.pastedValue() ? "pasted" : f.outsideContent() ? "outside" : "unread";
+    }
+
+    /**
+     * As {@link #retypeBecause(HoldEnvelope.Flags)}, but {@code unnamed} first for a recipient the request didn't name
+     * (build order step 91).
+     */
+    static String retypeBecause(HoldEnvelope env) {
+        return newRecipient(env) ? "unnamed" : retypeBecause(env.flags());
     }
 
     private static String retypeWhat(String effect) {
@@ -1787,7 +1801,7 @@ public class ApprovalService {
             retype = new LinkedHashMap<>();
             retype.put("field", env.retypeArg());
             retype.put("what", retypeWhat(env.flags().effect()));
-            retype.put("because", retypeBecause(env.flags()));
+            retype.put("because", retypeBecause(env)); // build order step 91: "unnamed" for a new recipient
         }
         card.put("retype", retype);
         // Build order step 87: work handed to another agent shows the exact message it sends, and a box for each value
@@ -2140,6 +2154,7 @@ public class ApprovalService {
             case QUESTION -> w.text(WordingKey.CARD_QUESTION);
             case CHANGE_IN_RESEARCH -> w.text(WordingKey.CARD_CHANGE_IN_READ);
             case CHANGE_NOT_CONFIRMED -> w.text(WordingKey.CARD_CHANGE_TO_CONFIRM);
+            case NEW_RECIPIENT -> "This sends to someone your request didn't name"; // build order step 91
             case SEND -> w.text(WordingKey.CARD_SEND_TO_CONFIRM);
             case FREE_TEXT -> "This step's text carries an address or an amount your request doesn't include";
             case BUDGET -> w.text(WordingKey.CARD_MORE_CALLS);

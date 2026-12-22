@@ -248,6 +248,19 @@ class StepWordsTest {
     }
 
     @Test
+    @DisplayName("build order step 91: a step that needed approval but uses the assistant's own sign-in is not run, "
+            + "with the plain reason and no card")
+    void ownCredentialsOutcome() {
+        for (Wording w : List.of(Wording.NEUTRAL, FinanceWording.get())) {
+            StepWords.Outcome own = StepWords.held(new HoldOutcome(HoldOutcome.Result.OWN_CREDENTIALS, null, false,
+                    "detail"), CapabilityType.TOOL, w);
+            assertThat(own).isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.OWN_CREDENTIALS, "it needed your "
+                    + "approval, but it uses the assistant's own sign-in to the service, which an approved step can't "
+                    + "use", null));
+        }
+    }
+
+    @Test
     @DisplayName("step 52: a door with the finance pack reads its hold words exactly as before")
     void financeHoldWords() {
         Wording finance = FinanceWording.get();

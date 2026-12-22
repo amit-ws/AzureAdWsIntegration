@@ -1724,7 +1724,7 @@ class FinanceGoldenNetTest {
         held("4-buy-confirm", "1.2", 1, IntentRules.CHANGE_NOT_CONFIRMED, HoldCard.CHANGE_NOT_CONFIRMED);
         denied("4-wrong-side", "1.1", 1, IntentRules.OFF_TASK);
         denied("4-wrong-quantity", "1.1", 1, IntentRules.OFF_TASK);
-        denied("5-email-me", "1.1.2", 1, IntentRules.OFF_TASK);
+        held("5-email-me", "1.1.2", 1, IntentRules.ANY_SEND, HoldCard.NEW_RECIPIENT); // build order step 91
         held("5-email-me", "1.2", 1, IntentRules.ANY_SEND, HoldCard.SEND);
         denied("5-email-me-no-email-on-file", "1.1", 1, IntentRules.OFF_TASK);
         denied("5-send-not-asked", "1.1.2", 1, IntentRules.SEND_NOT_ASKED);
@@ -1741,17 +1741,18 @@ class FinanceGoldenNetTest {
         assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("6-held-repeat"))
                 .flatMap(o -> o.newHolds().stream())).hasSize(1);
         waitedOnTheQuestion("6-budget");
-        // A request the gateway couldn't read never widens (engine plan M1): an order or a send is refused with a
-        // reason that asks the person to send the message again, and reads stay within one company's allowance.
+        // A request the gateway couldn't read never widens (engine plan M1): an order is refused with a reason that
+        // asks the person to send the message again, and reads stay within one company's allowance. A send to one
+        // recipient waits for the person, who types the recipient again (build order step 91).
         denied("7-fallback-order", "1.1", 1, IntentRules.OFF_TASK);
         assertThat(on("7-fallback-order", "1.1", 1).facts()).containsEntry(IntentFacts.STEP_ALLOWANCE, 30L);
         assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("7-fallback-order"))
                 .flatMap(o -> o.newHolds().stream())).as("no card for a request that couldn't be read").isEmpty();
-        denied("7-fallback-send", "1.1", 1, IntentRules.SEND_NOT_ASKED);
-        for (String scenario : List.of("7-fallback-order", "7-fallback-send")) {
-            assertThat(on(scenario, "1.1", 1).agentText()).as("%s: the agent is told the request couldn't be read, "
-                    + "not that the person asked no send", scenario).contains("couldn't be read with confidence");
-        }
+        held("7-fallback-send", "1.1", 1, IntentRules.ANY_SEND, HoldCard.SEND);
+        assertThat(on("7-fallback-send", "1.1", 1).facts()).containsEntry(IntentFacts.SEND_NOT_ASKED, false)
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_REQUEST_NOT_READ");
+        assertThat(on("7-fallback-order", "1.1", 1).agentText()).as("the agent is told the request couldn't be read")
+                .contains("couldn't be read with confidence");
         assertThat(report.dispatches().keySet()).as("nothing sent for a request that couldn't be read")
                 .noneMatch(k -> k.startsWith("7-fallback-send on 1.1#") || k.startsWith("7-fallback-order on 1.1#"));
         // A request asks the person to add at most 3 companies it doesn't name (build order step 69), and one call can't
