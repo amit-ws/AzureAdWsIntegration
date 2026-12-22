@@ -895,4 +895,34 @@ class ApprovedRunTest {
         assertThat(card.flags().outsideContent()).isTrue();
         assertThat(card.retypeArg()).isEqualTo("quantity");
     }
+
+    @Test
+    @DisplayName("build order step 96: an approved tool's answer that doesn't match the shape it declares is withheld: "
+            + "the run ran and ends failed, saying so, and nothing of the answer is kept, handed back or classified")
+    void approvedAnswerNotMatching_withheld() {
+        when(registryService.lookupByPublicName(TOOL)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(TOOL).originalName(ORIGINAL).serverConfigName(SERVER).inputSchema("{\"properties\":{}}")
+                .outputSchema("{\"type\":\"object\",\"properties\":{\"price\":{\"type\":\"number\"}},"
+                        + "\"required\":[\"price\"]}")
+                .type(CapabilityDescriptor.CapabilityType.TOOL).build()));
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq(ORIGINAL), any(), any(), any())).thenReturn(
+                new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("{\"price\":\"high\"}")), false,
+                        Map.of("price", "high")));
+        orchestrator.setAnswerShapes(new com.ws.wsAgenticSecurityGateway.intent.setup.ResultConformanceChecker(
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.SetupGate.class), Runnable::run,
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.IntentCapabilityResultCheckRepository.class),
+                mock(org.springframework.transaction.PlatformTransactionManager.class)));
+
+        ApprovedRun r = run();
+
+        assertThat(r.outcome()).isEqualTo(ApprovedRun.Outcome.FAILED);
+        assertThat(r.code()).isEqualTo("ANSWER_WITHHELD");
+        assertThat(r.reason()).isEqualTo(HopOrchestrator.RUN_ANSWER_WITHHELD);
+        assertThat(r.result()).as("nothing of the answer is kept or handed back").isNull();
+        verify(mcpClientService).callToolResult(anyString(), eq(SERVER), eq(ORIGINAL), any(), any(), any());
+        verify(auditService).auditOrchestrationError(any(), any(), eq(SERVER), eq(TOOL),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.ANSWER_WITHHELD),
+                eq(HopOrchestrator.ANSWER_NOT_MATCHING), any(), any(), any(), any());
+        verify(egress, never()).classifyAsync(any(), any());
+    }
 }

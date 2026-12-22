@@ -136,6 +136,37 @@ class ResultConformanceCheckerTest {
     }
 
     @Test
+    @DisplayName("build order step 96: the verdict on one answer, from the tool's stored shape: only an answer that "
+            + "doesn't match, or leaves out the structured part, is withheld; a tool's own error, a shape the gateway "
+            + "can't check and an oversized part pass; no shape, no verdict")
+    void verdictFromTheStoredShape() {
+        String echo = "{\"type\":\"object\",\"properties\":{\"echo\":{\"type\":\"string\"}},"
+                + "\"required\":[\"echo\"]}";
+        assertThat(checker.verdict(echo, false, Map.of("echo", "hi")))
+                .isEqualTo(ResultConformanceChecker.Outcome.CONFORMING);
+        assertThat(checker.verdict(echo, false, Map.of("echo", 5)))
+                .isEqualTo(ResultConformanceChecker.Outcome.NOT_CONFORMING);
+        assertThat(checker.verdict(echo, false, null)).isEqualTo(ResultConformanceChecker.Outcome.NO_STRUCTURED_RESULT);
+        assertThat(checker.verdict(echo, true, Map.of("echo", 5)))
+                .isEqualTo(ResultConformanceChecker.Outcome.TOOL_ERROR);
+        assertThat(checker.verdict(echo, false, Map.of("echo", "x".repeat(ResultConformanceChecker.MAX_RESULT_BYTES))))
+                .isEqualTo(ResultConformanceChecker.Outcome.RESULT_TOO_LARGE);
+        assertThat(checker.verdict("{\"type\":\"object\",\"properties\":{\"echo\":{\"type\":\"string\","
+                + "\"pattern\":\"^a+$\"}}}", false, Map.of("echo", 5)))
+                .isEqualTo(ResultConformanceChecker.Outcome.SCHEMA_NOT_CHECKABLE);
+        assertThat(checker.verdict("{not json", false, Map.of("echo", 5)))
+                .isEqualTo(ResultConformanceChecker.Outcome.SCHEMA_NOT_CHECKABLE);
+        assertThat(checker.verdict("{not json", true, Map.of())).isEqualTo(ResultConformanceChecker.Outcome.TOOL_ERROR);
+        assertThat(checker.verdict(null, false, null)).isNull();
+        assertThat(checker.verdict("  ", false, Map.of("echo", 5))).isNull();
+
+        assertThat(java.util.Arrays.stream(ResultConformanceChecker.Outcome.values())
+                .filter(ResultConformanceChecker.Outcome::withheld))
+                .containsExactlyInAnyOrder(ResultConformanceChecker.Outcome.NOT_CONFORMING,
+                        ResultConformanceChecker.Outcome.NO_STRUCTURED_RESULT);
+    }
+
+    @Test
     @DisplayName("a structured answer that matches: counted as matching")
     void conforming() {
         McpSchema.Tool t = tool("check_output_conforming", ECHO);

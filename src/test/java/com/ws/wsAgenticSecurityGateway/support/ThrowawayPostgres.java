@@ -99,9 +99,10 @@ public final class ThrowawayPostgres {
             run(List.of(bin.resolve("initdb").toString(), "-D", data.toString(), "-U", USER, "-A", "trust",
                     "-E", "UTF8", "--locale=C"), 120);
             int port = freePort();
+            // Each test context the run keeps holds a pool of up to ten connections, so leave room for ten contexts.
             Files.writeString(data.resolve("postgresql.conf"), String.join("\n",
                     "", "port = " + port, "listen_addresses = '127.0.0.1'", "unix_socket_directories = ''",
-                    "fsync = off", "synchronous_commit = off", "full_page_writes = off", "max_connections = 50", ""),
+                    "fsync = off", "synchronous_commit = off", "full_page_writes = off", "max_connections = 110", ""),
                     StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
             ThrowawayPostgres pg = new ThrowawayPostgres(bin, data, port);
             Runtime.getRuntime().addShutdownHook(new Thread(pg::stop, "throwaway-pg-stop"));

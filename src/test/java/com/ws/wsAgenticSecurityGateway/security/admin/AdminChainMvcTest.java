@@ -270,7 +270,8 @@ class AdminChainMvcTest {
         }
 
         @PostMapping({"/api/admin/intent/runs/{id}/end", "/api/admin/intent/approvals/{id}/end-request",
-                "/api/admin/intent/approvals/{id}/withdraw", "/api/admin/intent/setup/marks/{id}/remove"})
+                "/api/admin/intent/approvals/{id}/withdraw", "/api/admin/intent/setup/marks/{id}/remove",
+                "/api/admin/intent/setup/relations/marks/{id}/remove"})
         Map<String, Object> intervene(HttpServletRequest request) {
             return seen(request);
         }
@@ -935,6 +936,9 @@ class AdminChainMvcTest {
         mvc.perform(bearer(post("/api/admin/intent/approvals/c-1/withdraw"), stale)).andExpect(status().isOk());
         // step 39: taking a mark away only takes authority away too; asking for one loosens, so it needs one
         mvc.perform(bearer(post("/api/admin/intent/setup/marks/m-1/remove"), stale)).andExpect(status().isOk());
+        // step 96: so does taking a field mark away
+        mvc.perform(bearer(post("/api/admin/intent/setup/relations/marks/m-1/remove"), stale))
+                .andExpect(status().isOk());
         // step 40: Check again reads now what the nightly check and the retries read anyway, approving nothing
         mvc.perform(bearer(post("/api/admin/mcp-servers/broker/check"), stale)).andExpect(status().isOk());
         mvc.perform(bearer(post("/api/admin/a2a/agents/news/check"), stale)).andExpect(status().isOk());
@@ -966,6 +970,9 @@ class AdminChainMvcTest {
                 post("/api/admin/intent/setup/marks"), post("/api/admin/intent/setup/marks/m-1/remove/"),
                 put("/api/admin/intent/setup/marks/m-1/remove"), post("/api/admin/intent/setup/marks/remove"),
                 post("/api/admin/intent/setup/marks/m-1/x/remove"), post("/api/admin/intent/runs/check-file/"),
+                post("/api/admin/intent/setup/relations/marks"),
+                post("/api/admin/intent/setup/relations/marks/m-1/remove/"),
+                put("/api/admin/intent/setup/relations/marks/m-1/remove"),
                 put("/api/admin/intent/runs/check-file"), post("/api/admin/intent/runs/check-file/x"),
                 put("/api/admin/intent/doors/d-1/pack/kinds/company/match"),
                 post("/api/admin/intent/doors/d-1/pack/kinds/company/match/x"),

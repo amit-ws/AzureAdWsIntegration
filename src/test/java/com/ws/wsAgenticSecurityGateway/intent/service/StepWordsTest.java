@@ -311,6 +311,33 @@ class StepWordsTest {
     }
 
     @Test
+    @DisplayName("build order step 96: a step whose answer On withheld ran, so it reads failed, saying it ran and why "
+            + "its answer was withheld; no rule is named, since none stopped it")
+    void answerWithheld() {
+        Hop hop = new Hop(CapabilityType.TOOL, "broker_check_output", Map.of(), null, null);
+        hop.resolve("broker", "check_output");
+        hop.notePolicyDecision("ALLOW", "allow-all");
+        hop.markDispatched();
+        hop.markResultOk(false);
+        hop.markAnswerWithheld("it ran, but its answer didn't match the shape the tool declares, so the gateway "
+                + "withheld it");
+        TaskStep step = StepWords.step(hop, valid("on task"));
+        assertThat(step.status()).isEqualTo(TaskStep.Status.FAILED);
+        assertThat(step.reason()).isEqualTo(ReasonCode.ANSWER_WITHHELD.text());
+        assertThat(step.reason()).startsWith("it ran, but").contains("withheld");
+        assertThat(step.reasonCode()).isEqualTo("ANSWER_WITHHELD");
+        assertThat(step.ruleKind()).isNull();
+
+        Hop watched = new Hop(CapabilityType.TOOL, "broker_check_output", Map.of(), null, null);
+        watched.notePolicyDecision("ALLOW", "allow-all");
+        watched.markDispatched();
+        watched.markResultOk(true);
+        watched.markAnswerWouldBeWithheld();
+        assertThat(StepWords.step(watched, valid("on task")).status()).as("Watch only: it went ahead")
+                .isEqualTo(TaskStep.Status.DONE);
+    }
+
+    @Test
     @DisplayName("the row for a step: kind, plain names only, the console's own step, approved runs never filed")
     void rowFromHop() {
         Hop hop = new Hop(CapabilityType.SKILL, "advisor.analyze", Map.of(), null, null);

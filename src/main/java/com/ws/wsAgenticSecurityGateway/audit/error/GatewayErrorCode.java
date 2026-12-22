@@ -56,7 +56,12 @@ public enum GatewayErrorCode {
      * was sent, and the same step can be sent again once records are being saved.
      */
     RECORD_NOT_SAVED(-33025, "The gateway couldn't save its record of this step, so it didn't run it",
-            "Record not saved");
+            "Record not saved"),
+    /**
+     * Build order step 96: the tool ran, but its answer didn't match the shape the tool declares (or left out its
+     * structured part), so the gateway withheld it from the agent. The detail says which, and that it ran.
+     */
+    ANSWER_WITHHELD(-33026, "The tool's answer was withheld", "Answer withheld");
 
     private final int code;
     private final String message;

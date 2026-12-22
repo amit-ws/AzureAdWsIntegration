@@ -1204,6 +1204,9 @@ public class ApprovalService {
             reason = switch (run.code() != null ? run.code() : "") {
                 case "DONE" -> "ran once";
                 case "TOOL_ERROR" -> "ran, but the service reported a problem";
+                // Build order step 96: nothing of the answer is kept or handed back
+                case "ANSWER_WITHHELD" -> "ran, but its answer didn't match the shape the tool declares, so it was "
+                        + "withheld";
                 case "NO_TOKEN" -> "approved, but not sent: the delegation token couldn't be issued";
                 case "NOT_SENT" -> "approved, but not sent: the service wasn't connected";
                 default -> "no clear answer from the service; it may or may not have run";

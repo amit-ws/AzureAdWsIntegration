@@ -4,6 +4,7 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
+import com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
@@ -63,6 +64,10 @@ public final class RunSteps {
      */
     static final String SERVED = "answered with the approved result";
     static final String SERVED_TOOL_FAILURE = "answered with the approved result, the tool had reported a failure";
+    /** Build order step 96: it ran, but On withheld its answer, which didn't match the shape the tool declares. */
+    static final String WITHHELD = "sent, its answer was withheld";
+    /** Build order step 96: Watch only let through an answer that On would have withheld. */
+    static final String WOULD_WITHHOLD = "sent, its answer would have been withheld";
     /**
      * How a held step ended when the person answered its card (build order step 68): approved, declined, the request
      * stopped, or let go on past its allowance. The answer is recorded on the run, naming the card, not among the held
@@ -296,6 +301,8 @@ public final class RunSteps {
         boolean answered = false;
         boolean otherSideFailed = false;
         boolean notSent = false;
+        boolean withheld = false;
+        boolean wouldWithhold = false;
         for (GatewayAuditLog r : chain) {
             AuditEventType event = r.getEventType();
             if (event == AuditEventType.PDP_DECISION_RENDERED) {
@@ -323,9 +330,11 @@ public final class RunSteps {
             } else if (event == AuditEventType.ORCHESTRATION_RESPONSE_RETURNED) {
                 answered = true; // the call came back; for a tool, its own tool-call record says where it went
                 otherSideFailed |= downstreamFailed(r.getResponsePayload());
+                wouldWithhold |= wouldWithholdAnswer(r.getResponsePayload());
             } else if (event == AuditEventType.ORCHESTRATION_ERROR && r.getErrorCode() != null) {
                 step.errorCode = r.getErrorCode();
                 notSent |= notSent(r.getResponsePayload());
+                withheld |= r.getErrorCode() == GatewayErrorCode.ANSWER_WITHHELD.getCode();
             } else if (event == AuditEventType.STS_TOKEN_MINTED) {
                 step.receipt = true;
             } else if (event == AuditEventType.INTENT_HOLD_EXPIRED) {
@@ -355,12 +364,13 @@ public final class RunSteps {
             step.sent = true;
             boolean ok = step.sentTo.stream().allMatch(SentTo::ok);
             // A failed call whose answer came back is the tool's own failure; with no answer at all (a time-out), it
-            // was sent and may have run, but no clear answer came back.
-            step.outcome = ok ? "sent" : answered ? "sent, the tool reported a failure"
-                    : "sent, no clear answer came back";
+            // was sent and may have run, but no clear answer came back. Build order step 96: an answer that didn't
+            // match the tool's shape was withheld in On, or let through by Watch only, which On would have withheld.
+            step.outcome = withheld ? WITHHELD : !ok ? answered ? "sent, the tool reported a failure"
+                    : "sent, no clear answer came back" : wouldWithhold ? WOULD_WITHHOLD : "sent";
         } else if (answered) {
             step.sent = true;
-            step.outcome = "tool".equals(step.kind) ? "sent (its tool-call record is missing)"
+            step.outcome = withheld ? WITHHELD : "tool".equals(step.kind) ? "sent (its tool-call record is missing)"
                     : "skill".equals(step.kind) && otherSideFailed ? "sent, the other agent reported a problem" : "sent";
         } else if (step.hold != null) {
             step.outcome = step.hold.code() != null && step.hold.code() == WAITING ? "held" : "refused";
@@ -465,6 +475,12 @@ public final class RunSteps {
     static boolean notSent(JsonNode payload) {
         return payload != null && payload.isObject() && payload.path("sent").isBoolean()
                 && !payload.get("sent").booleanValue();
+    }
+
+    /** Build order step 96: the mark of an answer Watch only let through that On would have withheld. */
+    static boolean wouldWithholdAnswer(JsonNode payload) {
+        return payload != null && payload.isObject() && payload.path("wouldWithholdAnswer").isBoolean()
+                && payload.get("wouldWithholdAnswer").booleanValue();
     }
 
     static boolean downstreamFailed(JsonNode payload) {

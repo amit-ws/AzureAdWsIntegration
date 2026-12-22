@@ -175,6 +175,7 @@ public class SetupReviewService {
     private final IntentPendingChangeRepository changes;
     private final TransactionTemplate tx;
     private TrustMarks marks;
+    private FieldMarks fieldMarks;
     private IntentLabelPreviewRepository previewRows;
     private LabelPreviews previews;
     private ReviewTargets targets;
@@ -197,6 +198,12 @@ public class SetupReviewService {
     @Autowired(required = false)
     void setMarks(TrustMarks marks) {
         this.marks = marks;
+    }
+
+    /** The fields marked as written by the system, whose marks wait in the same inbox (build order step 96). */
+    @Autowired(required = false)
+    void setFieldMarks(FieldMarks fieldMarks) {
+        this.fieldMarks = fieldMarks;
     }
 
     /** Labels tried in preview (build order step 42): started and stopped here, ended when their draft is reviewed. */
@@ -879,6 +886,18 @@ public class SetupReviewService {
 
     /** Why a waiting change no longer applies as it was asked, or null when it still does. */
     private String movedWhy(IntentPendingChangeEntity c, String tenant) {
+        if (FieldMarks.isFieldMark(c)) {
+            if (fieldMarks == null) {
+                return null; // decided where field marks can be read
+            }
+            try {
+                return fieldMarks.moved(c).orElse(null);
+            } catch (RuntimeException e) {
+                log.warn("A waiting field mark couldn't be checked ({}); it stays waiting",
+                        e.getClass().getSimpleName());
+                return null;
+            }
+        }
         if (TrustMarks.isMark(c)) {
             if (marks == null) {
                 return null; // decided where marks can be read
@@ -911,6 +930,9 @@ public class SetupReviewService {
         if (TrustMarks.isMark(first)) {
             return approveMark(tenant, changeId, given, actor, actorSub, now);
         }
+        if (FieldMarks.isFieldMark(first)) {
+            return approveFieldMark(tenant, changeId, given, actor, actorSub, now);
+        }
         Review out;
         try {
             out = inTx(() -> {
@@ -922,7 +944,7 @@ public class SetupReviewService {
                 if (c.getRequestedBySub().equals(actorSub)) {
                     return Review.refused(Status.FORBIDDEN, OWN_CHANGE);
                 }
-                if (TrustMarks.isMark(c)) {
+                if (TrustMarks.isMark(c) || FieldMarks.isFieldMark(c)) {
                     return Review.refused(Status.CONFLICT, CANT_DECIDE_HERE); // kinds never change; never reached
                 }
                 IntentLabelDraftEntity d = drafts.lockForReview(c.getSubjectId(), tenant).orElse(null);
@@ -1004,6 +1026,42 @@ public class SetupReviewService {
         return out;
     }
 
+    /**
+     * Build order step 96: a second admin approves a waiting field mark: it is checked again (the tool still declares
+     * the shape it was asked for, with the field, and it wasn't marked meanwhile) and set, with the asker as who asked
+     * and this admin as who approved; else the change is marked stale and nothing changes.
+     */
+    private Review approveFieldMark(String tenant, UUID changeId, String note, String actor, String actorSub,
+                                    Instant now) {
+        if (fieldMarks == null) {
+            return Review.refused(Status.CONFLICT, CANT_DECIDE_HERE);
+        }
+        try {
+            return inTx(() -> {
+                IntentPendingChangeEntity c = changes.lockForDecision(changeId, tenant).orElse(null);
+                Review refused = decidable(c, now);
+                if (refused != null) {
+                    return refused;
+                }
+                if (c.getRequestedBySub().equals(actorSub)) {
+                    return Review.refused(Status.FORBIDDEN, OWN_CHANGE);
+                }
+                FieldMarks.Applied applied = fieldMarks.apply(c, actor, actorSub, note, now);
+                if (applied.mark() == null) {
+                    return stale(c, applied.stale(), now);
+                }
+                decide(c, IntentPendingChangeEntity.APPROVED, actor, actorSub, note, now);
+                changes.saveAndFlush(c);
+                Map<String, Object> body = new LinkedHashMap<>();
+                body.put("mark", FieldMarks.markView(applied.mark()));
+                body.put("change", view(c));
+                return Review.done(body);
+            });
+        } catch (DataIntegrityViolationException e) {
+            return Review.refused(Status.CONFLICT, MARK_CHANGED); // another approval set a mark there first
+        }
+    }
+
     /** Another admin declines a waiting change, saying why: nothing changes, and the draft stays open. */
     public Review declineChange(String tenant, UUID changeId, String reason, String actor, String actorSub,
                                 Instant now) {
@@ -1022,7 +1080,8 @@ public class SetupReviewService {
             }
             decide(c, IntentPendingChangeEntity.DECLINED, actor, actorSub, why, now);
             changes.saveAndFlush(c);
-            log.info("A second admin declined a waiting change to {}", TrustMarks.isMark(c) ? "a mark" : "a label");
+            log.info("A second admin declined a waiting change to {}", TrustMarks.isMark(c)
+                    || FieldMarks.isFieldMark(c) ? "a mark" : "a label");
             return Review.done(Map.of("change", view(c)));
         });
     }
@@ -1040,7 +1099,8 @@ public class SetupReviewService {
             }
             decide(c, IntentPendingChangeEntity.WITHDRAWN, actor, actorSub, null, now);
             changes.saveAndFlush(c);
-            log.info("An admin withdrew their waiting change to {}", TrustMarks.isMark(c) ? "a mark" : "a label");
+            log.info("An admin withdrew their waiting change to {}", TrustMarks.isMark(c)
+                    || FieldMarks.isFieldMark(c) ? "a mark" : "a label");
             return Review.done(Map.of("change", view(c)));
         });
     }
@@ -1089,6 +1149,7 @@ public class SetupReviewService {
         return switch (c.getKind()) {
             case IntentPendingChangeEntity.MARK_GATEWAY_ONLY -> "the Agents page";
             case IntentPendingChangeEntity.MARK_TRUSTED_SERVER -> "the MCP Servers page";
+            case IntentPendingChangeEntity.MARK_SYSTEM_FIELD -> "the Relations page";
             default -> "the draft";
         };
     }
@@ -1121,7 +1182,7 @@ public class SetupReviewService {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", c.getId().toString());
         m.put("kind", c.getKind());
-        m.put("draft", TrustMarks.isMark(c) ? null : c.getSubjectId().toString());
+        m.put("draft", TrustMarks.isMark(c) || FieldMarks.isFieldMark(c) ? null : c.getSubjectId().toString());
         m.put("status", c.getStatus().toLowerCase(Locale.ROOT));
         m.put("requestedBy", c.getRequestedBy());
         m.put("requestedAt", c.getRequestedAt().toString() + "Z");

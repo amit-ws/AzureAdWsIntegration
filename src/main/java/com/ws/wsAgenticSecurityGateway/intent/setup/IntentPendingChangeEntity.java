@@ -41,6 +41,8 @@ public class IntentPendingChangeEntity {
     public static final String MARK_GATEWAY_ONLY = "MARK_GATEWAY_ONLY";
     /** Marking a server as trusted (build order step 39). */
     public static final String MARK_TRUSTED_SERVER = "MARK_TRUSTED_SERVER";
+    /** Marking a field of a tool's answer as written by the system, not the customer (build order step 96). */
+    public static final String MARK_SYSTEM_FIELD = "MARK_SYSTEM_FIELD";
 
     /** Waiting for a second admin. */
     public static final String WAITING = "WAITING";
@@ -64,7 +66,8 @@ public class IntentPendingChangeEntity {
     @Column(name = "ws_tenant_name", nullable = false)
     private String wsTenantName;
 
-    /** What kind of change: {@link #LABEL_LOOSEN}, {@link #MARK_GATEWAY_ONLY} or {@link #MARK_TRUSTED_SERVER}. */
+    /** What kind of change: {@link #LABEL_LOOSEN}, {@link #MARK_GATEWAY_ONLY}, {@link #MARK_TRUSTED_SERVER} or
+     * {@link #MARK_SYSTEM_FIELD}. */
     @Column(name = "kind", nullable = false, length = 32)
     private String kind;
 

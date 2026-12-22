@@ -38,6 +38,8 @@
       "not sent": "Not sent",
       "answered with the approved result": "Answered with the approved result; not sent again",
       "answered with the approved result, the tool had reported a failure": "Answered with the approved result; the tool had reported a failure",
+      "sent, its answer was withheld": "Sent; its answer was withheld: it didn't match the shape the tool declares",
+      "sent, its answer would have been withheld": "Sent; On would have withheld its answer: it didn't match the shape the tool declares",
       "unknown": "Unknown"
     },
     "outcomeOther": "Unknown",
@@ -3378,6 +3380,316 @@
         "outcomeLabel": "Answered with the approved result; not sent again",
         "hold": "Answered with the kept result of the call the person approved; nothing was sent again (reference 243de31d)",
         "effect": "Changes something"
+      }
+    },
+    {
+      "name": "on-answer-withheld",
+      "about": "On: an allowed lookup whose answer didn't match the shape the tool declares: it was sent and answered, and the gateway withheld the answer from the agent, so the step reads sent, its answer withheld (build order step 96).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:49.100",
+        "eventSequence": 4,
+        "correlationId": "corr-25-withheld",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "ON",
+        "modeVersion": 3,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "TSLA"
+          },
+          "customAttributes": {
+            "intentOn": true,
+            "intentTaskValid": true,
+            "intentReason": "on task",
+            "intentEffect": "READ"
+          }
+        }
+      },
+      "chain": [
+        {
+          "eventType": "CAPABILITY_ACCESS_GRANTED",
+          "module": "CAPABILITY_PROFILES",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.050",
+          "eventSequence": 1,
+          "correlationId": "corr-25-withheld"
+        },
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.100",
+          "eventSequence": 4,
+          "correlationId": "corr-25-withheld",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "ON",
+          "modeVersion": 3,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "TSLA"
+            },
+            "customAttributes": {
+              "intentOn": true,
+              "intentTaskValid": true,
+              "intentReason": "on task",
+              "intentEffect": "READ"
+            }
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.110",
+          "eventSequence": 5,
+          "correlationId": "corr-25-withheld",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-advisor-to-av",
+          "responsePayload": null
+        },
+        {
+          "eventType": "STS_TOKEN_MINTED",
+          "module": "STS",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.120",
+          "eventSequence": 6,
+          "correlationId": "corr-25-withheld",
+          "protocolMethod": "sts/mint"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.300",
+          "eventSequence": 7,
+          "correlationId": "corr-25-withheld",
+          "protocolMethod": "tools/call",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:49.310",
+          "eventSequence": 8,
+          "correlationId": "corr-25-withheld",
+          "protocolMethod": "tools/call"
+        },
+        {
+          "eventType": "ORCHESTRATION_ERROR",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "ERROR",
+          "timestamp": "2026-12-13T05:20:49.320",
+          "eventSequence": 9,
+          "correlationId": "corr-25-withheld",
+          "errorCode": -33026,
+          "errorMessage": "it ran, but its answer didn't match the shape the tool declares, so the gateway withheld it"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-25-withheld",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "on",
+        "modeVersion": 3,
+        "effect": "READ",
+        "decision": "ALLOW",
+        "policy": [
+          "fin-advisor-to-av"
+        ],
+        "wouldDecision": null,
+        "wouldPolicy": null,
+        "outcome": "sent, its answer was withheld",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "alpha-vantage",
+            "tool": "get_quote",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": -33026
+      },
+      "shown": {
+        "stateLabel": "On",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-advisor-to-av",
+        "wouldLabel": null,
+        "wouldDecidedBy": null,
+        "wouldNote": null,
+        "outcomeLabel": "Sent; its answer was withheld: it didn't match the shape the tool declares",
+        "hold": null,
+        "effect": "Reads information"
+      }
+    },
+    {
+      "name": "watch-answer-would-withhold",
+      "about": "Watch only: an allowed lookup whose answer didn't match the shape the tool declares: Watch only let it through, and its answer record says On would have withheld it (build order step 96).",
+      "step": {
+        "eventType": "PDP_EVALUATION_REQUESTED",
+        "module": "PDP",
+        "status": "SUCCESS",
+        "timestamp": "2026-12-13T05:20:52.100",
+        "eventSequence": 4,
+        "correlationId": "corr-26-would-withhold",
+        "protocolMethod": "toolCall",
+        "agentName": "demo-advisor v1.0.0",
+        "capabilityName": "get_quote",
+        "serverName": "alpha-vantage",
+        "intentMode": "WATCH",
+        "modeVersion": 2,
+        "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+        "requestPayload": {
+          "agentName": "demo-advisor",
+          "resourceName": "get_quote",
+          "resourceType": "TOOL",
+          "serverName": "alpha-vantage",
+          "arguments": {
+            "symbol": "MSFT"
+          }
+        },
+        "stepEffect": "READ"
+      },
+      "chain": [
+        {
+          "eventType": "PDP_EVALUATION_REQUESTED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.100",
+          "eventSequence": 4,
+          "correlationId": "corr-26-would-withhold",
+          "protocolMethod": "toolCall",
+          "agentName": "demo-advisor v1.0.0",
+          "capabilityName": "get_quote",
+          "serverName": "alpha-vantage",
+          "intentMode": "WATCH",
+          "modeVersion": 2,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "requestPayload": {
+            "agentName": "demo-advisor",
+            "resourceName": "get_quote",
+            "resourceType": "TOOL",
+            "serverName": "alpha-vantage",
+            "arguments": {
+              "symbol": "MSFT"
+            }
+          },
+          "stepEffect": "READ"
+        },
+        {
+          "eventType": "CLIENT_TOOL_INVOCATION",
+          "module": "MCP_OUTBOUND",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.300",
+          "eventSequence": 7,
+          "correlationId": "corr-26-would-withhold",
+          "protocolMethod": "tools/call",
+          "serverName": "alpha-vantage",
+          "capabilityName": "get_quote"
+        },
+        {
+          "eventType": "ORCHESTRATION_RESPONSE_RETURNED",
+          "module": "ORCHESTRATION_LAYER",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.310",
+          "eventSequence": 8,
+          "correlationId": "corr-26-would-withhold",
+          "protocolMethod": "tools/call",
+          "responsePayload": {
+            "wouldWithholdAnswer": true
+          }
+        },
+        {
+          "eventType": "PDP_DECISION_RENDERED",
+          "module": "PDP",
+          "status": "SUCCESS",
+          "timestamp": "2026-12-13T05:20:52.110",
+          "eventSequence": null,
+          "correlationId": "corr-26-would-withhold",
+          "protocolMethod": "toolCall",
+          "pdpDecision": "ALLOW",
+          "pdpPolicyId": "fin-advisor-to-av",
+          "responsePayload": null,
+          "agentName": "demo-advisor",
+          "capabilityName": "get_quote",
+          "intentMode": "WATCH",
+          "modeVersion": 2,
+          "runId": "5f0c2a64-9d1e-4b7a-8c3f-2e6d1a9b7c40",
+          "wouldDecision": "ALLOW",
+          "wouldPolicyId": "fin-advisor-to-av",
+          "wouldReason": null,
+          "wouldDurationUs": 640,
+          "stepEffect": "READ"
+        }
+      ],
+      "expect": {
+        "correlation": "corr-26-would-withhold",
+        "agent": "demo-advisor",
+        "resource": "get_quote",
+        "kind": "tool",
+        "server": "alpha-vantage",
+        "approvedRun": false,
+        "state": "watch",
+        "modeVersion": 2,
+        "effect": "READ",
+        "decision": "ALLOW",
+        "policy": [
+          "fin-advisor-to-av"
+        ],
+        "wouldDecision": "ALLOW",
+        "wouldPolicy": [
+          "fin-advisor-to-av"
+        ],
+        "outcome": "sent, its answer would have been withheld",
+        "sent": true,
+        "sentTo": [
+          {
+            "server": "alpha-vantage",
+            "tool": "get_quote",
+            "ok": true
+          }
+        ],
+        "holdEvent": null,
+        "holdCode": null,
+        "holdOutcome": null,
+        "errorCode": null
+      },
+      "shown": {
+        "stateLabel": "Watch only",
+        "decisionLabel": "Allowed",
+        "decidedBy": "Policy fin-advisor-to-av",
+        "wouldLabel": "Would have allowed",
+        "wouldDecidedBy": "Policy fin-advisor-to-av",
+        "wouldNote": "Not enforced",
+        "outcomeLabel": "Sent; On would have withheld its answer: it didn't match the shape the tool declares",
+        "hold": null,
+        "effect": "Reads information"
       }
     }
   ]

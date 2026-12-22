@@ -64,6 +64,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts;
 import com.ws.wsAgenticSecurityGateway.intent.setup.LabelPreviews;
+import com.ws.wsAgenticSecurityGateway.intent.setup.ResultConformanceChecker;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.WouldHave;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
@@ -289,6 +290,64 @@ public class HopOrchestrator {
     @Autowired(required = false)
     public void setLabelPreviews(LabelPreviews labelPreviews) {
         this.labelPreviews = labelPreviews;
+    }
+
+    /**
+     * Build order step 96: the check of a tool's answer against the shape it declares (M2's, enforced in On). Optional,
+     * so tests that build this class directly still work; without it, answers pass as before.
+     */
+    private volatile ResultConformanceChecker answerShapes;
+
+    @Autowired(required = false)
+    public void setAnswerShapes(ResultConformanceChecker answerShapes) {
+        this.answerShapes = answerShapes;
+    }
+
+    /** What the agent is told when its tool's answer didn't match the shape the tool declares (build order step 96). */
+    static final String ANSWER_NOT_MATCHING = "it ran, but its answer didn't match the shape the tool declares, so the "
+            + "gateway withheld it";
+    /** What the agent is told when its tool's answer left out the structured part the tool declares (step 96). */
+    static final String ANSWER_LEFT_OUT = "it ran, but its answer left out the structured part the tool declares, so "
+            + "the gateway withheld it";
+
+    /**
+     * Build order step 96: what is wrong with a tool's answer against the output shape the tool declares, in the words
+     * the agent is told, or null when nothing is: it matches, the tool declares no shape, the tool reported its own
+     * error (which passes as it came), or the gateway can't check it (a shape it doesn't run safely, such as one with
+     * text patterns, or a structured part over 1 MiB), which passes not checked, as M2 counts it.
+     */
+    private String answerProblem(String outputSchema, CapabilityResult result) {
+        ResultConformanceChecker shapes = answerShapes;
+        if (shapes == null || result == null || result.error() || outputSchema == null || outputSchema.isBlank()) {
+            return null;
+        }
+        ResultConformanceChecker.Outcome o = shapes.verdict(outputSchema, result.downstreamFailed(),
+                result.structured());
+        if (o == null || !o.withheld()) {
+            return null;
+        }
+        return o == ResultConformanceChecker.Outcome.NOT_CONFORMING ? ANSWER_NOT_MATCHING : ANSWER_LEFT_OUT;
+    }
+
+    /**
+     * Build order step 96: whether this step's tool answer is withheld from the agent. On withholds an answer with a
+     * problem; Watch only lets it through and marks the step, so its record says On would have withheld it; Off
+     * checks nothing here. Marks the step either way.
+     */
+    private boolean withholdsAnswer(Hop hop, String outputSchema, CapabilityResult result) {
+        if (hop.stepMode().mode() == IntentMode.OFF) {
+            return false;
+        }
+        String problem = answerProblem(outputSchema, result);
+        if (problem == null) {
+            return false;
+        }
+        if (hop.stepMode().mode() == IntentMode.WATCH) {
+            hop.markAnswerWouldBeWithheld();
+            return false;
+        }
+        hop.markAnswerWithheld(problem);
+        return true;
     }
 
     /**
@@ -1670,7 +1729,9 @@ public class HopOrchestrator {
             hop.markDispatched();
             CapabilityResult result =
                     adapter.callTool(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
-            hop.markResultOk(result != null && !result.error());
+            // Build order step 96: the answer is checked against the shape the tool declares before the agent sees it.
+            boolean withheld = withholdsAnswer(hop, descriptor.getOutputSchema(), result);
+            hop.markResultOk(result != null && !result.error() && !withheld);
             hop.markDownstreamFailed(result != null && result.downstreamFailed());
 
             long callDuration = System.currentTimeMillis() - callStart;
@@ -1681,7 +1742,13 @@ public class HopOrchestrator {
 
             auditService.auditOrchestrationCallForwarded(
                     correlationId, sessionId, serverName, originalName, callDuration, requestId, clientName,
-                    LocalDateTime.now(), ++seq, "TOOL", null);
+                    LocalDateTime.now(), ++seq, "TOOL", null, false, hop.answerWouldBeWithheld());
+
+            if (withheld) {
+                agentRegistryService.updateLastActivity(sessionId);
+                return answerWithheld(hop, correlationId, sessionId, serverName, publicName, requestId, clientName,
+                        ++seq);
+            }
 
             inFlightRegistry.complete(correlationId);
 
@@ -1749,6 +1816,22 @@ public class HopOrchestrator {
         }
     }
 
+    /**
+     * Build order step 96: the step's answer withheld from the agent. The call ran (its records say it was sent and
+     * answered), so the agent is told it ran and why its answer was withheld, with the gateway's code for it, and
+     * nothing of the answer reaches it.
+     */
+    private CapabilityResult answerWithheld(Hop hop, String correlationId, String sessionId, String serverName,
+                                            String publicName, String requestId, String clientName, int seq) {
+        log.warn("[{}] The answer of tool '{}' on '{}' was withheld: {}", correlationId, publicName, serverName,
+                hop.answerWithheld());
+        inFlightRegistry.fail(correlationId, "the answer didn't match the shape the tool declares");
+        auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                GatewayErrorCode.ANSWER_WITHHELD, hop.answerWithheld(), requestId, clientName, LocalDateTime.now(),
+                seq);
+        return buildErrorResult(GatewayErrorCode.ANSWER_WITHHELD, publicName, serverName, hop.answerWithheld());
+    }
+
     // ---------------------------------------------------------------------
     // APPROVED TOOL CALL (intent-authZ piece 9) — a held call the person approved, run once
     // ---------------------------------------------------------------------
@@ -1758,6 +1841,9 @@ public class HopOrchestrator {
     static final String RUN_NO_TOKEN = "Approved, but not sent: the delegation token couldn't be issued.";
     static final String RUN_NOT_SENT = "Approved, but not sent: the service wasn't connected.";
     static final String RUN_UNKNOWN = "No clear answer from the service: it may or may not have run.";
+    /** Build order step 96: the approved call ran, but its answer didn't match the shape the tool declares. */
+    static final String RUN_ANSWER_WITHHELD = "It ran, but its answer didn't match the shape the tool declares, so the "
+            + "gateway withheld it.";
     static final String RUN_SERVER_DOWN = "The service isn't connected right now. Nothing was sent; try again shortly.";
 
     /**
@@ -2119,9 +2205,13 @@ public class HopOrchestrator {
             } else {
                 result = adapter.callApprovedTool(hop, argsAsJson, correlationId, LocalDateTime.now(), ++seq);
             }
+            // Build order step 96: a tool's answer is checked against the shape it declares, as on every other call;
+            // an approved run is On, so one with a problem is withheld, and nothing of it is kept or handed back.
+            boolean withheld = !skill && !prompt && !resource
+                    && withholdsAnswer(hop, descriptor.getOutputSchema(), result);
             // A tool's own error is an ok result marked as its failure (M2 Stage 6): the run still ends failed, and its
             // error text is checked like every other answer.
-            boolean ok = result != null && !result.error() && !result.downstreamFailed();
+            boolean ok = result != null && !result.error() && !result.downstreamFailed() && !withheld;
             hop.markResultOk(ok);
             long callDuration = System.currentTimeMillis() - callStart;
             if (result != null) {
@@ -2131,6 +2221,11 @@ public class HopOrchestrator {
             inFlightRegistry.updateTimings(correlationId, lookupDuration, callDuration);
             auditService.auditOrchestrationCallForwarded(correlationId, sessionId, serverName, originalName,
                     callDuration, requestId, clientName, LocalDateTime.now(), ++seq, kind, null);
+            if (withheld) {
+                answerWithheld(hop, correlationId, sessionId, serverName, publicName, requestId, clientName, ++seq);
+                return new ApprovedRun(ApprovedRun.Outcome.FAILED, "ANSWER_WITHHELD", RUN_ANSWER_WITHHELD, false,
+                        null, correlationId, traceId);
+            }
             if (ok) {
                 inFlightRegistry.complete(correlationId);
             } else {

@@ -92,6 +92,9 @@ public final class StepWords {
         Wording words = hop.intentWording();
         Outcome o = hop.recordNotSaved() ? notRun(words.reason(ReasonCode.RECORD_NOT_SAVED), null)
                 : hop.notSentAfterAll() ? notRun(words.reason(ReasonCode.NOT_SENT), null)
+                // Build order step 96: it ran, but On withheld its answer, which didn't match the tool's shape
+                : hop.answerWithheld() != null
+                ? new Outcome(TaskStep.Status.FAILED, words.reason(ReasonCode.ANSWER_WITHHELD), null)
                 : of(hop.dispatched(), hop.resultOk(), hop.downstreamFailed(), hop.policyDecision(),
                 hop.decidedBy(), hop.holdOutcome(), hop.capabilityType(), facts, words);
         if (hop.stoppedTheRequest() && o.reason() != null && !o.text().endsWith(STOPPED_THE_REQUEST)) {

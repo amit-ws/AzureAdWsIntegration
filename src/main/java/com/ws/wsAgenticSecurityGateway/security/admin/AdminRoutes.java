@@ -104,14 +104,16 @@ public final class AdminRoutes {
 
     /**
      * Calls that only take authority away (build order steps 13 and 39): ending a request, withdrawing one waiting card,
-     * or taking a mark away from an agent or a server. Like the person's own Stop, they need a gateway admin but not a
-     * recent sign-in, so an admin stepping in on something going wrong isn't sent to sign in again first.
+     * or taking a mark away from an agent, a server or a field (build order step 96). Like the person's own Stop, they
+     * need a gateway admin but not a recent sign-in, so an admin stepping in on something going wrong isn't sent to
+     * sign in again first.
      */
     public static final RequestMatcher TAKES_AWAY_ONLY = new OrRequestMatcher(
             new AntPathRequestMatcher("/api/admin/intent/runs/*/end", "POST"),
             new AntPathRequestMatcher("/api/admin/intent/approvals/*/end-request", "POST"),
             new AntPathRequestMatcher("/api/admin/intent/approvals/*/withdraw", "POST"),
-            new AntPathRequestMatcher("/api/admin/intent/setup/marks/*/remove", "POST"));
+            new AntPathRequestMatcher("/api/admin/intent/setup/marks/*/remove", "POST"),
+            new AntPathRequestMatcher("/api/admin/intent/setup/relations/marks/*/remove", "POST"));
 
     /** Changes that need a gateway admin but not a recent sign-in: checks and drafts, and calls that take away. */
     public static final RequestMatcher NO_RECENT_SIGN_IN = new OrRequestMatcher(CHECKS_ONLY, TAKES_AWAY_ONLY);

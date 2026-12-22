@@ -575,6 +575,24 @@ class ApprovalServiceTest {
         assertThat(status(ok)).isEqualTo(HoldStatus.DONE);
     }
 
+    @Test
+    @DisplayName("build order step 96: an approved call whose answer the gateway withheld ran, so it ends failed, "
+            + "saying it ran and why; nothing of the answer is kept to finish the request with")
+    void answerWithheld_failedAndNotKept() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        service.setResultStore(results);
+        UUID id = quoteHold("W1");
+        runsWithCode(ApprovedRun.Outcome.FAILED, "ANSWER_WITHHELD", null);
+
+        assertThat(approve(id).status()).isEqualTo(200);
+
+        assertThat(status(id)).isEqualTo(HoldStatus.FAILED);
+        assertThat(rows.get(id).getStatusReason())
+                .isEqualTo("ran, but its answer didn't match the shape the tool declares, so it was withheld");
+        verify(results, never()).keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+    }
+
     /** The orchestrator runs: claims, then sends (DONE with the result text). */
     private void runs(ApprovedRun.Outcome outcome, CapabilityResult result) {
         doAnswer(inv -> {

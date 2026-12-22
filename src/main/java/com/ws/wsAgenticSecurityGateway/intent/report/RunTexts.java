@@ -99,6 +99,10 @@ final class RunTexts {
             Map.entry(RunSteps.SERVED, "Answered with the approved result; not sent again"),
             Map.entry(RunSteps.SERVED_TOOL_FAILURE, "Answered with the approved result; the tool had reported a "
                     + "failure"),
+            // Build order step 96: the tool's answer against the shape it declares.
+            Map.entry(RunSteps.WITHHELD, "Sent; its answer was withheld: it didn't match the shape the tool declares"),
+            Map.entry(RunSteps.WOULD_WITHHOLD, "Sent; On would have withheld its answer: it didn't match the shape "
+                    + "the tool declares"),
             Map.entry("unknown", "Unknown"));
     /** What a step does, as its records say it (an unreviewed tool counts as a change and a send, M1). */
     static final Map<String, String> EFFECTS = Map.of("READ", "Reads information", "WRITE",

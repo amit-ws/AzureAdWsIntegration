@@ -60,11 +60,21 @@ public class ResultConformanceChecker implements ToolResultObserver {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     /** One answer's outcome, as kept in last_reason. */
-    enum Outcome {
+    public enum Outcome {
         CONFORMING, NO_STRUCTURED_RESULT, NOT_CONFORMING, TOOL_ERROR, SCHEMA_NOT_CHECKABLE, RESULT_TOO_LARGE;
 
         boolean problem() {
             return this != CONFORMING;
+        }
+
+        /**
+         * Build order step 96: whether On withholds an answer with this outcome. Only an answer the gateway checked and
+         * found not matching, or one that left out the structured part its tool declares (the MCP specification: a tool
+         * that declares an output shape must answer with structured content that matches it). A tool's own error
+         * passes as it came, and an answer the gateway can't check passes not checked.
+         */
+        public boolean withheld() {
+            return this == NOT_CONFORMING || this == NO_STRUCTURED_RESULT;
         }
     }
 
@@ -194,10 +204,44 @@ public class ResultConformanceChecker implements ToolResultObserver {
 
     /** What one answer was, against the shape. */
     Outcome outcome(Map<String, Object> schema, McpSchema.CallToolResult answer) {
-        if (Boolean.TRUE.equals(answer.isError())) {
+        return judge(schema, Boolean.TRUE.equals(answer.isError()), answer.structuredContent());
+    }
+
+    /**
+     * Build order step 96 (M17 enforces what M2 counts): one answer against the output shape its tool declares, as the
+     * gateway's record of the tool keeps it, decided on the caller's thread before the agent sees the answer. Null when
+     * the tool declares no shape. A shape whose text can't be read counts as one the gateway can't check. Never throws.
+     *
+     * @param schemaJson the declared output shape, as JSON text
+     * @param toolError  whether the tool flagged the answer as its own error
+     * @param structured the answer's structured part, or null when it has none
+     */
+    public Outcome verdict(String schemaJson, boolean toolError, Map<String, Object> structured) {
+        if (schemaJson == null || schemaJson.isBlank()) {
+            return null;
+        }
+        Map<String, Object> schema;
+        try {
+            schema = JSON.readValue(schemaJson, SHAPE);
+        } catch (IOException | RuntimeException e) {
+            return toolError ? Outcome.TOOL_ERROR : Outcome.SCHEMA_NOT_CHECKABLE;
+        }
+        try {
+            return schema == null ? Outcome.SCHEMA_NOT_CHECKABLE : judge(schema, toolError, structured);
+        } catch (RuntimeException e) {
+            return Outcome.SCHEMA_NOT_CHECKABLE; // the library failed on it: passes not checked, as M2 counts it
+        }
+    }
+
+    private static final com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>> SHAPE =
+            new com.fasterxml.jackson.core.type.TypeReference<>() {
+            };
+
+    /** One answer against a shape, as {@link #outcome} reads an MCP answer. */
+    Outcome judge(Map<String, Object> schema, boolean toolError, Map<String, Object> structured) {
+        if (toolError) {
             return Outcome.TOOL_ERROR;
         }
-        Map<String, Object> structured = answer.structuredContent();
         if (structured == null) {
             return Outcome.NO_STRUCTURED_RESULT;
         }

@@ -67,6 +67,8 @@ public final class Hop {
     private volatile KeptAnswer keptAnswer;           // the approved call's kept answer it got (build order step 71)
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
     private volatile boolean recordNotSaved;          // refused: its decision record couldn't be saved (step 56)
+    private volatile String answerWithheld;           // step 96: why On withheld the tool's answer, or null
+    private volatile boolean answerWouldBeWithheld;   // step 96: Watch only let through an answer On withholds
     private volatile boolean stoppedTheRequest;       // intent: settling this step stopped its request (M1)
     private volatile StepMode stepMode;               // intent: the state this step runs in, stamped once at its start
     private volatile UUID runId;                      // intent: the run (the person's request) this step belongs to
@@ -399,6 +401,22 @@ public final class Hop {
 
     /** Set by the spine when it refuses the step for that reason: nothing was sent. */
     public void markRecordNotSaved() { this.recordNotSaved = true; }
+
+    /**
+     * Build order step 96: why the gateway withheld the tool's answer from the agent (it ran, but its answer didn't
+     * match the shape the tool declares, or left out its structured part), in the words the agent is told; null when
+     * it didn't.
+     */
+    public String answerWithheld() { return answerWithheld; }
+
+    /** Set by the spine when On withholds the tool's answer, with why. */
+    public void markAnswerWithheld(String why) { this.answerWithheld = why; }
+
+    /** Build order step 96: whether Watch only let through an answer that On would have withheld. */
+    public boolean answerWouldBeWithheld() { return answerWouldBeWithheld; }
+
+    /** Set by the spine when Watch only lets such an answer through. */
+    public void markAnswerWouldBeWithheld() { this.answerWouldBeWithheld = true; }
 
     /** Whether settling this step stopped its request (a limit was reached), for the person's step list (M1). */
     public boolean stoppedTheRequest() { return stoppedTheRequest; }

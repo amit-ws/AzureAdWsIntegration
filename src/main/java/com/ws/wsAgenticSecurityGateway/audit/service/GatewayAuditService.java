@@ -1208,6 +1208,27 @@ public class GatewayAuditService {
                         String agentName,
                         LocalDateTime firedAt, Integer eventSequence,
                         String capabilityType, String responseText, boolean downstreamFailed) {
+                auditOrchestrationCallForwarded(correlationId, sessionId, serverName, toolName, durationMs, requestId,
+                                agentName, firedAt, eventSequence, capabilityType, responseText, downstreamFailed,
+                                false);
+        }
+
+        /**
+         * Build order step 96: the same marker for a tool answer that Watch only let through though it didn't match
+         * the shape the tool declares, so On would have withheld it. Its payload carries
+         * {@code "wouldWithholdAnswer": true}, so the run report can say so.
+         */
+        @Async("auditExecutor")
+        public void auditOrchestrationCallForwarded(String correlationId,
+                        String sessionId,
+                        String serverName,
+                        String toolName,
+                        long durationMs,
+                        String requestId,
+                        String agentName,
+                        LocalDateTime firedAt, Integer eventSequence,
+                        String capabilityType, String responseText, boolean downstreamFailed,
+                        boolean wouldWithholdAnswer) {
                 GatewayAuditLog.GatewayAuditLogBuilder entry = GatewayAuditLog.builder()
                                 .eventType(AuditEventType.ORCHESTRATION_RESPONSE_RETURNED)
                                 .module(AuditModule.ORCHESTRATION_LAYER)
@@ -1234,6 +1255,9 @@ public class GatewayAuditService {
                 }
                 if (downstreamFailed) {
                         payload.put("downstreamFailed", true);
+                }
+                if (wouldWithholdAnswer) {
+                        payload.put("wouldWithholdAnswer", true);
                 }
                 if (!payload.isEmpty()) {
                         entry.responsePayload(toJson(payload));
