@@ -55,6 +55,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
@@ -4501,5 +4502,198 @@ class IntentFactsServiceTest {
                 "message", "a"), notice, null, null, airline)).as("a newer notice to the crew replaces the older")
                 .isEqualTo(IntentFactsService.replaceIdentity(args("flight_number", "AI202", "audience", "crew",
                         "message", "b"), notice, null, null, airline));
+    }
+
+    // ── Each hop narrowed, and outside content (build order step 90) ──────────────────────────────────────────
+
+    private static final String MOVE = "payments_move_shares";
+    private static final String MOVE_SCHEMA =
+            "{\"properties\":{\"symbol\":{},\"quantity\":{},\"account\":{},\"memo\":{}}}";
+
+    /** A change moving shares to an account: the account is where they go, the memo is text it carries. */
+    private void moveTool() {
+        fake.put(new ToolLabel(CapabilityType.TOOL, MOVE, ToolEffect.WRITE, "symbol", false, null, "quantity", null,
+                false, "n").withInputs(Map.of("account", LabelRole.DESTINATION, "memo", LabelRole.PAYLOAD), Map.of()));
+    }
+
+    /** A step by an agent whose work was handed to it, its token listing which of the request's values it carries. */
+    private static Hop handed(Hop h, int of, Integer... ids) {
+        h.setHandedIn(new HandedClaim.Value(of, List.of(ids)));
+        return h;
+    }
+
+    private static final String READS_ONLY =
+            "the work handed to this agent didn't name any value of your request, so it may only read";
+
+    @Test
+    @DisplayName("step 90: work handed to an agent naming none of the request's values carries reads only: its changes "
+            + "and sends are refused in plain words, its reads keep the request's own checks")
+    void handedReadsOnly() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", true, EMAIL, CaptureMethod.MODEL, "AAPL"));
+        assertThat(facts(handed(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)), 1)))
+                .containsEntry(IntentFacts.NARROWED, true).containsEntry(IntentFacts.NARROWED_VALUES, 0L)
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "HANDED_READS_ONLY")
+                .containsEntry(IntentFacts.REASON, READS_ONLY);
+        assertThat(facts(handed(tool(SEND, args("to", EMAIL, "body", "x")), 1)))
+                .as("a send, even to the person").containsEntry(IntentFacts.REASON_CODE, "HANDED_READS_ONLY");
+        assertThat(facts(handed(tool(QUOTE, args("symbol", "AAPL")), 1)))
+                .containsEntry(IntentFacts.NARROWED, true).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(handed(tool(QUOTE, args("symbol", "NVDA")), 1))).as("a read keeps the request's checks: "
+                        + "a company the request doesn't name is offered to add").containsEntry(IntentFacts.ADD_OFFERED,
+                        true).doesNotContainEntry(IntentFacts.REASON, READS_ONLY);
+        assertThat(facts(handed(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)), 3, 0, 1, 2)))
+                .as("a token whose list isn't the request's carries nothing")
+                .containsEntry(IntentFacts.REASON_CODE, "HANDED_READS_ONLY");
+        assertThat(facts(handed(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)), 0)))
+                .as("a token that couldn't be read reads as nothing carried")
+                .containsEntry(IntentFacts.REASON_CODE, "HANDED_READS_ONLY");
+        Map<String, Object> own = facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)));
+        assertThat(own).as("the agent the person's app handed the request to isn't narrowed")
+                .containsEntry(IntentFacts.NARROWED, false).containsEntry(IntentFacts.NARROWED_VALUES, 0L)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
+        assertThat((String) own.get(IntentFacts.REASON_CODE)).doesNotStartWith("HANDED_");
+    }
+
+    @Test
+    @DisplayName("step 90: the change the person approved on its card is their yes: it runs, and isn't marked narrowed, "
+            + "though the work handed on named none of the request's values; the agent's reads are")
+    void approvedChangeNotNarrowed() {
+        givenApprovedRun(sellThree(), true);
+        Hop refund = handed(caused(REFUND, args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", ACCOUNT), 100),
+                1);
+        assertThat(causedFacts(refund)).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.NARROWED, false).containsEntry(IntentFacts.NARROWED_VALUES, 0L);
+        assertThat(refund.approvedChangeCard()).isEqualTo(cardId);
+        assertThat(causedFacts(handed(caused(QUOTE, args("symbol", "AAPL"), 100), 1)))
+                .containsEntry(IntentFacts.NARROWED, true).containsEntry(IntentFacts.OFF_TASK, false);
+    }
+
+    @Test
+    @DisplayName("step 90: a change by an agent whose work was handed to it may use only the request's values that work "
+            + "named; it may always send to the person themself")
+    void handedNotCarried() {
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", true, EMAIL, CaptureMethod.MODEL, "AAPL", "MSFT"));
+        assertThat(facts(handed(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)), 2, 1)))
+                .containsEntry(IntentFacts.NARROWED_VALUES, 1L).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "HANDED_NOT_CARRIED")
+                .containsEntry(IntentFacts.REASON, "this step uses a value of your request that the work handed to "
+                        + "this agent didn't name");
+        Map<String, Object> carried = facts(handed(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10)),
+                2, 1));
+        assertThat(carried).containsEntry(IntentFacts.NARROWED, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
+        assertThat((String) carried.get(IntentFacts.REASON_CODE)).doesNotStartWith("HANDED_");
+        Map<String, Object> toMe = facts(handed(tool(SEND, args("to", EMAIL, "body", "the summary")), 2, 1));
+        assertThat((String) toMe.get(IntentFacts.REASON_CODE)).as("a send to the person themself")
+                .doesNotStartWith("HANDED_");
+    }
+
+    @Test
+    @DisplayName("step 90: an agent's handover carries the request's values its message names, never more than its own "
+            + "work carried; the person's app handing their request to their agent hands on no list")
+    void handoverCarries() {
+        service.setTrustMarks(fake.marks("market-data"));
+        givenTask(spec(TaskMode.WRITE, false, "BUY", "10", true, "bob@example.com", CaptureMethod.MODEL, "AAPL",
+                "MSFT"));
+        Hop one = hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of Apple, then tell bob@example.com"));
+        assertThat(facts(one)).containsEntry(IntentFacts.HANDOVER_ASK, false).containsEntry(IntentFacts.HANDS_ON, true)
+                .containsEntry(IntentFacts.HANDOVER_CARRIES, 2L).containsEntry(IntentFacts.NARROWED, false);
+        assertThat(one.handedOut()).isEqualTo(new HandedClaim.Value(3, List.of(0, 2)));
+
+        Hop none = hop(CapabilityType.SKILL, HAND_SKILL, args("input", "what moved the market today?"));
+        assertThat(facts(none)).containsEntry(IntentFacts.HANDS_ON, true).containsEntry(IntentFacts.HANDOVER_CARRIES, 0L);
+        assertThat(none.handedOut()).isEqualTo(new HandedClaim.Value(3, List.of()));
+
+        Hop nested = handed(hop(CapabilityType.SKILL, HAND_SKILL, args("input", "AAPL and MSFT")), 3, 0);
+        assertThat(facts(nested)).containsEntry(IntentFacts.HANDOVER_CARRIES, 1L)
+                .containsEntry(IntentFacts.NARROWED_VALUES, 1L);
+        assertThat(nested.handedOut()).as("never more than it was given").isEqualTo(new HandedClaim.Value(3, List.of(0)));
+
+        Hop frontDoor = hop(CapabilityType.SKILL, HAND_SKILL, args("input", "price of AAPL"));
+        frontDoor.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.NONE, null));
+        assertThat(facts(frontDoor)).containsEntry(IntentFacts.HANDS_ON, false)
+                .containsEntry(IntentFacts.HANDOVER_CARRIES, 0L);
+        assertThat(frontDoor.handedOut()).isNull();
+        Hop tool = tool(QUOTE, args("symbol", "AAPL"));
+        assertThat(facts(tool)).containsEntry(IntentFacts.HANDS_ON, false);
+        assertThat(tool.handedOut()).isNull();
+    }
+
+    @Test
+    @DisplayName("step 90: once the request has read outside content, a change has every value it passes on that the "
+            + "request lacks typed again on its card; values a card can't ask for refuse it; message text keeps its "
+            + "own checks")
+    void outsideContentRetypes() {
+        moveTool();
+        givenTask(spec(TaskMode.WRITE, false, null, "10", false, null, CaptureMethod.MODEL, "AAPL"));
+        Hop before = tool(MOVE, args("symbol", "AAPL", "quantity", 10, "account", ACCOUNT, "memo", "x@evil.example"));
+        assertThat(facts(before, "advisor", MOVE_SCHEMA)).containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, false)
+                .containsEntry(IntentFacts.OUTSIDE_CONTENT_SOURCE, "none");
+        assertThat(before.retypes()).isEmpty();
+
+        state().markOutsideContentRead(NEWS);
+        Hop after = tool(MOVE, args("symbol", "AAPL", "quantity", 10, "account", ACCOUNT, "memo", "x@evil.example"));
+        Map<String, Object> f = facts(after, "advisor", MOVE_SCHEMA);
+        assertThat(f).containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, true)
+                .containsEntry(IntentFacts.OUTSIDE_CONTENT_SOURCE, NEWS).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(after.retypes()).as("the account, not how many (its own box) nor the memo (text it carries)")
+                .extracting(MessageScanner.Retype::kind).containsExactly("ACCOUNT_NUMBER");
+
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i <= MessageScanner.MAX_RETYPES; i++) {
+            many.add("ops" + i + "@evil.example");
+        }
+        Hop tooMany = tool(MOVE, args("symbol", "AAPL", "quantity", 10, "account", many));
+        assertThat(facts(tooMany, "advisor", MOVE_SCHEMA)).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "OUTSIDE_CANT_RETYPE");
+        assertThat(tooMany.retypes()).isEmpty();
+
+        Hop send = tool(SEND, args("to", EMAIL, "body", "copy x@evil.example"));
+        facts(send);
+        assertThat(send.retypes()).as("who a send goes to has its own box; its message keeps its own checks").isEmpty();
+        Hop read = tool(QUOTE, args("symbol", "AAPL"));
+        facts(read);
+        assertThat(read.retypes()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("step 90: an answer the response scanner finds planted instructions in counts as outside content from "
+            + "then on, whatever the step's tool; a step that never left the gateway doesn't")
+    void plantedInstructionsMark() {
+        givenTask(research("TSLA"));
+        Hop neverLeft = tool(QUOTE, args("symbol", "TSLA"));
+        facts(neverLeft);
+        neverLeft.markDispatched();
+        neverLeft.markPlantedInstructions();
+        neverLeft.markNotSentAfterAll();
+        service.finish(neverLeft);
+        assertThat(state().outsideContentRead()).isFalse();
+        assertThat(state().plantedInstructions()).isFalse();
+
+        Hop quote = tool(QUOTE, args("symbol", "TSLA"));
+        facts(quote);
+        quote.markDispatched();
+        quote.markPlantedInstructions();
+        quote.markResultOk(true);
+        service.finish(quote);
+        assertThat(state().outsideContentRead()).isTrue();
+        assertThat(state().plantedInstructions()).isTrue();
+        assertThat(state().outsideContentSource()).contains(QUOTE);
+        assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.PLANTED_INSTRUCTIONS, true)
+                .containsEntry(IntentFacts.OUTSIDE_CONTENT_READ, true)
+                .containsEntry(IntentFacts.OUTSIDE_CONTENT_SOURCE, QUOTE);
+    }
+
+    @Test
+    @DisplayName("step 90: a label in preview never changes what the step's own card asks to be typed again")
+    void previewKeepsTheStepsRetypes() {
+        givenTask(spec(TaskMode.READ, false, null, null, true, EMAIL, CaptureMethod.MODEL, "IBM"));
+        inPreview(new ToolLabel(CapabilityType.TOOL, NEW_TOOL, ToolEffect.READ, "symbol", false, null, null, null,
+                false, null), "MCP", "alphavantage");
+        Hop h = tool(NEW_TOOL, args("symbol", "IBM", "cc", "x@evil.example"));
+        assertThat(facts(h, "advisor", "{\"properties\":{\"symbol\":{},\"cc\":{}}}"))
+                .containsEntry(IntentFacts.UNLABELLED, true);
+        assertThat(h.takePreviewFacts()).isNotNull();
+        assertThat(h.retypes()).extracting(MessageScanner.Retype::kind).containsExactly("EMAIL");
     }
 }

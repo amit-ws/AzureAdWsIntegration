@@ -155,6 +155,23 @@ class HopTokenMinterTest {
         assertThat(request.getValue().runId()).isEqualTo(runId);
     }
 
+    @Test
+    void handedOut_intoMintRequest() {
+        when(auditService.resolveTenant("s")).thenReturn("amitdev.local");
+        when(scopeDeriver.derive(any(), any(), any(), any())).thenReturn("scope");
+        when(stsService.mint(any())).thenReturn(token());
+        ArgumentCaptor<MintRequest> request = ArgumentCaptor.forClass(MintRequest.class);
+
+        minter.mintForHop(hop, "s", chain, "rid", "corr", 1);
+        hop.setHandedOut(new com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim.Value(3, List.of(2, 0)));
+        minter.mintForHop(hop, "s", chain, "rid", "corr", 2);
+
+        verify(stsService, org.mockito.Mockito.times(2)).mint(request.capture());
+        assertThat(request.getAllValues().get(0).handed()).as("work handed on names nothing to carry").isNull();
+        assertThat(request.getAllValues().get(1).handed())
+                .isEqualTo(new com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim.Value(3, List.of(0, 2)));
+    }
+
     private static MintedToken token() {
         return new MintedToken("jwt", "jti-1", "kid", "RS256", "https://gateway.local/sts/amitdev.local", "sarah",
                 "github", "scope", Instant.now(), Instant.now().plusSeconds(120), Map.of());

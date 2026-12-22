@@ -1001,6 +1001,12 @@ public class RunReportService {
         // Build order step 75: the step used a value the person named only in an earlier message of the chat.
         m.put("earlierValue", s.earlierValue());
         m.put("earlierText", RunTexts.earlierValue(s.earlierValue(), s.decision()));
+        // Build order step 90: whether outside content had been read by then, and from where; what each hop carried.
+        m.put("outsideRead", s.outsideRead());
+        m.put("outsideText", RunTexts.outside(s.outsideRead(), s.outsideSource(), s.planted(), s.effect()));
+        m.put("narrowed", s.narrowed());
+        m.put("handedText", RunTexts.handed(s.handsOn(), s.decision(), s.handoverCarries(), s.narrowed(),
+                s.narrowedValues()));
         // The label that decided the step and its version then (build order step 35), so a reader can tell which
         // review of the tool decided it. Null when no label applied or the step's records don't say.
         m.put("labelId", s.labelId() != null ? s.labelId().toString() : null);

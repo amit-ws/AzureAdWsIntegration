@@ -35,6 +35,14 @@ public class EgressClassifier {
      */
     public static final String VERSION = "v4";
 
+    /**
+     * Build order step 90: whether a text carries prompt-injection markers, as the built-in recognizer finds them: the
+     * same check {@link #classify} runs, for a caller that needs the answer on the request thread.
+     */
+    public static boolean injectionIn(String text) {
+        return BuiltInRecognizers.injectionIn(text);
+    }
+
     /** The version that added each built-in check after the first (v1 had the rest). */
     public static final Map<String, Integer> ADDED_IN = Map.of("known_credential", 2);
 

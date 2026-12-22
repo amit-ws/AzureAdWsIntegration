@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -346,6 +347,36 @@ public final class Hop {
         this.approval = approval;
         this.approvalCarried = approval != null;
     }
+
+    /**
+     * Build order step 90: what the work handed to this step's agent carries of the request's values, when the caller's
+     * token (one the gateway issued for a handover) said so; {@link HandedClaim.Value#READS_ONLY} for a claim that
+     * isn't well-formed. Null when the step's agent wasn't handed its work, so nothing narrows it.
+     */
+    private volatile HandedClaim.Value handedIn;
+
+    /**
+     * Build order step 90: what this handover carries of the request's values, set by its checks; sealed into the
+     * token of the agent it hands work to. Null for a step that hands nothing on.
+     */
+    private volatile HandedClaim.Value handedOut;
+
+    /** Build order step 90: whether the step's answer carries planted instructions, as the response scanner found. */
+    private volatile boolean plantedInstructions;
+
+    public HandedClaim.Value handedIn() { return handedIn; }
+
+    /** Set when the caller's token, one the gateway issued, says what the work handed to its agent carries. */
+    public void setHandedIn(HandedClaim.Value handedIn) { this.handedIn = handedIn; }
+
+    public HandedClaim.Value handedOut() { return handedOut; }
+
+    public void setHandedOut(HandedClaim.Value handedOut) { this.handedOut = handedOut; }
+
+    public boolean plantedInstructions() { return plantedInstructions; }
+
+    /** Set when the response scanner finds planted instructions in the answer this step gets back. */
+    public void markPlantedInstructions() { this.plantedInstructions = true; }
 
     /**
      * Build order step 89: the approved card whose one change or send this step makes, when its checks found it covered

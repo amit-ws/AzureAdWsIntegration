@@ -124,7 +124,27 @@ public final class IntentValueCatalog {
                         + "doesn't include, in plain words and counts, such as \"1 amount of money\"; \""
                         + IntentFacts.Values.NOTHING_CARRIED + "\" when there are none."));
         e.add(yesNo(IntentFacts.OUTSIDE_CONTENT_READ,
-                "Some step of this request already read content from outside, written by someone else."));
+                "Some step of this request already read content from outside, written by someone else. A change or "
+                        + "a send then has every value it passes on that the request doesn't have typed again on its "
+                        + "card."));
+        e.add(new Entry(IntentFacts.OUTSIDE_CONTENT_SOURCE, TEXT, List.of(IntentFacts.Values.NO_SOURCE),
+                "The tool or skill whose step first brought outside content into the request; \""
+                        + IntentFacts.Values.NO_SOURCE + "\" when none did, or when the gateway can't tell which."));
+        e.add(yesNo(IntentFacts.PLANTED_INSTRUCTIONS, "An answer in this request carried instructions planted for the "
+                + "assistant, as the gateway's response scanner found them. The request counts as having read outside "
+                + "content from then on."));
+        e.add(yesNo(IntentFacts.NARROWED, "The step's assistant got its work handed over by another assistant. Its "
+                + "changes and sends may use only the request's values that work named; with none, it may only "
+                + "read. Not a change or send the person approved on its card."));
+        e.add(new Entry(IntentFacts.NARROWED_VALUES, NUMBER, List.of(),
+                "How many of the request's values the work handed to the step's assistant named (0 when it isn't "
+                        + "handed work)."));
+        e.add(yesNo(IntentFacts.HANDS_ON, "The step hands work on to another assistant, whose token lists which of the "
+                + "request's values that work names. The step the person's own app hands their request to their "
+                + "assistant with isn't one."));
+        e.add(new Entry(IntentFacts.HANDOVER_CARRIES, NUMBER, List.of(),
+                "For a step handing work to another assistant: how many of the request's values its message names, "
+                        + "which the other assistant may then use; 0 means the other assistant may only read."));
         e.add(yesNo(IntentFacts.PASTED_VALUE, "How many a change is for, or who a send goes to, isn't something the "
                 + "person typed, and their message had pasted text in it or came from an app that doesn't say what "
                 + "was typed. The person types it on the card to confirm it."));

@@ -14,7 +14,8 @@ import java.util.UUID;
  * {@code ws_door} so the next agent's steps are decided by that door's setting; null when it came through none.
  * {@link #approval()} (build order step 89) is the approval an approved run carries, sealed as {@code ws_approval}
  * into its token and the tokens of the steps it causes; the token then ends no later than the approval's run does.
- * Null for every other hop.
+ * Null for every other hop. {@link #handed()} (build order step 90) is what work handed to another agent carries of
+ * the request's values, sealed as {@code ws_handed} into that agent's token; null for a hop that hands nothing on.
  */
 public record MintRequest(
         String tenant,
@@ -28,8 +29,17 @@ public record MintRequest(
         String taskS256,
         UUID runId,
         String door,
-        ApprovalClaim.Value approval
+        ApprovalClaim.Value approval,
+        HandedClaim.Value handed
 ) {
+    /** A request carrying an approval (or none), handing nothing on. */
+    public MintRequest(String tenant, ActChain actChain, String targetServer, String scope, String traceId,
+                       String correlationId, long ttlSeconds, UUID taskId, String taskS256, UUID runId,
+                       String door, ApprovalClaim.Value approval) {
+        this(tenant, actChain, targetServer, scope, traceId, correlationId, ttlSeconds, taskId, taskS256, runId, door,
+                approval, null);
+    }
+
 
     /** A request with a task (or none), a run (or none) and a door (or none), carrying no approval. */
     public MintRequest(String tenant, ActChain actChain, String targetServer, String scope, String traceId,

@@ -175,6 +175,37 @@ public final class IntentFacts {
      * person, whose card restates it; a read offers it to add. False for a request with no earlier messages.
      */
     public static final String EARLIER_VALUE = "intentEarlierValue";
+    /**
+     * The step that first brought outside content into the request, by its capability's name (build order step 90), or
+     * {@link Values#NO_SOURCE} when the request hasn't read any, or has but the gateway can't tell which step did (its
+     * state of the request was lost, so it counts as read). Once set, a change or a send has every value it passes on
+     * that the request lacks typed again on its card.
+     */
+    public static final String OUTSIDE_CONTENT_SOURCE = "intentOutsideContentSource";
+    /**
+     * A step's answer in the request carried planted instructions, as the response scanner found them (build order
+     * step 90): the request then counts as having read outside content, whatever that step's tool was.
+     */
+    public static final String PLANTED_INSTRUCTIONS = "intentPlantedInstructions";
+    /**
+     * The step's agent got its work from a handover, whose token says which of the request's values that work carries
+     * (build order step 90): its changes and sends may use only those, and with none it may only read. Not the change
+     * or send the person approved on its card, which is their yes.
+     */
+    public static final String NARROWED = "intentNarrowed";
+    /** How many of the request's values the work handed to the step's agent carries (0 when it isn't narrowed). */
+    public static final String NARROWED_VALUES = "intentNarrowedValues";
+    /**
+     * The step is an agent handing work on to another agent (build order step 90): the other agent's token lists which
+     * of the request's values the work carries. Not the step that hands the person's request to their own agent.
+     */
+    public static final String HANDS_ON = "intentHandsOn";
+    /**
+     * How many of the request's values a handover carries on to the other agent: those its message names, within what
+     * the work handed to this agent carried (build order step 90). 0 for a handover naming none, whose agent may then
+     * only read, and for a step that hands nothing on ({@link #HANDS_ON} false).
+     */
+    public static final String HANDOVER_CARRIES = "intentHandoverCarries";
 
     private static final Set<String> NAMES = readNames();
 
@@ -237,6 +268,10 @@ public final class IntentFacts {
          * which words the person typed (build order step 74): the whole message counts as pasted, so sending it again
          * won't help until the app does.
          */
+        /** {@link IntentFacts#OUTSIDE_CONTENT_SOURCE} when no step is known to have brought outside content in. */
+        public static final String NO_SOURCE = "none";
+        /** The longest {@link IntentFacts#OUTSIDE_CONTENT_SOURCE} the gateway writes, in characters. */
+        public static final int MAX_SOURCE = 200;
         public static final String TYPING_NOT_MARKED_REASON = "the app this request came from doesn't say which words "
                 + "you typed, so nothing can be changed or sent for it until it does";
 

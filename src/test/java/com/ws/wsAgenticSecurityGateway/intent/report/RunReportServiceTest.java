@@ -747,6 +747,42 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 90: a step after outside content says where it came from and that a change has its "
+            + "values typed again; a narrowed step and work handed on say what they carried")
+    void outsideAndNarrowingMarked() throws IOException {
+        Stored s = stored("on-order-held");
+        for (GatewayAuditLog r : s.byCorrelation()) {
+            JsonNode attrs = r.getRequestPayload() == null ? null : r.getRequestPayload().get("customAttributes");
+            if (attrs instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.has("intentReason")) {
+                o.put("intentOutsideContentRead", true);
+                o.put("intentOutsideContentSource", "alphavantage_NEWS_SENTIMENT");
+                o.put("intentNarrowed", true);
+                o.put("intentNarrowedValues", 2);
+            }
+        }
+        given(run("WATCH"), s);
+        Map<String, Object> held = step(service.report(run("WATCH")), "corr-02-order");
+        assertThat(held).containsEntry("outsideRead", true).containsEntry("narrowed", true)
+                .containsEntry("outsideText", "It came after the request read outside content, first from "
+                        + "alphavantage_NEWS_SENTIMENT. Every value it passes on that the request doesn't have is typed "
+                        + "again on its card.")
+                .containsEntry("handedText", "Its agent's work was handed to it with 2 values of the request; its "
+                        + "changes and sends may use only those.");
+
+        assertThat(RunTexts.outside(false, "x", true, "WRITE")).isNull();
+        assertThat(RunTexts.outside(true, null, true, "READ")).isEqualTo("Planted instructions were found in an "
+                + "answer in this request, so it counts as having read outside content (the gateway can't tell from "
+                + "which step (its state of the request was lost, so the request counts as having read it)).");
+        assertThat(RunTexts.handed(false, "ALLOW", 0, false, 0)).isNull();
+        assertThat(RunTexts.handed(true, "ALLOW", 0, false, 0)).isEqualTo("It hands work on naming none of the "
+                + "request's values, so the other agent may only read.");
+        assertThat(RunTexts.handed(true, "ALLOW", 1, true, 0)).isEqualTo("Its agent's work was handed to it naming "
+                + "none of the request's values, so it may only read. It hands on 1 value of the request; the other "
+                + "agent's changes and sends may use only those.");
+        assertThat(RunTexts.handed(true, "DENY", 1, false, 0)).as("work refused hands nothing on").isNull();
+    }
+
+    @Test
     @DisplayName("Build order step 75: the report carries the earlier values under the request, from the same stored "
             + "request as its seal")
     void earlierInReport() throws IOException {

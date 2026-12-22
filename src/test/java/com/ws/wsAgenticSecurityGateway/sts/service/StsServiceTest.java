@@ -7,6 +7,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
@@ -201,6 +202,28 @@ class StsServiceTest {
         assertThat(minted.expiresAt()).isEqualTo(Instant.ofEpochSecond(until));
         assertThat(c.getClaims().keySet()).containsExactlyInAnyOrder("iss", "sub", "aud", "iat", "nbf", "exp", "jti",
                 "act_chain", "scope", "trace_id", "corr_id", "ws_tenant", "obo_invariants", "act", "ws_approval");
+    }
+
+    @Test
+    void mint_withHanded_sealsWhatTheWorkCarries() throws Exception {
+        // Build order step 90: work handed to another agent carries the places of the request's values it names
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        MintRequest r = req();
+        MintedToken minted = sts.mint(new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(),
+                r.traceId(), r.correlationId(), r.ttlSeconds(), null, null, null, null, null,
+                new HandedClaim.Value(3, List.of(2, 0))));
+        JWTClaimsSet c = SignedJWT.parse(minted.token()).getJWTClaimsSet();
+        assertThat(c.getJSONObjectClaim("ws_handed")).isEqualTo(Map.of("of", 3L, "ids", List.of(0L, 2L)));
+        assertThat(HandedClaim.fromClaim(c.getJSONObjectClaim("ws_handed")))
+                .contains(new HandedClaim.Value(3, List.of(0, 2)));
+
+        MintedToken readsOnly = sts.mint(new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(),
+                r.traceId(), r.correlationId(), r.ttlSeconds(), null, null, null, null, null,
+                HandedClaim.Value.READS_ONLY));
+        assertThat(SignedJWT.parse(readsOnly.token()).getJWTClaimsSet().getJSONObjectClaim("ws_handed"))
+                .isEqualTo(Map.of("of", 0L, "ids", List.of()));
+        assertThat(SignedJWT.parse(sts.mint(req()).token()).getJWTClaimsSet().getClaims()).doesNotContainKey(
+                "ws_handed");
     }
 
     @Test

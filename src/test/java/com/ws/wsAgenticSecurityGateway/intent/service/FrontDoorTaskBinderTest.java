@@ -34,6 +34,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
@@ -860,6 +861,34 @@ class FrontDoorTaskBinderTest {
         raw(other).put("ws_approval", Map.of("ref", UUID.randomUUID().toString(), "call", SEAL_S256,
                 "until", 1_900_000_000L));
         assertThat(bindHop(other, "other.tenant").approvalCarried()).isFalse();
+    }
+
+    @Test
+    @DisplayName("build order step 90: what the work handed to an agent carries is read with its task; one that isn't "
+            + "well-formed carries nothing, so the agent may only read; none on the token leaves the agent unnarrowed")
+    void handedRead() {
+        UUID id = UUID.randomUUID();
+        Map<String, Object> a = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(a).put("ws_handed", Map.of("of", 3L, "ids", List.of(0L, 2L)));
+        assertThat(bindHop(a, "amitdev.local").handedIn()).isEqualTo(new HandedClaim.Value(3, List.of(0, 2)));
+
+        Map<String, Object> bad = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(bad).put("ws_handed", Map.of("of", 3L, "ids", List.of(2L, 0L)));
+        Hop h = bindHop(bad, "amitdev.local");
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(h.handedIn()).isEqualTo(HandedClaim.Value.READS_ONLY);
+        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().contains("isn't well-formed; it may only read"));
+
+        Map<String, Object> empty = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(empty).put("ws_handed", null);
+        assertThat(bindHop(empty, "amitdev.local").handedIn()).as("present but empty").isEqualTo(
+                HandedClaim.Value.READS_ONLY);
+        assertThat(bindHop(agentAttrs(claim(id.toString(), SEAL_S256)), "amitdev.local").handedIn()).isNull();
+
+        Map<String, Object> other = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(other).put("ws_handed", Map.of("of", 1L, "ids", List.of(0L)));
+        assertThat(bindHop(other, "other.tenant").handedIn()).as("another tenant's token: nothing is carried")
+                .isNull();
     }
 
     @Test

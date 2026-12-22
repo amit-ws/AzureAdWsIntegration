@@ -10,6 +10,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.OboInvariants;
@@ -158,6 +159,12 @@ public class StsService {
         // Build order step 89: the approval this hop runs under, so the steps it causes are checked against it.
         if (approval != null) {
             claims.claim(ApprovalClaim.NAME, ApprovalClaim.toClaim(approval));
+        }
+
+        // Build order step 90: which of the request's values work handed to another agent carries, so that agent's
+        // changes and sends use only those (with none, it may only read).
+        if (req.handed() != null) {
+            claims.claim(HandedClaim.NAME, HandedClaim.toClaim(req.handed()));
         }
 
         try {

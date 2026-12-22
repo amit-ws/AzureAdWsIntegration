@@ -54,6 +54,7 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
 import jakarta.annotation.PostConstruct;
@@ -75,9 +76,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
@@ -451,8 +454,14 @@ public class IntentFactsService {
     /** Settles the step's reservation once; returns true when this step stopped its request (On only). */
     private boolean settle(Hop hop, IntentReservation r, boolean enforces) {
         if (hop.dispatched()) {
-            if (r.commit() && !hop.notSentAfterAll() && r.marksOutsideContent()) {
-                r.state().markOutsideContentRead(r.source());
+            // Build order step 90: an answer carrying planted instructions, as the response scanner found them, counts
+            // as outside content whatever the step's tool is.
+            if (r.commit() && !hop.notSentAfterAll()) {
+                if (hop.plantedInstructions()) {
+                    r.state().markPlantedInstructions(r.source());
+                } else if (r.marksOutsideContent()) {
+                    r.state().markOutsideContentRead(r.source());
+                }
             }
             return false;
         }
@@ -755,7 +764,8 @@ public class IntentFactsService {
                 ? hs.answersFor(ref.id(), state, hop.stepMode().mode() == IntentMode.WATCH) : null;
         AddAnswers answers = given != null ? given : AddAnswers.NONE;
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom(), card);
+                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom(), card,
+                state.outsideContentRead());
 
         // Reserve: the repeat count and one step. Given back if anything fails.
         if (hop.stepMode().mode().enforces() && state.firstEnforcedUse()) {
@@ -804,6 +814,11 @@ public class IntentFactsService {
             Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, loopCount, step, allowance,
                     open, fallback, words);
             hop.setIntentReservation(reservation);
+            // Build order step 87: the values typed again on the step's card, from its own reading only (never from a
+            // label in preview, worked out below). Build order step 90: what a handover carries of the request's
+            // values, sealed into the next agent's token.
+            hop.noteRetypes(reading.cardRetypes());
+            hop.setHandedOut(reading.handedOut());
             // Build order step 89: the one change or send the approved card allows, taken when the step is sent.
             hop.setApprovedChangeCard(reading.byCard() ? card.id() : null);
             if (preview != null) {
@@ -830,13 +845,28 @@ public class IntentFactsService {
                         MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue,
                         List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
                         List<String> unasked, FreeText freeText, boolean handoverAsk,
-                        MessageScanner.Retypes retypes, boolean byCard) {
+                        MessageScanner.Retypes retypes, boolean byCard, MessageScanner.Retypes outside,
+                        Set<Integer> mayUse, HandedClaim.Value handedOut) {
+
+        /**
+         * The values the person types again on the step's card (build order steps 87 and 90), in order: what a held
+         * handover or an unreviewed tool passes on, or, after outside content, what a change or a send passes on that
+         * the request lacks. None for a step refused for its values.
+         */
+        List<MessageScanner.Retype> cardRetypes() {
+            if (handover || unlabelledValue) {
+                return List.of();
+            }
+            List<MessageScanner.Retype> all = new ArrayList<>(retypes.values());
+            all.addAll(outside.values());
+            return List.copyOf(all);
+        }
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
                       boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean fallback,
                       Map<String, String> named, BooleanSupplier marked, Wording words, DoorKinds kinds,
-                      AddAnswers answers, int addLimit, HoldService.ApprovedCard card) {
+                      AddAnswers answers, int addLimit, HoldService.ApprovedCard card, boolean outsideRead) {
         CapabilityType type = hop.capabilityType();
         boolean broken = label != null && labelBroken(label, inputSchema);
         boolean unlabelled = label == null || broken;
@@ -904,6 +934,46 @@ public class IntentFactsService {
         boolean byCard = replayChange && !off.off() && !off.earlier()
                 && (!own.values().isEmpty() || anyInputOnCard(hop.arguments(), card, kinds));
 
+        // Build order step 90: each hop is narrowed. A step by an agent whose work was handed to it (its token says
+        // what that work carried) may change or send only with the request's values the handover named; a handover
+        // naming none carries reads only, and so does a token whose list doesn't match the request's. Reads keep the
+        // request's own checks. The approved card's own change is the person's yes, so it isn't narrowed again. Only
+        // work an agent hands on, on the gateway's token, is narrowed: the agent the person's own app hands their
+        // request to acts on all of it.
+        HandedClaim.Value handedIn = hop.handedIn();
+        boolean handsOn = type == CapabilityType.SKILL && hop.sealOutcome() != null
+                && hop.sealOutcome().outcome() == SealOutcome.Outcome.CARRIED;
+        List<HandedValues.Value> handable = handedIn != null || handsOn ? handable(spec, envelope, kinds) : List.of();
+        Set<Integer> mayUse = handedIn == null ? null
+                : handedIn.of() == handable.size() ? Set.copyOf(handedIn.ids()) : Set.of();
+        if (mayUse != null && !off.off() && !byCard && !handover && (changes || sends || unknownSkill)) {
+            off = narrowed(mayUse, uses(hop, label, broken, sends, called, handable, envelope, kinds), words);
+        }
+        // Build order step 90: once the request has read outside content, a reviewed change or send has every value it
+        // passes on that the request lacks typed again on its card, not only how many or who gets it: outside content
+        // can carry instructions that aren't the person's. Message text and search words keep their own checks (build
+        // order step 86). Values that can't all be typed again can't be confirmed, so the step is refused. M22's path
+        // for a step that needs no card is never open to such a request.
+        boolean outsideAsks = outsideRead && label != null && !broken && type == CapabilityType.TOOL
+                && (changes || sends) && !byCard && !off.off();
+        MessageScanner.Retypes outside = outsideAsks ? messageScanner.retypes(outsideInputs(label, hop.arguments()),
+                kinds, outsideHave(spec, envelope, kinds)) : MessageScanner.Retypes.NONE;
+        if (outsideAsks && !outside.typable()) {
+            off = OffTask.off(words.reason(ReasonCode.OUTSIDE_CANT_RETYPE));
+            outside = MessageScanner.Retypes.NONE; // a refused step asks for nothing to be typed
+        }
+        // Build order step 90: what a handover carries on: the request's values its message names, within what the
+        // work handed to this agent carried. A message too large to read for sure carries nothing.
+        HandedClaim.Value handedOut = null;
+        if (handsOn) {
+            Set<Integer> carries = HandedValues.named(hop.arguments(), handable);
+            Set<Integer> kept = new TreeSet<>(carries == null ? Set.of() : carries);
+            if (mayUse != null) {
+                kept.retainAll(mayUse);
+            }
+            handedOut = new HandedClaim.Value(handable.size(), List.copyOf(kept));
+        }
+
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing. Build order step 87: what it
         // would pass on is typed again on its card, every value of it; inputs too large or too deeply encoded to check,
         // or values that can't all be typed again, are refused.
@@ -955,7 +1025,8 @@ public class IntentFactsService {
                 changes && spec.mode() == TaskMode.WRITE && !byCard, sends && !byCard, scan, unlabelledValue,
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
-                notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed, byCard);
+                notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed, byCard,
+                outside, mayUse, handedOut);
     }
 
     /**
@@ -1294,6 +1365,114 @@ public class IntentFactsService {
                 spec.mode() == TaskMode.WRITE);
     }
 
+    // ── Each hop narrowed, and outside content (build order step 90) ─────────────────────────────────────────
+
+    /** The request's values that work handed on may carry, in the order both sides of a handover work out alike. */
+    private static List<HandedValues.Value> handable(TaskSpec spec, TaskEnvelope envelope, DoorKinds kinds) {
+        return HandedValues.of(spec, kinds, resolveRecipient(spec.recipient(), envelope, kinds), ownEmail(envelope));
+    }
+
+    /** The person's own email address, or null. */
+    private static String ownEmail(TaskEnvelope envelope) {
+        return envelope != null && envelope.owner() != null ? envelope.owner().email() : null;
+    }
+
+    /**
+     * Build order step 90: a change or a send by an agent whose work was handed to it uses only the request's values
+     * that work carried; with none, the agent may only read.
+     *
+     * @param uses the places of the request's values the step uses (-1 for a value the work can't carry), or null when
+     *             that can't be told
+     */
+    private static OffTask narrowed(Set<Integer> mayUse, Set<Integer> uses, Wording words) {
+        if (mayUse.isEmpty()) {
+            return OffTask.off(words.reason(ReasonCode.HANDED_READS_ONLY));
+        }
+        if (uses == null || !mayUse.containsAll(uses)) {
+            return OffTask.off(words.reason(ReasonCode.HANDED_NOT_CARRIED));
+        }
+        return OffTask.ON;
+    }
+
+    /**
+     * The places in the request's list of the values a change or a send uses: a reviewed tool's targets and who it
+     * sends to (unless that is the person themself); for a step nobody reviewed, or a message for another agent, every
+     * value of the request its inputs name. -1 stands for a value the work can't carry; null when the inputs hold too
+     * much to tell.
+     */
+    private static Set<Integer> uses(Hop hop, ToolLabel label, boolean broken, boolean sends,
+                                     Map<String, String> called, List<HandedValues.Value> handable,
+                                     TaskEnvelope envelope, DoorKinds kinds) {
+        if (label == null || broken || hop.capabilityType() != CapabilityType.TOOL) {
+            return HandedValues.named(hop.arguments(), handable);
+        }
+        Set<Integer> out = new TreeSet<>();
+        for (String key : called.keySet()) {
+            out.add(HandedValues.place(handable, HandedValues.targetKey(key)));
+        }
+        if (sends && label.recipientArg() != null) {
+            String to = resolveRecipient(label.recipient(hop.arguments()).orElse(null), envelope, kinds);
+            String own = ownEmail(envelope);
+            if (to != null && (own == null || own.isBlank() || !kinds.same(DoorKinds.RECIPIENT, to, own))) {
+                out.add(HandedValues.place(handable, HandedValues.recipientKey(to)));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The inputs of a change or a send whose values are typed again once the request has read outside content: all but
+     * the one its card already asks for (how many, or who gets it), and its message and search words, which keep the
+     * checks of their own (build order step 86).
+     */
+    private static Map<String, Object> outsideInputs(ToolLabel label, Map<String, Object> args) {
+        Map<String, Object> out = new LinkedHashMap<>(args == null ? Map.of() : args);
+        String single = label.effect() == ToolEffect.WRITE ? label.quantityArg()
+                : label.effect() == ToolEffect.SEND ? label.recipientArg() : null;
+        if (single != null) {
+            out.remove(single);
+        }
+        label.inputsWith(LabelRole.PAYLOAD).forEach(out::remove);
+        label.inputsWith(LabelRole.QUERY).forEach(out::remove);
+        return out;
+    }
+
+    /**
+     * What the request holds, for the values typed again once it has read outside content: its values, and each asked
+     * part's new values, group, date and recipients. A value named only in an earlier message isn't one of them.
+     */
+    private static MessageScanner.RequestValues outsideHave(TaskSpec spec, TaskEnvelope envelope, DoorKinds kinds) {
+        MessageScanner.RequestValues base = requestValues(spec, envelope, kinds);
+        List<String> values = new ArrayList<>(base.values());
+        for (Clause c : spec.clauses() == null ? List.<Clause>of() : spec.clauses()) {
+            if (c == null || !c.asked()) {
+                continue;
+            }
+            if (c.newValues() != null) {
+                c.newValues().stream().filter(Objects::nonNull).map(Clause.NewValue::value).forEach(values::add);
+            }
+            for (TaskSlot slot : java.util.Arrays.asList(c.audience(), c.date())) {
+                if (slot != null) {
+                    values.add(slot.value());
+                }
+            }
+            if (c.recipients() != null) {
+                c.recipients().stream().filter(Objects::nonNull).map(TaskSlot::value).forEach(values::add);
+            }
+        }
+        return new MessageScanner.RequestValues(values, base.recipient(), base.ownEmail(), base.ceilings(),
+                base.changes());
+    }
+
+    /** Where outside content came from, as the records keep it: the capability's name, cut to the fact's length. */
+    private static String sourceFact(String source) {
+        String s = source == null ? "" : source.strip();
+        if (s.isEmpty()) {
+            return IntentFacts.Values.NO_SOURCE;
+        }
+        return s.length() <= IntentFacts.Values.MAX_SOURCE ? s : s.substring(0, IntentFacts.Values.MAX_SOURCE);
+    }
+
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
     private Map<String, Object> validFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, Reading s,
                                            int loopCount, int step, long allowance, boolean open, boolean fallback,
@@ -1338,8 +1517,18 @@ public class IntentFactsService {
         facts.put(IntentFacts.ADD_OFFERED, addOffered);
         facts.put(IntentFacts.HANDOVER, s.handover());
         facts.put(IntentFacts.HANDOVER_ASK, s.handoverAsk()); // build order step 87
-        hop.noteRetypes(s.handover() || s.unlabelledValue() ? List.of() : s.retypes().values());
         facts.put(IntentFacts.HANDOVER_VALUES, s.carried().carried());
+        // Build order step 90: where outside content came from, and what each hop carries of the request's values.
+        facts.put(IntentFacts.OUTSIDE_CONTENT_SOURCE, state.outsideContentRead()
+                ? state.outsideContentSource().map(IntentFactsService::sourceFact).orElse(IntentFacts.Values.NO_SOURCE)
+                : IntentFacts.Values.NO_SOURCE);
+        facts.put(IntentFacts.PLANTED_INSTRUCTIONS, state.plantedInstructions());
+        // The change or send the person approved on its card is their yes, so it isn't narrowed (build order step 89).
+        boolean narrowed = s.mayUse() != null && !s.byCard();
+        facts.put(IntentFacts.NARROWED, narrowed);
+        facts.put(IntentFacts.NARROWED_VALUES, (long) (narrowed ? s.mayUse().size() : 0));
+        facts.put(IntentFacts.HANDS_ON, s.handedOut() != null);
+        facts.put(IntentFacts.HANDOVER_CARRIES, (long) (s.handedOut() != null ? s.handedOut().ids().size() : 0));
         facts.put(IntentFacts.UNLABELLED_VALUE, s.unlabelledValue());
         facts.put(IntentFacts.INPUT_NOT_ALLOWED, !s.notAllowed().isEmpty()); // build order step 83
         facts.put(IntentFacts.UNCOVERED_INPUT, !s.uncovered().isEmpty()); // build order step 83, rule 45
@@ -1371,7 +1560,7 @@ public class IntentFactsService {
             TrustMarks m = marks;
             Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, fallback,
                     named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words,
-                    kinds, answers, limits.openRoom(), card);
+                    kinds, answers, limits.openRoom(), card, state.outsideContentRead());
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
             return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, loops, step, allowance, open,
                     fallback, words));
@@ -1408,10 +1597,10 @@ public class IntentFactsService {
         Map<String, String> named = named(spec, kinds);
         Wording words = wordsFor(tenant, envelope);
         // A test run is the request's first step: nobody has answered anything about values to add yet.
+        TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
                 fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, AddAnswers.NONE, limits.openRoom(),
-                null);
-        TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
+                null, state.outsideContentRead());
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, 1, 1,
                 limits.allowance(namedCount(spec, kinds), 0), open, fallback, words);
     }

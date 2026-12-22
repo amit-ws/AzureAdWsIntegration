@@ -37,6 +37,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.model.HandedClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -692,6 +693,7 @@ public class FrontDoorTaskBinder {
             hop.setCarriedToken(carriedToken(raw));
             log.info("Seal: task {} carried on '{}'", taskId, hop.publicName());
             readApproval(hop, raw.get(ApprovalClaim.NAME));
+            readHanded(hop, raw.containsKey(HandedClaim.NAME), raw.get(HandedClaim.NAME));
         } catch (RuntimeException e) {
             hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MALFORMED, e.getClass().getSimpleName()));
             log.warn("Seal: could not read the task from the caller's token ({})", e.getClass().getSimpleName());
@@ -716,6 +718,24 @@ public class FrontDoorTaskBinder {
         }
         hop.setCarriedApproval(approval.get());
         log.info("Seal: approved run {} carried on '{}'", approval.get().ref(), hop.publicName());
+    }
+
+    /**
+     * Build order step 90: what the work handed to a step's agent carries of the request's values, when its token is
+     * one the gateway issued for a handover. Read only here, after the task it was sealed with is carried. One that
+     * isn't exactly its shape can only come from a bug: it carries nothing, so the agent may only read, which never
+     * widens what it may do.
+     */
+    private static void readHanded(Hop hop, boolean present, Object claim) {
+        if (!present) {
+            return;
+        }
+        Optional<HandedClaim.Value> handed = HandedClaim.fromClaim(claim);
+        if (handed.isEmpty()) {
+            log.warn("Seal: what was handed on in the gateway's token on '{}' isn't well-formed; it may only read",
+                    hop.publicName());
+        }
+        hop.setHandedIn(handed.orElse(HandedClaim.Value.READS_ONLY));
     }
 
     /**

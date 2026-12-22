@@ -196,6 +196,14 @@ final class BuiltInRecognizers {
         return out;
     }
 
+    /**
+     * Build order step 90: whether a text carries prompt-injection markers, as the built-in recognizer finds them. The
+     * same check the classifier runs, for a caller that needs the answer on the request thread.
+     */
+    public static boolean injectionIn(String text) {
+        return text != null && !text.isEmpty() && INJECTION.matcher(text).find();
+    }
+
     private static List<Recognition> injection(String text) {
         List<Recognition> out = new ArrayList<>();
         Matcher m = INJECTION.matcher(text);

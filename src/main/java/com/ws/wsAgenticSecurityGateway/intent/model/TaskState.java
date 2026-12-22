@@ -31,6 +31,7 @@ public final class TaskState {
     private volatile Instant evictAt;
     private final AtomicBoolean outsideContentRead;
     private final AtomicReference<String> outsideContentSource = new AtomicReference<>();
+    private final AtomicBoolean plantedInstructions = new AtomicBoolean();
     private final ConcurrentHashMap<String, AtomicInteger> sentCounts = new ConcurrentHashMap<>();
     /**
      * The values the person added to this request (build order step 69), by their identity in it, as this gateway last
@@ -103,6 +104,21 @@ public final class TaskState {
         if (source != null) {
             outsideContentSource.compareAndSet(null, source);
         }
+    }
+
+    /**
+     * Build order step 90: records that a step's answer carried planted instructions, as the response scanner found
+     * them. The task then counts as having read outside content, whatever the step's tool is; this can only be
+     * switched on, and the first source is kept.
+     */
+    public void markPlantedInstructions(String source) {
+        plantedInstructions.set(true);
+        markOutsideContentRead(source);
+    }
+
+    /** Whether a step's answer in this task carried planted instructions (build order step 90). */
+    public boolean plantedInstructions() {
+        return plantedInstructions.get();
     }
 
     /**

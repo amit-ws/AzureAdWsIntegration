@@ -1064,18 +1064,20 @@ class ApprovalServiceTest {
 
     @Test
     @DisplayName("Build order step 75: an order for a company the person named only in an earlier message restates it, "
-            + "first on its card (before any other warning), in the door's words")
+            + "first on its card, in the door's words; since build order step 90 the outside-content note is the "
+            + "card's banner, not a warning")
     void earlierValueOnTheCard() {
         cardWords("advisor", TENANT);
         orderRequestWithEarlier("TSLA");
+        state.markOutsideContentRead("alphavantage_NEWS_SENTIMENT");
         hold(ORDER, new HashMap<>(Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10)), ORDER_SCHEMA,
                 facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.EARLIER_VALUE,
                         IntentFacts.OUTSIDE_CONTENT_READ), chain("advisor", true), false, AGENT_ID,
                 "intent-confirm-order");
-        List<?> warned = (List<?>) onlyCard().get("warnings");
-        assertThat(warned).hasSize(2).first().isEqualTo("You named TSLA in an earlier message, not in this one. Check "
-                + "this is the company you mean.");
-        assertThat((String) warned.get(1)).doesNotContain("earlier message");
+        Map<String, Object> card = onlyCard();
+        assertThat((List<?>) card.get("warnings")).singleElement().isEqualTo("You named TSLA in an earlier message, "
+                + "not in this one. Check this is the company you mean.");
+        assertThat((String) card.get("outside")).contains("outside content").doesNotContain("earlier message");
     }
 
     @Test
@@ -1872,7 +1874,9 @@ class ApprovalServiceTest {
                 .get("approvals")).get(0);
         assertThat(card).containsEntry("title", "Confirm this order")
                 .containsEntry("retype", Map.of("field", "quantity", "what", "quantity", "because", "outside"));
-        assertThat((List<?>) card.get("warnings")).anySatisfy(w -> assertThat((String) w).contains("outside content"));
+        // Build order step 90: the note is the card's banner, said once, not one of its warnings.
+        assertThat((String) card.get("outside")).contains("outside content");
+        assertThat((List<?>) card.get("warnings")).noneSatisfy(w -> assertThat((String) w).contains("outside content"));
     }
 
     @Test

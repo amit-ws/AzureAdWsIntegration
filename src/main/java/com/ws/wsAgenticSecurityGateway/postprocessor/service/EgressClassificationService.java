@@ -44,6 +44,22 @@ public class EgressClassificationService {
     }
 
     /**
+     * Build order step 90: whether a response carries planted instructions, as this scanner's built-in check finds
+     * them, worked out on the request thread so the person's request counts as having read outside content before the
+     * agent sees the answer. Stores nothing; the classification row is still written by {@link #classifyAsync}.
+     * Never throws: a text that can't be checked counts as carrying them, so the request is never checked as if it
+     * had read none.
+     */
+    public boolean plantedInstructions(String responseText) {
+        try {
+            return EgressClassifier.injectionIn(responseText);
+        } catch (RuntimeException | StackOverflowError e) {
+            log.warn("Planted-instruction check failed ({}); counted as found", e.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    /**
      * Classify one response hop asynchronously and persist its classification row. Reuses the audit executor so it
      * stays off the request thread (which is why the tenant rides on {@link EgressContext}, not TenantContext).
      */

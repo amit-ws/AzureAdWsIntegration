@@ -105,6 +105,21 @@ public enum ReasonCode {
      * doesn't have and that wasn't typed again on that card.
      */
     NOT_ON_APPROVED_CARD(Group.OUTSIDE, "this step uses a value that wasn't on the card you approved"),
+    /**
+     * Build order step 90: a change or a send by an agent whose work was handed to it, when that work named none of
+     * the request's values: the agent may only read.
+     */
+    HANDED_READS_ONLY(Group.OUTSIDE, "the work handed to this agent didn't name any value of your request, so it may "
+            + "only read"),
+    /** Build order step 90: a change or a send using a value of the request that the work handed to its agent lacks. */
+    HANDED_NOT_CARRIED(Group.OUTSIDE, "this step uses a value of your request that the work handed to this agent "
+            + "didn't name"),
+    /**
+     * Build order step 90: after the request read outside content, a change or a send passing on a value the request
+     * lacks that can't be typed again on its card to confirm it.
+     */
+    OUTSIDE_CANT_RETYPE(Group.OUTSIDE, "after outside content was read, every value this step passes on that your "
+            + "request doesn't have must be typed again, and one of them can't be"),
     /** A send in a request that didn't ask for one. */
     SEND_NOT_ASKED(Group.OUTSIDE, "your request didn't ask to send anything"),
     /** A tool nobody can rely on ({tool} says why) in a request that didn't ask to send anything. */

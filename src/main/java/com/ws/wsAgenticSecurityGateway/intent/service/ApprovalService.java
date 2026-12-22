@@ -1094,6 +1094,7 @@ public class ApprovalService {
         earlierWarning(earlierNamed(task, shown, task != null ? kindsOf(task) : null), said, warned);
         unmatchedWarning(task, said, warned);
         card.put("warnings", warned);
+        card.put("outside", outsideBanner(env, said)); // build order step 90
         card.put("answers", List.of("approve", "reject"));
         card.put("canRun", true);
         card.put("note", null);
@@ -1779,6 +1780,8 @@ public class ApprovalService {
             }
         }
         card.put("warnings", warned);
+        // Build order step 90: a card asked for after the assistant read outside content says so first, as a banner.
+        card.put("outside", outsideBanner(env, said));
         Map<String, Object> retype = null;
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
             retype = new LinkedHashMap<>();
@@ -2220,6 +2223,16 @@ public class ApprovalService {
         return "Nobody has said what the input '" + input + "' is for. This step gives it: " + shown;
     }
 
+    /**
+     * Build order step 90: the banner on a card asked for after the assistant read outside content, in the door's
+     * words; null for any other card. Such a card also asks the person to type again every value it passes on that the
+     * request lacks.
+     */
+    static String outsideBanner(HoldEnvelope env, Wording w) {
+        HoldEnvelope.Flags f = env != null ? env.flags() : null;
+        return f != null && f.outsideContent() ? w.text(WordingKey.CARD_OUTSIDE_CONTENT) : null;
+    }
+
     private static List<String> warnings(HoldEnvelope env, boolean question, Wording w) {
         List<String> out = new ArrayList<>();
         HoldEnvelope.Flags f = env.flags();
@@ -2228,9 +2241,6 @@ public class ApprovalService {
         }
         if (f.pastedValue()) {
             out.add(w.text(WordingKey.CARD_PASTED_VALUE)); // build order step 74
-        }
-        if (f.outsideContent()) {
-            out.add(w.text(WordingKey.CARD_OUTSIDE_CONTENT));
         }
         if (f.fallback()) {
             out.add("Your request couldn't be read with confidence, so this needs your confirmation.");

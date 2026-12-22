@@ -80,7 +80,8 @@ class IntentFactContractTest {
             Map.entry(19, "6c72b341fcd778e4c69a41a3498464b42a55cd51d27fe15d171606cfbe40abef"),
             Map.entry(20, "672c1b278b1398acd5ee9abfd56e1b91631010000a2bdf76b7196507bf8e8148"),
             Map.entry(21, "de265ad4939f3e27e7c8ee76109b37243abbe27574a2f85a2f3077e425a7b4eb"),
-            Map.entry(22, "9371048967782231f8c025032184924d049b570891b3be2a13c486b94fac4b54"));
+            Map.entry(22, "9371048967782231f8c025032184924d049b570891b3be2a13c486b94fac4b54"),
+            Map.entry(23, "e2f71d64255bf0a96d27d26d67107436927adb34f618776cf4825ce204504e13"));
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -627,7 +628,8 @@ class IntentFactContractTest {
                     "intentAnySend", "intentLoop", "intentBudgetReached", "intentBudgetQuestionPending",
                     "intentOutsideContentRead", "intentHandover", "intentUnlabelledValue", "intentToolChanged",
                     "intentQuestionOrCondition", "intentAddOffered", "intentPastedValue", "intentEarlierValue",
-                    "intentUncoveredInput", "intentInputNotAllowed", "intentFreeTextValue", "intentHandoverAsk")) {
+                    "intentUncoveredInput", "intentInputNotAllowed", "intentFreeTextValue", "intentHandoverAsk",
+                    "intentPlantedInstructions", "intentNarrowed", "intentHandsOn")) {
                 f.put(b, false);
             }
             f.put("intentEffect", "READ");
@@ -637,6 +639,9 @@ class IntentFactContractTest {
             f.put("intentStepAllowance", 30L);
             f.put("intentOpenTargetsUsed", 0L);
             f.put("intentHandoverValues", "none");
+            f.put("intentOutsideContentSource", "none"); // build order step 90
+            f.put("intentNarrowedValues", 0L);
+            f.put("intentHandoverCarries", 0L);
             f.put("intentTaskValid", true);
             return f;
         }

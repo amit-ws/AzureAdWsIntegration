@@ -480,6 +480,47 @@ final class RunTexts {
                 : "It used a value the person named only in an earlier message of the chat.";
     }
 
+    /**
+     * Build order step 90: a step that came after its request read outside content, from where, and whether planted
+     * instructions were found; a change or a send then had every value it passes on that the request lacks typed again
+     * on its card. Null for a step before any.
+     */
+    static String outside(boolean read, String source, boolean planted, String effect) {
+        if (!read) {
+            return null;
+        }
+        String from = source != null ? "first from " + source : "the gateway can't tell from which step (its state "
+                + "of the request was lost, so the request counts as having read it)";
+        String said = planted
+                ? "Planted instructions were found in an answer in this request, so it counts as having read outside "
+                + "content (" + from + ")."
+                : "It came after the request read outside content, " + from + ".";
+        return "WRITE".equals(effect) || "SEND".equals(effect)
+                ? said + " Every value it passes on that the request doesn't have is typed again on its card." : said;
+    }
+
+    /**
+     * Build order step 90: what a hop carried of the request's values: for a step whose agent got its work from a
+     * handover, how many of them that work carried (none: it may only read); for work an agent handed on that ran, how
+     * many it carries on. Null for a step that is neither.
+     */
+    static String handed(boolean handsOn, String decision, int carries, boolean narrowed, int narrowedValues) {
+        List<String> parts = new ArrayList<>();
+        if (narrowed) {
+            parts.add(narrowedValues == 0
+                    ? "Its agent's work was handed to it naming none of the request's values, so it may only read."
+                    : "Its agent's work was handed to it with " + count(narrowedValues, "value") + " of the request; "
+                    + "its changes and sends may use only those.");
+        }
+        if (handsOn && "ALLOW".equals(decision)) {
+            parts.add(carries == 0
+                    ? "It hands work on naming none of the request's values, so the other agent may only read."
+                    : "It hands on " + count(carries, "value") + " of the request; the other agent's changes and sends "
+                    + "may use only those.");
+        }
+        return parts.isEmpty() ? null : String.join(" ", parts);
+    }
+
     /** Build order step 75: the values a request kept from the person's earlier messages, in a line. */
     static String earlierLine(List<String> values) {
         return "From the person's earlier messages in the chat: " + String.join(", ", values) + ". Kept as context "

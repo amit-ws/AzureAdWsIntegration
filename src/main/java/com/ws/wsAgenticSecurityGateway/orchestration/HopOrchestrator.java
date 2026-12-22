@@ -1141,6 +1141,23 @@ public class HopOrchestrator {
         }
     }
 
+    /**
+     * Build order step 90: the response scanner reads a step's answer for planted instructions before the agent gets
+     * it, a tool's reported failure too (its words reach the agent as well). Found, the step's request counts as having
+     * read outside content from the moment the step is settled, whatever its tool is. Only for a step of a request.
+     */
+    private void notePlantedInstructions(Hop hop, CapabilityResult result) {
+        if (hop == null || result == null || hop.taskRef() == null || egressClassificationService == null) {
+            return;
+        }
+        String text = result.fullText() != null && !result.fullText().isEmpty() ? result.fullText() : result.summary();
+        if (egressClassificationService.plantedInstructions(text)) {
+            hop.markPlantedInstructions();
+            log.warn("Intent: planted instructions found in the answer of '{}'; its request now counts as having read "
+                    + "outside content", hop.publicName());
+        }
+    }
+
     /** After a hop, whatever its outcome: keeps the counts of a sent step, gives back those of one that wasn't. */
     private void finishIntent(Hop hop) {
         IntentFactsService facts = intentFactsService;
@@ -1282,6 +1299,7 @@ public class HopOrchestrator {
                             String serverName, String consumer, String capabilityType,
                             UUID consumerAgentId, UUID descriptorServerId, Principal rootPrincipal,
                             CapabilityResult result) {
+        notePlantedInstructions(hop, result);
         if (result == null || result.error()) {
             return;
         }

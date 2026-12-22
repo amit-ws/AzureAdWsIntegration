@@ -132,6 +132,18 @@ public final class RunSteps {
         private boolean pastedValue;
         /** Build order step 75: the step used a value the person named only in an earlier message of the chat. */
         private boolean earlierValue;
+        /** Build order step 90: the step came after its request read outside content. */
+        private boolean outsideRead;
+        /** Build order step 90: the step that first brought outside content in, by its capability's name, or null. */
+        private String outsideSource;
+        /** Build order step 90: an answer in the request carried planted instructions, as the scanner found them. */
+        private boolean planted;
+        /** Build order step 90: the step's agent got its work from a handover, which carried this many values. */
+        private boolean narrowed;
+        private int narrowedValues;
+        /** Build order step 90: the step hands work on to another agent, and how many of the request's values. */
+        private boolean handsOn;
+        private int handoverCarries;
         private String holdEnd;
         /** The full reference of the card the step was held on, to find the person's answer by. */
         private String holdId;
@@ -182,6 +194,20 @@ public final class RunSteps {
          * chat, as the step's own check recorded it.
          */
         public boolean earlierValue() { return earlierValue; }
+        /** Build order step 90: whether the step came after its request read outside content. */
+        public boolean outsideRead() { return outsideRead; }
+        /** Build order step 90: the step that first brought outside content in (its capability's name), or null. */
+        public String outsideSource() { return outsideSource; }
+        /** Build order step 90: whether an answer in the request carried planted instructions. */
+        public boolean planted() { return planted; }
+        /** Build order step 90: whether the step's agent got its work from a handover, which narrows it. */
+        public boolean narrowed() { return narrowed; }
+        /** Build order step 90: how many of the request's values that handover carried (0: it may only read). */
+        public int narrowedValues() { return narrowedValues; }
+        /** Build order step 90: whether the step hands work on to another agent, its token listing what it carries. */
+        public boolean handsOn() { return handsOn; }
+        /** Build order step 90: how many of the request's values the step, a handover, carries on. */
+        public int handoverCarries() { return handoverCarries; }
         /** How a held step ended without an answer on its own records: "expired" or "withdrawn"; null otherwise.
          *  Shown only; not part of the compared contract. */
         public String holdEnd() { return holdEnd; }
@@ -245,6 +271,18 @@ public final class RunSteps {
                         && attrs.get("intentPastedValue").booleanValue(); // build order step 74
                 s.earlierValue = attrs.path("intentEarlierValue").isBoolean()
                         && attrs.get("intentEarlierValue").booleanValue(); // build order step 75
+                // Build order step 90: outside content, and what each hop carried. Only what the records hold.
+                s.outsideRead = attrs.path("intentOutsideContentRead").asBoolean(false)
+                        && attrs.path("intentOutsideContentRead").isBoolean();
+                String source = cut(textOf(attrs.get("intentOutsideContentSource")), 200);
+                s.outsideSource = s.outsideRead && source != null && !source.isBlank() && !"none".equals(source)
+                        ? source : null;
+                s.planted = attrs.path("intentPlantedInstructions").isBoolean()
+                        && attrs.get("intentPlantedInstructions").booleanValue();
+                s.narrowed = attrs.path("intentNarrowed").isBoolean() && attrs.get("intentNarrowed").booleanValue();
+                s.narrowedValues = s.narrowed ? count(attrs.get("intentNarrowedValues")) : 0;
+                s.handsOn = attrs.path("intentHandsOn").isBoolean() && attrs.get("intentHandsOn").booleanValue();
+                s.handoverCarries = s.handsOn ? count(attrs.get("intentHandoverCarries")) : 0;
             }
         }
         return s;
@@ -602,6 +640,12 @@ public final class RunSteps {
         }
         String v = value.strip().toUpperCase(Locale.ROOT);
         return EFFECTS.contains(v) ? v : null;
+    }
+
+    /** A count the records hold, from 0 up to the most a request lists; 0 for anything else. */
+    private static int count(JsonNode n) {
+        return n != null && n.canConvertToInt() && n.isIntegralNumber() && n.intValue() >= 0 && n.intValue() <= 64
+                ? n.intValue() : 0;
     }
 
     /** What a step may be recorded as doing. */
