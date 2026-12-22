@@ -156,6 +156,9 @@ public final class IntentValueCatalog {
                 "How many of the values the step acts on came back in an earlier read of the request, in a field the "
                         + "system writes, instead of from the person's words (0 when it uses only what the request "
                         + "names)."));
+        e.add(yesNo(IntentFacts.ANSWER_HELD, "The step reads something that came back in an earlier answer of the "
+                + "request, not from the person's words. It runs, and its answer waits for the person unless what the "
+                + "system wrote in it names them or someone the request is about."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));
         e.add(new Entry(IntentFacts.LOOP_COUNT, NUMBER, List.of(),
                 "How many times this assistant has tried this exact call, this time included."));

@@ -20,6 +20,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
@@ -112,6 +114,14 @@ public class FrontDoorTaskBinder {
      * pack has in force. Without the store (tests that leave it out) a door has none, so nothing is read.
      */
     private volatile PackStore packs;
+
+    /** Build order step 98: the tenant's directory tools, which find a recipient the person wrote as a name. */
+    private volatile com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers;
+
+    @Autowired(required = false)
+    public void setResolvers(com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers) {
+        this.resolvers = resolvers;
+    }
 
     @Autowired(required = false)
     public void setPackStore(PackStore packs) {
@@ -233,6 +243,31 @@ public class FrontDoorTaskBinder {
     static final int MOST_EARLIER_MESSAGES = 5;
     /** The most earlier values a request keeps (build order step 75). */
     static final int MOST_EARLIER_VALUES = 10;
+
+    /**
+     * Build order step 98: a send's recipient the person wrote as a name ("the finance team"), found through one of the
+     * tenant's directory tools, becomes the recipient of each send part that has none, in the place of the name in
+     * their words: sealed into the request, it counts as named and shows before any send. The request is unchanged
+     * when there's no such name, every send part has a recipient, or nothing is found. Never throws.
+     */
+    private TaskSpec foundRecipient(String tenant, TaskSlot name, TaskSpec spec, DoorKinds kinds) {
+        com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers r = resolvers;
+        if (r == null || name == null || spec == null || spec.clauses() == null || spec.clauses().stream().noneMatch(
+                c -> c != null && c.effect() == Clause.Effect.SEND
+                        && (c.recipients() == null || c.recipients().isEmpty()))) {
+            return spec;
+        }
+        try {
+            return r.resolve(tenant, name.value(), kinds, MDC.get("correlationId"))
+                    .map(f -> spec.withFoundRecipient(name.value(),
+                            new TaskSlot(f.address(), name.start(), name.end())))
+                    .orElse(spec);
+        } catch (RuntimeException e) {
+            log.warn("Intent: a recipient written as a name couldn't be found ({}); the request keeps none",
+                    e.getClass().getSimpleName());
+            return spec;
+        }
+    }
 
     /**
      * Build order step 75: the values the person typed in their earlier messages of this conversation at this door, made
@@ -430,6 +465,8 @@ public class FrontDoorTaskBinder {
                     && captured.spec().capture().method() != CaptureMethod.FALLBACK;
             TaskSpec spec = conversation != null && read ? captured.spec().withEarlier(earlierValues(tenant, sub, idp,
                     azp, conversation, sentAt, words.turnId(), captured.spec(), doorKinds)) : captured.spec();
+            // Build order step 98: a send's recipient the person wrote as a name, found through a directory tool.
+            spec = read ? foundRecipient(tenant, captured.recipientName(), spec, doorKinds) : spec;
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
                     spec, traceHint, capturedIn == IntentMode.WATCH,

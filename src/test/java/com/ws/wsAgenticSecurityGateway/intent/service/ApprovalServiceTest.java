@@ -843,7 +843,8 @@ class ApprovalServiceTest {
 
         rows.clear();
         quoteHold();
-        assertThat(onlyCard()).containsEntry("message", null).containsEntry("retypeValues", null);
+        assertThat(onlyCard()).containsEntry("message", null).containsEntry("retypeValues", null)
+                .containsEntry("answerHeld", null);
     }
 
     @Test
@@ -936,6 +937,110 @@ class ApprovalServiceTest {
         assertThat(service.approve(person, partway.toString(), null, retypedRight(), Instant.now()).status())
                 .isEqualTo(200);
         verify(results, times(1)).keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+    }
+
+    // ── Build order step 98: a read's answer that waits for the person ────────────────────────────────────
+
+    /** A read of a value from an earlier answer that ran, its answer held for the person. */
+    private UUID heldAnswer(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results) {
+        return heldAnswer(results, false);
+    }
+
+    private UUID heldAnswer(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results,
+                            boolean ownCredentials) {
+        holds.setResultStore(results);
+        Map<String, Object> args = new HashMap<>(Map.of("symbol", "GM"));
+        Hop h = hop(CapabilityType.TOOL, QUOTE, args);
+        PolicyEvaluationRequest pdp = PolicyEvaluationRequest.builder().agentName("advisor").action("toolCall")
+                .resourceType("Tool").resourceName(QUOTE).serverName("alphavantage").arguments(args)
+                .actChain(chain("advisor", true).toClaim()).customAttributes(facts("READ")).build();
+        HoldOutcome o = holds.holdAnswer(new HoldRequest(h, chain("advisor", true), TENANT, "MCP", AGENT_ID,
+                "session-1", "corr-held", "advisor", pdp, PolicyEvaluationResult.allow(Set.of("permit"), 1L), 3,
+                ownCredentials, QUOTE_SCHEMA), new CapabilityResult(false, "GM: 40 shares", 1, "text", List.of(),
+                "GM: 40 shares", false, Map.of("symbol", "GM")), List.of("GM")).orElseThrow();
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        return o.holdId();
+    }
+
+    private com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore keptHeld(boolean releases) {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        when(results.keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(true);
+        when(results.release(any(), any(), any(), any())).thenReturn(releases);
+        service.setResultStore(results);
+        return results;
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a held answer waits on its own card; approving it runs nothing and releases "
+            + "the kept answer to finish the request with, once; a second answer finds the card done")
+    void answerReleased() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results = keptHeld(true);
+        UUID id = heldAnswer(results);
+        assertThat(onlyCard()).containsEntry("id", id.toString())
+                .containsEntry("title", "This answer waits for you: what it read came from an earlier answer, not "
+                        + "your words")
+                .containsEntry("retypeValues", null).containsEntry("answerHeld", true).containsEntry("canRun", true)
+                .containsEntry("note", null).containsEntry("label", "Waiting for you");
+        ApprovalService.Reply r = service.approve(person, id.toString(), null, List.of(), Instant.now());
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "done").containsEntry("message", ApprovalService.RELEASED)
+                .containsEntry("result", null);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        verify(results, times(1)).release(eq(id), any(), eq(TENANT), any());
+        assertThat(store.verify(id).hold().status()).isEqualTo(HoldStatus.DONE);
+        assertThat(service.approve(person, id.toString(), null, List.of(), Instant.now()).status())
+                .isNotEqualTo(200);
+        verify(results, times(1)).release(any(), any(), any(), any());
+        assertThat(recentOf(id)).containsEntry("label", "Released").containsEntry("message",
+                "You released it. The assistant gets it once, when it finishes your request.");
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a held answer can be released even when its read couldn't run again from here "
+            + "(it used the assistant's own sign-in): releasing runs nothing")
+    void answerReleasedOwnSignIn() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results = keptHeld(true);
+        UUID id = heldAnswer(results, true);
+        assertThat(onlyCard()).containsEntry("canRun", true).containsEntry("note", null);
+        assertThat(service.approve(person, id.toString(), null, List.of(), Instant.now()).body())
+                .containsEntry("outcome", "done").containsEntry("message", ApprovalService.RELEASED);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> recentOf(UUID id) {
+        return ((List<Map<String, Object>>) service.list(person, Instant.now()).body().get("recent")).stream()
+                .filter(m -> id.toString().equals(m.get("id"))).findFirst().orElseThrow();
+    }
+
+    @Test
+    @DisplayName("Build order step 98: declining a held answer says the assistant won't get it (the read already ran), "
+            + "and the card reads as not released; nothing is released")
+    void answerDeclined() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results = keptHeld(true);
+        UUID id = heldAnswer(results);
+        ApprovalService.Reply r = service.decline(person, id.toString(), Instant.now());
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "declined").containsEntry("message", ApprovalService.NOT_GIVEN);
+        verify(results, never()).release(any(), any(), any(), any());
+        assertThat(recentOf(id)).containsEntry("label", "Not released").containsEntry("message",
+                "You declined it. The assistant won't get this answer.");
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a held answer that can't be released any more is said so, and the card ends "
+            + "as not done; nothing runs")
+    void answerNotReleased() {
+        UUID id = heldAnswer(keptHeld(false));
+        ApprovalService.Reply r = service.approve(person, id.toString(), null, List.of(), Instant.now());
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "failed").containsEntry("message",
+                ApprovalService.NOT_RELEASED);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+        assertThat(store.verify(id).hold().status()).isEqualTo(HoldStatus.FAILED);
+        assertThat(recentOf(id)).containsEntry("label", "Couldn't be released");
     }
 
     // ── Build order step 88: work another agent stopped partway ────────────────────────────────────────────
@@ -2330,7 +2435,26 @@ class ApprovalServiceTest {
         rows.get(own).setStatus("REJECTED");
         hold(SEND_TOOL, new HashMap<>(Map.of("to", "Myself", "body", "z")), SEND_SCHEMA,
                 facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
-        assertThat(roles(onlyCard())).containsEntry("toYou", true);
+        assertThat(roles(onlyCard())).containsEntry("toYou", true).containsEntry("found", null);
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a send's card says its recipient was found by a directory tool for a name the "
+            + "person wrote, compared as recipients are; any other recipient isn't claimed as found")
+    void cardFoundRecipient() {
+        cardWords("advisor", TENANT);
+        TaskSpec spec = envelope.task().withFoundRecipient("finance",
+                new com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot("finance@corp.example", 0, 10));
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, envelope.owner(), "turn", "w", spec,
+                envelope.iat(), envelope.exp());
+        taskIs(TaskCheck.Result.VALID);
+        UUID found = hold(SEND_TOOL, new HashMap<>(Map.of("to", " Finance@Corp.example", "body", "a")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        assertThat(roles(onlyCard())).containsEntry("found", true).containsEntry("toYou", false);
+        rows.get(found).setStatus("REJECTED");
+        hold(SEND_TOOL, new HashMap<>(Map.of("to", "boss@corp.example", "body", "b")), SEND_SCHEMA,
+                facts("SEND", IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        assertThat(roles(onlyCard())).containsEntry("found", null);
     }
 
     @Test

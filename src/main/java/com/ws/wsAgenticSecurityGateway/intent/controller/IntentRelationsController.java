@@ -1,6 +1,8 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.setup.FieldMarks;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.CacheControl;
@@ -50,10 +52,23 @@ public class IntentRelationsController {
     public record RemoveRequest(String reason) {
     }
 
+    /** Build order step 98: setting a read tool up to find recipients by name. */
+    public record ResolverRequest(String owner, String tool, String nameInput, String answerField, Integer perMinute) {
+    }
+
+    static final String NO_SUCH_RESOLVER = "There is no such directory tool.";
+    static final String NO_RESOLVERS = "Directory tools aren't available on this gateway.";
+
     private final FieldMarks marks;
+    private volatile Resolvers resolvers;
 
     public IntentRelationsController(FieldMarks marks) {
         this.marks = marks;
+    }
+
+    @Autowired(required = false)
+    public void setResolvers(Resolvers resolvers) {
+        this.resolvers = resolvers;
     }
 
     @GetMapping
@@ -91,6 +106,53 @@ public class IntentRelationsController {
         }
         return IntentDraftsController.answer(() -> marks.remove(admin.tenant(), markId,
                 body == null ? null : body.reason(), admin.recordedName(), admin.sub(), Instant.now()));
+    }
+
+    /** Build order step 98: the tenant's directory tools, with whether each can run and its runs this minute. */
+    @GetMapping("/resolvers")
+    public ResponseEntity<?> resolvers(HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        Resolvers r = resolvers;
+        return r == null ? error(HttpStatus.SERVICE_UNAVAILABLE, NO_RESOLVERS)
+                : IntentDraftsController.answer(() -> r.list(admin.tenant(), Instant.now()));
+    }
+
+    @PostMapping("/resolvers")
+    public ResponseEntity<?> addResolver(HttpServletRequest request,
+                                         @RequestBody(required = false) ResolverRequest body) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        Resolvers r = resolvers;
+        return r == null ? error(HttpStatus.SERVICE_UNAVAILABLE, NO_RESOLVERS)
+                : IntentDraftsController.answer(() -> r.add(admin.tenant(), body == null ? null : body.owner(),
+                body == null ? null : body.tool(), body == null ? null : body.nameInput(),
+                body == null ? null : body.answerField(), body == null ? null : body.perMinute(),
+                admin.recordedName(), Instant.now()));
+    }
+
+    @PostMapping("/resolvers/{id}/remove")
+    public ResponseEntity<?> removeResolver(@PathVariable("id") String id, HttpServletRequest request) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return notSignedIn();
+        }
+        Resolvers r = resolvers;
+        if (r == null) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, NO_RESOLVERS);
+        }
+        UUID resolverId;
+        try {
+            resolverId = UUID.fromString(id.trim());
+        } catch (IllegalArgumentException e) {
+            return error(HttpStatus.NOT_FOUND, NO_SUCH_RESOLVER);
+        }
+        return IntentDraftsController.answer(() -> r.remove(admin.tenant(), resolverId, admin.recordedName(),
+                Instant.now()));
     }
 
     /** A request whose body can't be read at all gets a plain answer, and changes nothing. */

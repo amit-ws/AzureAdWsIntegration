@@ -59,7 +59,13 @@ public enum HoldCard {
      * order step 88): the card shows what the other agent said, and the person's reply goes to it as the next message
      * on the same task. It is the card's only reason, so it comes last and never leads another.
      */
-    PEER_INTERRUPTED("Another agent stopped partway and needs the person");
+    PEER_INTERRUPTED("Another agent stopped partway and needs the person"),
+    /**
+     * A read of something that came back in an earlier answer of the request, not from the person's words (build order
+     * step 98): the read ran, and its answer waits until the person releases it to the agent that asked, once. It is
+     * the card's only reason, so it comes last and never leads another.
+     */
+    ANSWER_HELD("An answer waiting for the person to release it");
 
     private final String adminLabel;
 

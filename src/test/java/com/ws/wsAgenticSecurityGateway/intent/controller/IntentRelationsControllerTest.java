@@ -110,6 +110,46 @@ class IntentRelationsControllerTest {
     }
 
     @Test
+    @DisplayName("build order step 98: directory tools are listed, set up and removed only with an admin sign-in, for "
+            + "the admin's own tenant, naming the admin; a malformed id reads as no such tool; a gateway without "
+            + "them says so")
+    void resolvers() {
+        com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers.class);
+        MockHttpServletRequest none = new MockHttpServletRequest();
+        assertThat(controller.resolvers(signedIn("acme.example")).getStatusCode().value()).isEqualTo(503);
+        controller.setResolvers(resolvers);
+        assertThat(controller.resolvers(none).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.addResolver(none, new IntentRelationsController.ResolverRequest("tools", "t", "name",
+                "email", 5)).getStatusCode().value()).isEqualTo(401);
+        assertThat(controller.removeResolver(UUID.randomUUID().toString(), none).getStatusCode().value())
+                .isEqualTo(401);
+        verifyNoInteractions(resolvers);
+
+        when(resolvers.list(eq("acme.example"), any()))
+                .thenReturn(new Review(Status.DONE, null, Map.of("resolvers", List.of())));
+        assertThat(controller.resolvers(signedIn("acme.example")).getStatusCode().value()).isEqualTo(200);
+        when(resolvers.add(eq("acme.example"), eq("tools"), eq("directory_lookup"), eq("name"), eq("email"), eq(5),
+                eq("gw-admin"), any())).thenReturn(new Review(Status.DONE, null, Map.of("resolver", Map.of())));
+        assertThat(controller.addResolver(signedIn("acme.example"), new IntentRelationsController.ResolverRequest(
+                "tools", "directory_lookup", "name", "email", 5)).getStatusCode().value()).isEqualTo(200);
+        when(resolvers.add(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(new Review(
+                Status.NEEDS_INPUT, "Choose a connected tool to find recipients with.", null));
+        ResponseEntity<?> refused = controller.addResolver(signedIn("acme.example"), null);
+        assertThat(refused.getStatusCode().value()).isEqualTo(422);
+        assertThat(body(refused)).containsEntry("error", "Choose a connected tool to find recipients with.");
+
+        UUID id = UUID.randomUUID();
+        when(resolvers.remove(eq("acme.example"), eq(id), eq("gw-admin"), any()))
+                .thenReturn(new Review(Status.DONE, null, Map.of("removed", id.toString())));
+        assertThat(controller.removeResolver(" " + id + " ", signedIn("acme.example")).getStatusCode().value())
+                .isEqualTo(200);
+        ResponseEntity<?> malformed = controller.removeResolver("../x", signedIn("acme.example"));
+        assertThat(malformed.getStatusCode().value()).isEqualTo(404);
+        assertThat(body(malformed)).containsEntry("error", IntentRelationsController.NO_SUCH_RESOLVER);
+    }
+
+    @Test
     @DisplayName("a body that can't be read gets plain words and changes nothing")
     void unreadable() {
         ResponseEntity<Map<String, String>> r = controller.unreadable(null);

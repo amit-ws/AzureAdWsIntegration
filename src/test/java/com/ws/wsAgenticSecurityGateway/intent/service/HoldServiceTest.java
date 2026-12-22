@@ -79,6 +79,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
@@ -893,6 +894,60 @@ class HoldServiceTest {
                 args("input", "Report for IBM"))), new com.ws.wsAgenticSecurityGateway.orchestration.model
                 .CapabilityResult.Interruption(null, null, "?", false))).as("no task to continue").isEmpty();
         assertThat(service.holdInterrupted(null, stopped)).isEmpty();
+        assertThat(store.created).hasSize(made);
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a read's answer that waits for the person is kept as held on its own card, the "
+            + "card naming what it read; the same read again waits on that hold without a new one; an answer that "
+            + "can't be kept takes its card away and reaches no one; nothing is held for a handover, a failed call, "
+            + "or with no store to keep it")
+    void answerHeld() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        when(r.keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(true);
+        service.setResultStore(r);
+        Map<String, Object> structured = Map.of("holding", Map.of("symbol", "GM", "shares", 40));
+        com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult answer =
+                new com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult(false, "GM: 40 shares", 1,
+                        "text", List.of(), "GM: 40 shares", false, structured);
+        Hop h = hop(CapabilityType.TOOL, QUOTE, args("symbol", "GM"));
+        Optional<HoldOutcome> o = service.holdAnswer(allowed(h), answer, List.of("GM"));
+        assertThat(o).isPresent();
+        assertThat(o.get().result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(o.get().waiting()).isTrue();
+        assertThat(o.get().detail()).contains(o.get().holdId().toString()).contains("Do not retry");
+        NewHold held = lastCreated();
+        assertThat(held.card()).isEqualTo(HoldCard.ANSWER_HELD);
+        assertThat(held.asks()).containsExactly("ANSWER_HELD");
+        assertThat(held.retypes()).isEmpty();
+        assertThat(held.reason()).contains("GM").contains("earlier answer");
+        verify(r).keep(eq(o.get().holdId()), eq(taskId), eq(TENANT), eq(
+                com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.HELD), any(), eq("TOOL"), any(),
+                eq(false), eq(structured), any());
+
+        Optional<HoldOutcome> prior = service.priorHold(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "GM"))));
+        assertThat(prior).as("the same read waits on the same hold").isPresent();
+        assertThat(prior.get().holdId()).isEqualTo(o.get().holdId());
+        assertThat(prior.get().waiting()).isTrue();
+
+        when(r.keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any())).thenReturn(false);
+        Hop f = hop(CapabilityType.TOOL, QUOTE, args("symbol", "F"));
+        assertThat(service.holdAnswer(allowed(f), answer, List.of("F"))).as("couldn't be kept").isEmpty();
+        assertThat(store.rows.values()).filteredOn(x -> x.card() == HoldCard.ANSWER_HELD)
+                .extracting(com.ws.wsAgenticSecurityGateway.intent.model.StoredHold::status)
+                .containsExactlyInAnyOrder(HoldStatus.PENDING, HoldStatus.CANCELLED);
+
+        int made = store.created.size();
+        assertThat(service.holdAnswer(allowed(hop(CapabilityType.SKILL, "fundamentals.report",
+                args("input", "x"))), answer, List.of())).isEmpty();
+        assertThat(service.holdAnswer(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "TM"))),
+                com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.error("down"), List.of()))
+                .isEmpty();
+        assertThat(service.holdAnswer(null, answer, List.of())).isEmpty();
+        service.setResultStore(null);
+        assertThat(service.holdAnswer(allowed(hop(CapabilityType.TOOL, QUOTE, args("symbol", "HMC"))), answer,
+                List.of())).isEmpty();
         assertThat(store.created).hasSize(made);
     }
 

@@ -1065,6 +1065,12 @@ public class HoldStore {
                 || !"SKILL".equals(env.capability().type()))) {
             throw new IllegalArgumentException("a card that doesn't fit the hold");
         }
+        // Build order step 98: only a tool call held as a call, from format 6, waits on the card for an answer to
+        // release.
+        if (card == HoldCard.ANSWER_HELD && (env.v() < FORMAT_VERSION || kind != HoldKind.CALL
+                || !"TOOL".equals(env.capability().type()))) {
+            throw new IllegalArgumentException("a card that doesn't fit the hold");
+        }
         if (!retypesFit(env.retypes(), kind, call)) {
             throw new IllegalArgumentException("values to type again that don't fit the hold");
         }
@@ -1244,6 +1250,10 @@ public class HoldStore {
         if (h.card() == HoldCard.PEER_INTERRUPTED && (h.kind() != HoldKind.CALL
                 || !"SKILL".equals(h.capabilityType()) || !h.retypes().isEmpty())) {
             throw new IllegalArgumentException("Only a held handover waits as one the other agent stopped partway");
+        }
+        if (h.card() == HoldCard.ANSWER_HELD && (h.kind() != HoldKind.CALL || !"TOOL".equals(h.capabilityType())
+                || !h.retypes().isEmpty())) {
+            throw new IllegalArgumentException("Only a held tool call waits as an answer to release");
         }
         if (h.flags() == null) {
             throw new IllegalArgumentException("A hold needs its flags");

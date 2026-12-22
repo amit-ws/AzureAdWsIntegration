@@ -4851,7 +4851,7 @@ class IntentFactsServiceTest {
     @Test
     @DisplayName("Build order step 97: a change on a value that came back only in a part of an answer the system "
             + "doesn't write is refused, saying so; one a lookup couldn't tie to the request says that; a read of such "
-            + "a value still asks the person to add it")
+            + "a value runs, its answer waiting for the person (build order step 98)")
     void seenValueRefused() {
         givenBindings();
         givenTask(lookUpThen("SELL", "3"));
@@ -4864,7 +4864,89 @@ class IntentFactsServiceTest {
                 .contains("part of a tool's answer that the system doesn't write");
         assertThat(facts(tool(ORDER, args("symbol", "F", "side", "SELL", "quantity", "3"))))
                 .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "VALUE_NOT_TIED");
-        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).containsEntry(IntentFacts.ADD_OFFERED, true);
+        when(bound.any()).thenReturn(true);
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.ANSWER_HELD, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a read only of values that came back in an earlier answer, unbound, runs on "
+            + "task with its answer held, noting what it read; one also reaching a value from nowhere the gateway saw, "
+            + "or with nothing in the request's chain, offers to add them as before")
+    void heldAnswerRead() {
+        givenBindings();
+        givenTask(lookUpThen("SELL", "3"));
+        when(bound.any()).thenReturn(true);
+        when(bound.seen(DoorKinds.TARGET, "GM")).thenReturn(Optional.of(Bindings.NotBound.CUSTOMER_WRITTEN));
+        Hop read = tool(QUOTE, args("symbol", "GM"));
+        assertThat(facts(read)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ANSWER_HELD, true)
+                .containsEntry(IntentFacts.ADD_OFFERED, false);
+        assertThat(read.heldValues()).containsExactly("GM");
+        Hop named = tool(QUOTE, args("symbol", "TSLA"));
+        assertThat(facts(named)).containsEntry(IntentFacts.ANSWER_HELD, false);
+        assertThat(named.heldValues()).isEmpty();
+        Hop wider = tool(NEWS, args("tickers", "GM,F"));
+        assertThat(facts(wider)).containsEntry(IntentFacts.ANSWER_HELD, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(wider.heldValues()).isEmpty();
+        when(bound.any()).thenReturn(false);
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).containsEntry(IntentFacts.ANSWER_HELD, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 98: a read through the tenant's directory tool, of the name the person wrote for "
+            + "their send's recipient that it found one for, is part of the request; another name, another tool, or a "
+            + "request with no recipient found is checked as any read")
+    void directoryRead() {
+        String directory = "directory_find_person";
+        String shape = "{\"properties\":{\"name\":{\"type\":\"string\"}}}";
+        fake.put(new ToolLabel(CapabilityType.TOOL, directory, ToolEffect.READ, "name", false, null, null, null, false,
+                "n"));
+        com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers.class);
+        when(resolvers.nameInput(TENANT, "directory", "find_person")).thenReturn(Optional.of("name"));
+        service.setResolvers(resolvers);
+        TaskSpec send = spec(TaskMode.READ, false, null, null, true, null, CaptureMethod.MODEL, "IBM");
+        givenTask(send.withFoundRecipient("the finance team", new TaskSlot("finance-team@example.com", 30, 46)));
+        Hop read = tool(directory, args("name", "Finance team"));
+        read.resolve("directory", "find_person");
+        assertThat(facts(read, "advisor", shape)).containsEntry(IntentFacts.OFF_TASK, false);
+
+        Hop other = tool(directory, args("name", "the payroll team"));
+        other.resolve("directory", "find_person");
+        assertThat(facts(other, "advisor", shape)).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "LOOKUP_NOT_NAMED");
+        fake.put(new ToolLabel(CapabilityType.TOOL, "people_find_person", ToolEffect.READ, "name", false, null, null,
+                null, false, "n"));
+        Hop elsewhere = tool("people_find_person", args("name", "Finance team"));
+        elsewhere.resolve("people", "find_person");
+        assertThat(facts(elsewhere, "advisor", shape)).as("a reviewed read nobody set up as a directory tool")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "LOOKUP_NOT_NAMED");
+        givenTask(send);
+        Hop none = tool(directory, args("name", "Finance team"));
+        none.resolve("directory", "find_person");
+        assertThat(facts(none, "advisor", shape)).containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 98: the values a held read is about are only those the person hasn't added, and "
+            + "only while every one of them came back in an earlier answer; a request that couldn't be read holds none")
+    void heldValues() {
+        Bindings.View view = mock(Bindings.View.class);
+        when(view.any()).thenReturn(true);
+        when(view.seen(any(), any())).thenReturn(Optional.empty());
+        when(view.seen(DoorKinds.TARGET, "GM")).thenReturn(Optional.of(Bindings.NotBound.CUSTOMER_WRITTEN));
+        Map<String, String> gm = new LinkedHashMap<>(Map.of("GM", "GM"));
+        assertThat(IntentFactsService.heldValues(gm, null, view, false)).containsExactly(Map.entry("GM", "GM"));
+        assertThat(IntentFactsService.heldValues(gm, null, view, true)).as("couldn't be read").isEmpty();
+        Map<String, String> both = new LinkedHashMap<>();
+        both.put("GM", "GM");
+        both.put("F", "F");
+        assertThat(IntentFactsService.heldValues(both, null, view, false)).as("F came from nowhere").isEmpty();
+        assertThat(IntentFactsService.heldValues(gm, null, null, false)).isEmpty();
+        when(view.any()).thenReturn(false);
+        assertThat(IntentFactsService.heldValues(gm, null, view, false)).as("nothing in the chain").isEmpty();
     }
 
     @Test

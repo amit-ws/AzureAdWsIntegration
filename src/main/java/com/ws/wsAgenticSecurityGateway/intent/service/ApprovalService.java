@@ -524,6 +524,9 @@ public class ApprovalService {
         if (o.hold().kind() == HoldKind.ADD) {
             return approveAdd(p, o, now);
         }
+        if (o.hold().kind() == HoldKind.CALL && o.hold().card() == HoldCard.ANSWER_HELD) {
+            return release(p, o, now); // build order step 98: nothing runs; the kept answer is released
+        }
         if (o.hold().kind() != HoldKind.CALL) {
             return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_CONTINUE);
         }
@@ -656,7 +659,7 @@ public class ApprovalService {
         logAnswer(null, answer, add ? "NOT_ADDED" : "DECLINED", o);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", add ? "not_added" : "declined");
-        body.put("message", add ? NOT_ADDED : DECLINED);
+        body.put("message", add ? NOT_ADDED : answerHeld(o.hold()) ? NOT_GIVEN : DECLINED);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
     }
@@ -835,6 +838,50 @@ public class ApprovalService {
         body.put("outcome", "continued");
         body.put("ran", null);
         body.put("message", continued(wordsOf(p, o)));
+        body.put("result", null);
+        body.put("ref", ref(o.hold().id()));
+        return ok(body);
+    }
+
+    /** Build order step 98: what the person is told when a read's held answer is released, or couldn't be. */
+    static final String RELEASED = "Released. The assistant gets this answer once, when it finishes your request.";
+    static final String NOT_RELEASED = "This answer couldn't be released any more, so the assistant won't get it.";
+    static final String NOT_GIVEN = "Declined. The assistant won't get this answer.";
+
+    /**
+     * Build order step 98: the person releases a read's answer that waited for them. Nothing runs: the read ran once,
+     * and its kept answer becomes the finished step's, used once to finish the request, by the agent that asked. It is
+     * checked like any approval first: the card is the person's and still waiting, and its request can still be
+     * answered.
+     */
+    private Reply release(ApprovalGuard.Person p, Owned o, Instant now) {
+        String answer = "APPROVE";
+        Reply notWaiting = notWaiting(p, o, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
+                o.env().owner().idp(), o.env().tenant(), now, TaskStore.Use.APPROVED_EXACT_ACTION, null);
+        Reply ended = requestEnded(p, o, answer, t, now);
+        if (ended != null) {
+            return ended;
+        }
+        TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
+        HoldService.Claim claim = holds.claimForRun(o.check(), state, now,
+                () -> answered(p, o, answer, null, null, Map.of("ran", "RELEASED"),
+                        AuditGapTracker.Reason.ANSWER_REFUSED));
+        if (claim != HoldService.Claim.WON) {
+            return claimLost(p, o, answer, claim, now);
+        }
+        RequestResultStore kept = results;
+        boolean released = kept != null && kept.release(o.hold().id(), o.hold().taskId(), o.env().tenant(), now);
+        finishQuietly(o.hold().id(), released ? HoldStatus.DONE : HoldStatus.FAILED,
+                released ? "released to the assistant" : "its answer couldn't be released", now);
+        ranRecord(o, released ? "DONE" : "NOT_RUN", null);
+        logAnswer(null, answer, released ? "RELEASED" : "NOT_RELEASED", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", released ? "done" : "failed");
+        body.put("message", released ? RELEASED : NOT_RELEASED);
         body.put("result", null);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
@@ -1737,7 +1784,8 @@ public class ApprovalService {
         HoldEnvelope env = o.env();
         boolean question = h.kind() == HoldKind.BUDGET;
         Prepared r = env.call() != null ? prepare(o) : null;
-        boolean canRun = env.call() == null || r.cannot() == null;
+        // Build order step 98: releasing a kept answer runs nothing, so whether the read could run again doesn't count.
+        boolean canRun = env.call() == null || r.cannot() == null || answerHeld(h);
 
         Map<String, Object> tool = new LinkedHashMap<>();
         tool.put("name", env.capability().publicName());
@@ -1750,6 +1798,7 @@ public class ApprovalService {
         card.put("kind", question ? "continue" : "action");
         card.put("title", title(h.card(), said, typeOf(env)));
         card.put("step", stepWord(env)); // build order step 88: a tool call, a handover, a prompt or a read
+        card.put("answerHeld", answerHeld(h) ? Boolean.TRUE : null); // build order step 98: Release or Decline
         // Build order step 53: the label and its meaning every screen shows, and who asked.
         card.put("label", label(o, now, said));
         card.put("meaning", meaning(o, now, said));
@@ -2004,6 +2053,10 @@ public class ApprovalService {
         // is known, so an unverified request claims neither.
         out.put("toYou", to == null ? null : TaskSummary.isOwner(to, ownerEmail, kinds) ? Boolean.TRUE
                 : ownerEmail != null && !ownerEmail.isBlank() ? Boolean.FALSE : null);
+        // Build order step 98: a recipient a directory tool found for a name the person wrote says so.
+        out.put("found", to != null && task != null && task.task() != null && task.task().foundRecipients().stream()
+                .anyMatch(f -> kinds != null ? kinds.same(DoorKinds.RECIPIENT, f, to) : f.equalsIgnoreCase(to.trim()))
+                ? Boolean.TRUE : null);
         return out;
     }
 
@@ -2164,6 +2217,8 @@ public class ApprovalService {
             case ADD -> w.text(WordingKey.CARD_ADD);
             case POLICY -> "An approval rule asks you to confirm this action";
             case PEER_INTERRUPTED -> "The other assistant stopped partway and needs more from you";
+            // Build order step 98: the read ran; its answer waits for the person.
+            case ANSWER_HELD -> "This answer waits for you: what it read came from an earlier answer, not your words";
         };
     }
 
@@ -2279,6 +2334,18 @@ public class ApprovalService {
     static String label(Owned o, Instant now, Wording w) {
         StoredHold h = o.hold();
         boolean question = h.kind() == HoldKind.BUDGET;
+        if (answerHeld(h)) {
+            // Build order step 98: an answer kept for the person, released to the assistant or not.
+            return switch (statusWord(h, now)) {
+                case "waiting" -> "Waiting for you";
+                case "running" -> "Releasing";
+                case "done" -> "Released";
+                case "failed", "unknown" -> "Couldn't be released";
+                case "declined" -> "Not released";
+                case "expired" -> "Expired";
+                default -> withdrawnLabel(h, "Withdrawn");
+            };
+        }
         if (h.kind() == HoldKind.ADD) {
             // Build order step 69: a value to add, and what became of the step waiting on it, if any.
             return switch (statusWord(h, now)) {
@@ -2392,6 +2459,9 @@ public class ApprovalService {
         if (h.kind() == HoldKind.ADD) {
             return addStatusMessage(o, now, w);
         }
+        if (answerHeld(h)) {
+            return heldStatusMessage(h, now);
+        }
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "Waiting for your answer." : "Nobody answered in time. It won't run.";
             case EXECUTING -> "It's running now.";
@@ -2403,6 +2473,26 @@ public class ApprovalService {
             case REJECTED -> "You declined it. It won't run.";
             case EXPIRED -> "Nobody answered in time. It won't run.";
             // Step 23: a card a limit withdrew names the limit, with the number it kept.
+            case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF
+                    : StopCause.personCard(StopCause.ofCard(h.statusReason()));
+        };
+    }
+
+    /** Build order step 98: whether the card keeps a read's answer for the person to release. */
+    static boolean answerHeld(StoredHold h) {
+        return h.kind() == HoldKind.CALL && h.card() == HoldCard.ANSWER_HELD;
+    }
+
+    /** Where an answer kept for the person stands (build order step 98): the read ran once, whatever the answer. */
+    static String heldStatusMessage(StoredHold h, Instant now) {
+        return switch (h.status()) {
+            case PENDING -> h.pendingAt(now) ? "Waiting for your answer." : "Nobody answered in time. The assistant "
+                    + "won't get this answer.";
+            case EXECUTING, APPROVED -> "It's being released now.";
+            case DONE -> "You released it. The assistant gets it once, when it finishes your request.";
+            case FAILED, OUTCOME_UNKNOWN -> "It couldn't be released, so the assistant won't get it.";
+            case REJECTED -> "You declined it. The assistant won't get this answer.";
+            case EXPIRED -> "Nobody answered in time. The assistant won't get this answer.";
             case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF
                     : StopCause.personCard(StopCause.ofCard(h.statusReason()));
         };

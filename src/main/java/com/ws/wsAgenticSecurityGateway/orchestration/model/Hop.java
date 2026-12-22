@@ -16,6 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -68,6 +69,7 @@ public final class Hop {
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
     private volatile boolean recordNotSaved;          // refused: its decision record couldn't be saved (step 56)
     private volatile String answerWithheld;           // step 96: why On withheld the tool's answer, or null
+    private volatile List<String> heldValues = List.of(); // step 98: what a read whose answer waits was about
     private volatile boolean answerWouldBeWithheld;   // step 96: Watch only let through an answer On withholds
     private volatile boolean stoppedTheRequest;       // intent: settling this step stopped its request (M1)
     private volatile StepMode stepMode;               // intent: the state this step runs in, stamped once at its start
@@ -411,6 +413,18 @@ public final class Hop {
 
     /** Set by the spine when On withholds the tool's answer, with why. */
     public void markAnswerWithheld(String why) { this.answerWithheld = why; }
+
+    /**
+     * Build order step 98: what this read was about, as the request's kinds show it, when it reads only values that
+     * came back in an earlier answer of the request: its answer waits for the person unless what the system wrote in
+     * it ties it to the request. Empty for any other step.
+     */
+    public List<String> heldValues() { return heldValues; }
+
+    /** Set by the intent check with the step's facts. */
+    public void noteHeldValues(List<String> values) {
+        this.heldValues = values == null ? List.of() : List.copyOf(values);
+    }
 
     /** Build order step 96: whether Watch only let through an answer that On would have withheld. */
     public boolean answerWouldBeWithheld() { return answerWouldBeWithheld; }

@@ -170,6 +170,37 @@ class BindingsTest {
     }
 
     @Test
+    @DisplayName("build order step 98: an answer is the request's own when each record has one address the system "
+            + "wrote and every one is the person's or one bound to the request; a record without one, two in one, "
+            + "anyone else's, a customer-written field only or a list too long to read whole is not")
+    void ownedBy() {
+        java.util.function.Predicate<String> ours = k -> k.equals(DESK.key(DoorKinds.RECIPIENT, "ana@example.com"))
+                || k.equals(DESK.key(DoorKinds.RECIPIENT, "bo@example.com"));
+        assertThat(Bindings.ownedBy(shape(), answer(ticket("T-1", null, null, "ana@example.com", null),
+                ticket("T-2", null, null, "Bo@Example.com", null)), DESK, WRITTEN, ours)).isTrue();
+        assertThat(Bindings.ownedBy(shape(), answer(ticket("T-1", null, null, "ana@example.com", null),
+                ticket("T-2", null, null, "cy@example.com", null)), DESK, WRITTEN, ours)).as("someone else's")
+                .isFalse();
+        assertThat(Bindings.ownedBy(shape(), answer(ticket("T-1", null, null, "ana@example.com", null),
+                ticket("T-2", null, null, null, null)), DESK, WRITTEN, ours)).as("a record with none").isFalse();
+        assertThat(Bindings.ownedBy(shape(), answer(), DESK, WRITTEN, ours)).as("no record").isFalse();
+        Set<String> customerOnly = Set.of("tickets[].ticket_id", "tickets[].parent_ticket");
+        assertThat(Bindings.ownedBy(shape(), answer(ticket("T-1", null, null, "ana@example.com", null)), DESK,
+                customerOnly, ours)).as("the address field isn't one the system writes").isFalse();
+        List<Map<String, Object>> many = new ArrayList<>();
+        for (int i = 0; i < Bindings.MOST_RECORDS + 1; i++) {
+            many.add(ticket("T-" + i, null, null, "ana@example.com", null));
+        }
+        assertThat(Bindings.ownedBy(shape(), Map.of("tickets", many), DESK, WRITTEN, ours)).as("too long").isFalse();
+        assertThat(Bindings.ownedBy(shape(), answer(ticket("T-1", null, null, "ana@example.com", null)), null,
+                WRITTEN, ours)).isFalse();
+        assertThat(Bindings.records(answer(ticket("T-1", null, null, null, null)), "tickets[].customer_email"))
+                .isEqualTo(1);
+        assertThat(Bindings.records(Map.of("owner", "ana@example.com"), "owner")).isEqualTo(1);
+        assertThat(Bindings.records(Map.of("tickets", "none"), "tickets[].customer_email")).isEqualTo(-1);
+    }
+
+    @Test
     @DisplayName("a read is fixed when each other input is pinned to the label's value or changes nothing it returns; "
             + "a search, a page size, a pin set otherwise or an input the label doesn't know lets the agent steer it")
     void fixed() {

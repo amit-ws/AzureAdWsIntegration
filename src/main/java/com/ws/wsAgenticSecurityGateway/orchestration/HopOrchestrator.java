@@ -352,6 +352,60 @@ public class HopOrchestrator {
         }
     }
 
+    /** Build order step 98: what the agent is told when an answer that should wait for the person couldn't. */
+    static final String ANSWER_NOT_HELD = "The answer couldn't be kept for the person to release, so it was withheld: "
+            + "what this read was about came from an earlier answer, not their words.";
+
+    /**
+     * Build order step 98: the answer of a read of values that came back in an earlier answer of the request, kept for
+     * the person unless what the system wrote in it ties it to the request. Null when the agent gets the answer now:
+     * any other step, Watch only and Off, or an answer that belongs to the request. Otherwise the agent gets the card's
+     * ref and none of the answer; when it couldn't be kept, it gets none of it either. Never throws.
+     */
+    private CapabilityResult heldAnswer(Hop hop, ActChain chain, String sessionId, CapabilityDescriptor descriptor,
+                                        UUID agentId, String correlationId, String clientName,
+                                        PolicyEvaluationRequest pdpRequest, CapabilityResult result, int seq) {
+        Map<String, Object> f = hop.intentFacts();
+        if (f == null || !Boolean.TRUE.equals(f.get(IntentFacts.ANSWER_HELD)) || !hop.stepMode().mode().enforces()
+                || result == null || result.error()) {
+            return null;
+        }
+        String publicName = hop.publicName();
+        String serverName = hop.serverName();
+        try {
+            ResultConformanceChecker shapes = answerShapes;
+            IntentFactsService facts = intentFactsService;
+            String schema = descriptor.getOutputSchema();
+            boolean conforming = shapes != null && schema != null && !schema.isBlank() && result.structured() != null
+                    && shapes.verdict(schema, result.downstreamFailed(), result.structured())
+                    == ResultConformanceChecker.Outcome.CONFORMING;
+            if (conforming && facts != null && facts.ownsAnswer(hop, schema, result.structured())) {
+                log.info("[{}] Intent: what '{}' brought back belongs to its request; the agent gets it",
+                        correlationId, publicName);
+                return null;
+            }
+            HoldService holds = holdService;
+            String protocol = descriptor.getProtocol();
+            boolean ownCredentials = usesCallerCredentials(hop.capabilityType())
+                    && carriesCallerCredentials(hop, protocol);
+            HoldOutcome held = holds == null ? null : holds.holdAnswer(new HoldRequest(hop, chain,
+                    hop.stepMode().tenant(), protocol, agentId, sessionId, correlationId, clientName, pdpRequest, null,
+                    seq, ownCredentials, descriptor.getInputSchema()), result, hop.heldValues()).orElse(null);
+            if (held != null) {
+                hop.noteHoldOutcome(held); // the person's step list (piece 13)
+                log.warn("[{}] Intent: the answer of '{}' waits for the person ({})", correlationId, publicName,
+                        held.result());
+                return waitingOr(buildErrorResult(approvalCode(held), publicName, serverName, approvalDetail(held)),
+                        held);
+            }
+        } catch (RuntimeException e) {
+            log.warn("[{}] Intent: the answer of '{}' couldn't be kept for the person ({})", correlationId, publicName,
+                    e.getClass().getSimpleName());
+        }
+        hop.markAnswerWithheld(ANSWER_NOT_HELD);
+        return buildErrorResult(GatewayErrorCode.ANSWER_WITHHELD, publicName, serverName, ANSWER_NOT_HELD);
+    }
+
     /**
      * Build order step 96: whether this step's tool answer is withheld from the agent. On withholds an answer with a
      * problem; Watch only lets it through and marks the step, so its record says On would have withheld it; Off
@@ -1774,6 +1828,14 @@ public class HopOrchestrator {
             }
             // Build order step 97: a read's answer that matched its declared shape binds what the system wrote in it.
             observeAnswer(hop, descriptor.getOutputSchema(), result, correlationId);
+            // Build order step 98: a read of what an earlier answer brought back keeps its answer for the person.
+            CapabilityResult waiting = heldAnswer(hop, actChain, sessionId, descriptor, agentIdForAccess,
+                    correlationId, clientName, pdpRequest, result, ++seq);
+            if (waiting != null) {
+                inFlightRegistry.complete(correlationId);
+                agentRegistryService.updateLastActivity(sessionId);
+                return waiting;
+            }
 
             inFlightRegistry.complete(correlationId);
 

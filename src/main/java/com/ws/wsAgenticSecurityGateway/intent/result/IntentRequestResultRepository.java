@@ -34,6 +34,14 @@ public interface IntentRequestResultRepository extends JpaRepository<IntentReque
     int markServed(@Param("id") UUID id, @Param("tenant") String tenant, @Param("runId") UUID runId,
                    @Param("at") LocalDateTime at);
 
+    /** Build order step 98: a held answer the person released, sealed again as a finished step's answer. */
+    @Modifying
+    @Query(value = "update ws_agentic_security.intent_request_result set outcome = 'DONE', result_mac = :mac "
+            + "where id = :id and ws_tenant_name = :tenant and outcome = 'HELD' and served_at is null "
+            + "and keep_until > :at", nativeQuery = true)
+    int release(@Param("id") UUID id, @Param("tenant") String tenant, @Param("mac") String mac,
+                @Param("at") LocalDateTime at);
+
     /**
      * Deletes every result kept until before this time. Returns how many. It brings its own transaction (build order
      * step 89): the regular clean-up calls it from inside the results store, where the store's own transactions don't

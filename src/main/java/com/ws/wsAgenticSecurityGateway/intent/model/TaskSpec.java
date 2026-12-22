@@ -23,6 +23,8 @@ import java.util.Set;
  * @param ceilings the amounts of money the words name, kept as the most the request may move
  * @param offer    why the request may reach values it doesn't name, each once; empty when it may not
  * @param capture  how this request was written
+ * @param found    build order step 98: the recipients a directory tool found for names the person wrote, each with the
+ *                 name it was found for
  * @param earlier  build order step 75: the values the person typed in their earlier messages of the same conversation
  *                 at the same door, newest first, as context only: the request never asks for them, and a step that
  *                 would use one is restated on a card ({@link EarlierValue}); left out of the stored request when there
@@ -35,11 +37,27 @@ public record TaskSpec(
         List<OfferCause> offer,
         CaptureInfo capture,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EarlierValue> earlier,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskSlot> unmatched) {
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskSlot> unmatched,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Found> found) {
+
+    /**
+     * Build order step 98: a recipient a directory tool found for a name the person wrote.
+     *
+     * @param name    the name as the person wrote it ("the finance team")
+     * @param address the address the directory answered with for it
+     */
+    public record Found(String name, String address) {
+    }
 
     /** The record's own constructor reads a stored request: the shorter ones are for code, never for stored bytes. */
     @JsonCreator
     public TaskSpec {
+    }
+
+    /** A request with no recipient found in a directory (every request before build order step 98). */
+    public TaskSpec(List<Clause> clauses, List<ExcludedValue> excluded, List<Money> ceilings, List<OfferCause> offer,
+                    CaptureInfo capture, List<EarlierValue> earlier, List<TaskSlot> unmatched) {
+        this(clauses, excluded, ceilings, offer, capture, earlier, unmatched, null);
     }
 
     /** A request with no earlier values (every request before build order step 75). */
@@ -57,7 +75,7 @@ public record TaskSpec(
     /** The same request with these earlier values as its context (build order step 75). */
     public TaskSpec withEarlier(List<EarlierValue> values) {
         return new TaskSpec(clauses, excluded, ceilings, offer, capture,
-                values == null || values.isEmpty() ? null : List.copyOf(values), unmatched);
+                values == null || values.isEmpty() ? null : List.copyOf(values), unmatched, found);
     }
 
     /**
@@ -66,7 +84,81 @@ public record TaskSpec(
      */
     public TaskSpec withUnmatched(List<TaskSlot> names) {
         return new TaskSpec(clauses, excluded, ceilings, offer, capture, earlier,
-                names == null || names.isEmpty() ? null : List.copyOf(names));
+                names == null || names.isEmpty() ? null : List.copyOf(names), found);
+    }
+
+    /**
+     * Build order step 98: the same request with a recipient the tenant's directory found for a name the person wrote
+     * (the slot keeps the address, where the name is in their words), on each send part that had none.
+     */
+    public TaskSpec withFoundRecipient(String name, TaskSlot found) {
+        if (name == null || name.isBlank() || found == null || clauses == null) {
+            return this;
+        }
+        List<Clause> parts = new java.util.ArrayList<>(clauses.size());
+        for (Clause c : clauses) {
+            boolean open = c != null && c.effect() == Clause.Effect.SEND
+                    && (c.recipients() == null || c.recipients().isEmpty());
+            parts.add(open ? c.withRecipients(List.of(found)) : c);
+        }
+        List<Found> all = new ArrayList<>(this.found == null ? List.of() : this.found);
+        Found one = new Found(name.strip(), found.value());
+        if (!all.contains(one)) {
+            all.add(one);
+        }
+        return new TaskSpec(List.copyOf(parts), excluded, ceilings, offer, capture, earlier, unmatched,
+                List.copyOf(all));
+    }
+
+    /**
+     * Build order step 98: the recipients a directory tool found for names the person wrote, which the request names as
+     * theirs, each once; never null.
+     */
+    @JsonIgnore
+    public List<String> foundRecipients() {
+        if (found == null) {
+            return List.of();
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (Found f : found) {
+            if (f != null && f.address() != null) {
+                out.add(f.address());
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * Build order step 98: whether a directory tool found a recipient for this name, written as the person wrote it or
+     * with case, spacing, a leading "the" or a closing stop told apart ("Finance team" for "the finance team").
+     */
+    public boolean foundFor(String name) {
+        String key = nameKey(name);
+        if (key == null || found == null) {
+            return false;
+        }
+        for (Found f : found) {
+            if (f != null && key.equals(nameKey(f.name()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** A name for comparing: lower case, single spaces, no leading "the" and no closing stop; null for none. */
+    static String nameKey(String name) {
+        if (name == null) {
+            return null;
+        }
+        String key = java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFKC)
+                .toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", " ").strip();
+        while (!key.isEmpty() && ".!?,;:".indexOf(key.charAt(key.length() - 1)) >= 0) {
+            key = key.substring(0, key.length() - 1).strip();
+        }
+        if (key.startsWith("the ")) {
+            key = key.substring(4).strip();
+        }
+        return key.isEmpty() ? null : key;
     }
 
     /** The names the person typed that no approved alias matched, never null (build order step 78). */

@@ -39,7 +39,8 @@ import java.util.UUID;
  * decision. Built only from what the gateway stored and decided, never from an agent's text.
  *
  * <p>Privacy: never the person's words, offsets into them, capture internals, the owner's email, a recipient's
- * address, argument values, results, rule ids or fact names. Only the person's own task: it is found by a key that
+ * address (but for one a directory tool found for a name they wrote, build order step 98), argument values, results,
+ * rule ids or fact names. Only the person's own task: it is found by a key that
  * includes the person, its bytes are verified, and every approval is verified and checked to be theirs. Anything else
  * gets the same "not found".
  *
@@ -69,6 +70,9 @@ public class TaskViewService {
     /** Build order step 71: the box's words while the answer may be finished. */
     static final String FINISH_NOTE = "The action you approved has run. Finish the answer to get the agent's reply "
             + "with its result.";
+    /** Build order step 98: the box's words while the answer may be finished with an answer the person released. */
+    static final String RELEASED_NOTE = "The answer you released is ready. Finish the answer to get the agent's reply "
+            + "with it.";
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -192,11 +196,15 @@ public class TaskViewService {
         body.put("steps", steps);
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         List<Map<String, Object>> approvals = approvals(p, t, now);
-        Map<String, Object> finish = finish(t, status, now);
+        Map<String, Object> finish = finish(t, status, now, releasedOnly(approvals));
         task.put("nextStep", nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available"))));
         body.put("approvals", approvals);
         body.put("values", values(p, t));
         body.put("bound", bound(p, t)); // build order step 97
+        // Build order step 98: the recipients a directory tool found for names the person wrote, so they see them
+        // before any send.
+        body.put("found", t.envelope() != null && t.envelope().task() != null
+                ? t.envelope().task().foundRecipients() : List.of());
         body.put("finish", finish);
         return new ApprovalService.Reply(200, body, null);
     }
@@ -206,7 +214,7 @@ public class TaskViewService {
      * they approved is kept for the request and hasn't been used yet, and the request wasn't stopped. {@code until}
      * is when that time ends.
      */
-    private Map<String, Object> finish(StoredTask t, String status, Instant now) {
+    private Map<String, Object> finish(StoredTask t, String status, Instant now, boolean released) {
         Map<String, Object> out = new LinkedHashMap<>();
         Optional<RequestResultStore.Window> w = Optional.empty();
         RequestResultStore r = results;
@@ -221,8 +229,29 @@ public class TaskViewService {
         boolean available = w.isPresent() && w.get().served() < w.get().kept();
         out.put("available", available);
         out.put("until", available ? w.get().until().toString() : null);
-        out.put("note", available ? FINISH_NOTE : null);
+        out.put("note", available ? released ? RELEASED_NOTE : FINISH_NOTE : null);
+        // Build order step 98: what the person approved was only to release an answer: nothing ran for it.
+        out.put("released", available && released ? Boolean.TRUE : null);
         return out;
+    }
+
+    /**
+     * Build order step 98: whether every card of the request the person approved and that went through released an
+     * answer that waited for them, with at least one: the answer is finished with what they released, no action they
+     * approved ran.
+     */
+    static boolean releasedOnly(List<Map<String, Object>> approvals) {
+        boolean released = false;
+        for (Map<String, Object> a : approvals) {
+            if (!"done".equals(a.get("status"))) {
+                continue;
+            }
+            if (!Boolean.TRUE.equals(a.get("answerHeld"))) {
+                return false;
+            }
+            released = true;
+        }
+        return released;
     }
 
     /** Build order step 70: the box's words when the request's record of answers can't be relied on. */
@@ -466,6 +495,9 @@ public class TaskViewService {
                         ? ApprovalService.title(o.hold().card(), w, ApprovalService.typeOf(o.env()))
                         : waitingAdds.contains(o) ? waitingAddTitle : addTitle(List.of(o), w));
                 a.put("step", ApprovalService.stepWord(o.env())); // build order step 88
+                if (ApprovalService.answerHeld(o.hold())) {
+                    a.put("answerHeld", true); // build order step 98: a read's answer waiting to be released
+                }
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now, w));
                 // Build order step 53: the label and its meaning every screen shows, and who asked.

@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackFile;
@@ -73,16 +74,24 @@ public class IntentCaptureService {
      * @param latencyMs how long capture took
      * @param drops     values the checks dropped, and why (no words from the message)
      * @param timings   the model server's timing figures, when it answered
+     * @param recipientName build order step 98: a send's recipient the person wrote as a name, which the checks left
+     *                      out, where it is in their words; null for none
      */
     public record CaptureResult(TaskSpec spec, String outcome, long latencyMs, List<String> drops,
-                                Map<String, Double> timings) {
+                                Map<String, Double> timings, TaskSlot recipientName) {
+
+        public CaptureResult(TaskSpec spec, String outcome, long latencyMs, List<String> drops,
+                             Map<String, Double> timings) {
+            this(spec, outcome, latencyMs, drops, timings, null);
+        }
 
         /** The same result, its request keeping what of the person's message they typed (build order step 74). */
         CaptureResult withTyped(TypedWords typed) {
             TaskSpec s = spec;
             TaskSpec kept = new TaskSpec(s.clauses(), s.excluded(), s.ceilings(), s.offer(),
-                    s.capture() == null ? null : s.capture().withTyped(typed), s.earlier(), s.unmatched());
-            return new CaptureResult(kept, outcome, latencyMs, drops, timings);
+                    s.capture() == null ? null : s.capture().withTyped(typed), s.earlier(), s.unmatched(),
+                    s.found());
+            return new CaptureResult(kept, outcome, latencyMs, drops, timings, recipientName);
         }
     }
 
@@ -300,7 +309,8 @@ public class IntentCaptureService {
                 missing.forEach(part -> drops.add("form: no " + part + " form in force at this door"));
                 return fallback(ReaderCauses.NO_FORM_CAUSE, t0, drops, answer.timings(), form.version());
             }
-            CaptureResult r = new CaptureResult(v.spec(), "MODEL", ms(t0), v.drops(), answer.timings());
+            CaptureResult r = new CaptureResult(v.spec(), "MODEL", ms(t0), v.drops(), answer.timings(),
+                    v.recipientName());
             log.info("Capture: model wrote a {} task, {} part(s), {} target(s), offer={}, send={}, {} amount(s), {} ms, "
                             + "{} dropped {}", v.spec().mode(), v.spec().clauses().size(), v.spec().targets().size(),
                     v.spec().offer(), v.spec().sendAsked(), v.spec().ceilings().size(), r.latencyMs(),

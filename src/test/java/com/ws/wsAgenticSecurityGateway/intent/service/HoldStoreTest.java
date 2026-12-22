@@ -792,6 +792,19 @@ class HoldStoreTest {
         reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"PEER_INTERRUPTED\"")
                 .replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\"").replace("\"v\":6", "\"v\":5"));
         assertThat(store.verify(a).result()).as("never in format 5").isEqualTo(HoldCheck.Result.EDITED);
+        // ... and only a held tool call waits on the card for an answer to release (build order step 98).
+        row(a).setCapabilityType("TOOL");
+        reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"ANSWER_HELD\""));
+        row(a).setCard("ANSWER_HELD");
+        assertThat(store.verify(a).result()).as("a tool call's answer held").isEqualTo(HoldCheck.Result.VALID);
+        reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"ANSWER_HELD\"")
+                .replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\""));
+        row(a).setCapabilityType("SKILL");
+        assertThat(store.verify(a).result()).as("a handover's answer held").isEqualTo(HoldCheck.Result.EDITED);
+        row(a).setCapabilityType("TOOL");
+        reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"ANSWER_HELD\"")
+                .replace("\"v\":6", "\"v\":5"));
+        assertThat(store.verify(a).result()).as("never in format 5").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCard("CHANGE_IN_RESEARCH");
         row(a).setCapabilityType("TOOL");
         reseal(a, json);

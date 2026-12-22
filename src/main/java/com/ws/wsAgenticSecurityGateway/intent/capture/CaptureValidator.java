@@ -76,8 +76,20 @@ public final class CaptureValidator {
     static final int MOST_EXCLUDED = 50;
 
     /** The result: a checked task, or a fallback cause; plus what was dropped and why. */
-    public record Validated(TaskSpec spec, String fallbackCause, List<String> drops) {
+    /**
+     * @param recipientName build order step 98: the recipient the person wrote as a name, which no word for them and
+     *                      no value of its kind matched ("the finance team"), where it is in their words; null for none
+     */
+    public record Validated(TaskSpec spec, String fallbackCause, List<String> drops, TaskSlot recipientName) {
+        public Validated(TaskSpec spec, String fallbackCause, List<String> drops) {
+            this(spec, fallbackCause, drops, null);
+        }
     }
+
+    /** Why a recipient the person wrote was left out: neither one of the kind's words for them nor a value of it. */
+    public static final String NOT_A_RECIPIENT = "recipient: not a word for the person or a value of its kind";
+    /** Build order step 98: the longest name a recipient written as a name may be, to be found in a directory. */
+    static final int RECIPIENT_NAME_MOST = 80;
 
     private static final Set<String> MODES = Set.of(CaptureOutput.READ, CaptureOutput.CHANGE, CaptureOutput.UNCLEAR);
     private static final Pattern NUMBER = Pattern.compile(
@@ -194,11 +206,15 @@ public final class CaptureValidator {
         }
 
         TaskSlot recipient = null;
+        TaskSlot recipientName = null;
         if (o.recipient() != null) {
             if (!sendAsked) {
                 drops.add("recipient: no send was asked");
             } else {
                 recipient = recipient(words, o.recipient().quote(), drops, k);
+                if (recipient == null && !drops.isEmpty() && NOT_A_RECIPIENT.equals(drops.get(drops.size() - 1))) {
+                    recipientName = nameSlot(words, o.recipient().quote()); // build order step 98
+                }
             }
         }
 
@@ -426,7 +442,7 @@ public final class CaptureValidator {
                 quantity, sendAsked, recipient, offer, amounts.amounts(), newValues, audiences, scope), actions, info,
                 negation, keys)
                 .withUnmatched(unmatched);
-        return new Validated(spec, null, List.copyOf(drops));
+        return new Validated(spec, null, List.copyOf(drops), recipientName);
     }
 
     /**
@@ -715,8 +731,33 @@ public final class CaptureValidator {
         if (kinds.valid(DoorKinds.RECIPIENT, text)) {
             return new TaskSlot(text, span[0], span[1]);
         }
-        drops.add("recipient: not a word for the person or a value of its kind");
+        drops.add(NOT_A_RECIPIENT);
         return null;
+    }
+
+    /**
+     * Build order step 98: a recipient the person wrote as a name, trimmed, where it is in their words: a few words
+     * with a letter in them and no address; null for anything else.
+     */
+    static TaskSlot nameSlot(String words, String quote) {
+        int[] span = find(words, quote);
+        if (span == null) {
+            return null;
+        }
+        int start = span[0];
+        int end = span[1];
+        while (start < end && Character.isWhitespace(words.charAt(start))) {
+            start++;
+        }
+        while (end > start && Character.isWhitespace(words.charAt(end - 1))) {
+            end--;
+        }
+        String text = words.substring(start, end);
+        if (text.isEmpty() || text.length() > RECIPIENT_NAME_MOST || text.indexOf('@') >= 0
+                || text.chars().noneMatch(Character::isLetter) || text.chars().anyMatch(Character::isISOControl)) {
+            return null;
+        }
+        return new TaskSlot(text, start, end);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────

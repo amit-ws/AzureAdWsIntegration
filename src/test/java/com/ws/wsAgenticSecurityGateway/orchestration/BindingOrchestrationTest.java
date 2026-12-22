@@ -45,6 +45,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
@@ -124,6 +125,11 @@ class BindingOrchestrationTest {
     private static final String SHAPE = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":\"string\"},"
             + "\"parent_company\":{\"type\":\"string\"},\"note_company\":{\"type\":\"string\"}},"
             + "\"required\":[\"symbol\"]}";
+    /** Build order step 98: a holding check, whose owner field the system writes. */
+    private static final String HOLDING = "broker_holding_check";
+    private static final String HOLDING_SHAPE = "{\"type\":\"object\",\"properties\":{\"symbol\":{\"type\":"
+            + "\"string\"},\"owner_email\":{\"type\":\"string\",\"format\":\"email\"}},\"required\":[\"symbol\"]}";
+    private static final String OWNER = "person@example.com";
     private static final String IDP = "http://localhost:8180/realms/ws-gateway";
     private static final String SUB = "person-sub-1";
     private static final String WORDS = "look up tesla and sell 3 shares of its parent company";
@@ -197,6 +203,12 @@ class BindingOrchestrationTest {
                 .type(CapabilityDescriptor.CapabilityType.TOOL).inputSchema(ORDER_SCHEMA).build()));
         labelStore.put(SERVER, "quote", new ToolLabel(CapabilityType.TOOL,
                 QUOTE, ToolEffect.READ, "symbol", false, null, null, null, false, "t"));
+        when(registryService.lookupByPublicName(HOLDING)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(HOLDING).originalName("holding_check").serverConfigName(SERVER)
+                .type(CapabilityDescriptor.CapabilityType.TOOL).inputSchema(SCHEMA).outputSchema(HOLDING_SHAPE)
+                .build()));
+        labelStore.put(SERVER, "holding_check", new ToolLabel(CapabilityType.TOOL,
+                HOLDING, ToolEffect.READ, "symbol", false, null, null, null, false, "t"));
         labelStore.put(SERVER, "place_order", new ToolLabel(CapabilityType.TOOL,
                 ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "t"));
         when(auditService.resolveTenant(any())).thenReturn(TENANT);
@@ -254,6 +266,8 @@ class BindingOrchestrationTest {
         FieldMarks marks = mock(FieldMarks.class);
         when(marks.systemWrittenFields(TENANT, SERVER, "quote", FieldMarks.shapeS256(SHAPE)))
                 .thenReturn(Set.of("symbol", "parent_company"));
+        when(marks.systemWrittenFields(TENANT, SERVER, "holding_check", FieldMarks.shapeS256(HOLDING_SHAPE)))
+                .thenReturn(Set.of("symbol", "owner_email"));
         b.setFieldMarks(marks);
         return b;
     }
@@ -280,7 +294,7 @@ class BindingOrchestrationTest {
         parts.addAll(TaskFixtures.spec(TaskMode.WRITE, false, List.of(), new TaskSlot("SELL", 0, 1),
                 new TaskSlot("3", 0, 1), false, null, capture).clauses());
         TaskSpec spec = new TaskSpec(parts, List.of(), List.of(), List.of(), capture);
-        return new TaskEnvelope(1, id.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console", null),
+        return new TaskEnvelope(1, id.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console", OWNER),
                 "turn", "w", spec, exp - 900, exp);
     }
 
@@ -362,5 +376,56 @@ class BindingOrchestrationTest {
         Hop parent = step(ORDER, Map.of("symbol", "F", "side", "SELL", "quantity", "3"));
         assertThat(parent.intentFacts()).containsEntry(IntentFacts.OFF_TASK, true);
         sentOrders(0);
+    }
+
+    // ── Build order step 98: a read of what an earlier answer brought back ─────────────────────────────────
+
+    private void holdings(String owner) {
+        when(mcpClientService.callToolResult(any(), eq(SERVER), eq("holding_check"), any(), any(), any()))
+                .thenReturn(new McpSchema.CallToolResult(List.of(new McpSchema.TextContent("{}")), false,
+                        Map.of("symbol", "GM", "owner_email", owner)));
+    }
+
+    private CapabilityResult run(String name, Map<String, Object> args) {
+        return orchestrator.handle(new Hop(CapabilityType.TOOL, name, args, null,
+                new RequestContext(null, "test-session", console("turn-1")::get)));
+    }
+
+    @Test
+    @DisplayName("a read of a company that came back only in a customer's note runs, but its answer waits for the "
+            + "person: the agent gets the card's ref and none of the answer")
+    void heldUntilReleased() {
+        step(QUOTE, Map.of("symbol", "TSLA"));
+        UUID card = UUID.randomUUID();
+        when(holds.holdAnswer(any(), any(), any())).thenReturn(Optional.of(new HoldOutcome(HoldOutcome.Result.HELD,
+                card, true, "The answer is held for the person (ref " + card + ")", List.of())));
+        holdings("someone@example.com");
+        CapabilityResult r = run(HOLDING, Map.of("symbol", "GM"));
+        verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), eq("holding_check"), any(), any(),
+                any());
+        ArgumentCaptor<List<String>> shown = ArgumentCaptor.forClass(List.class);
+        verify(holds).holdAnswer(any(), any(), shown.capture());
+        assertThat(shown.getValue()).containsExactly("GM");
+        assertThat(r.structured()).isNull();
+        assertThat(String.valueOf(r.payload()) + r.summary()).contains(card.toString()).doesNotContain("someone");
+    }
+
+    @Test
+    @DisplayName("the same read goes to the agent when what the system wrote in it names the person; when it can't "
+            + "be kept for the person, the agent gets none of it")
+    void ownAnswerOrWithheld() {
+        step(QUOTE, Map.of("symbol", "TSLA"));
+        holdings(OWNER);
+        CapabilityResult own = run(HOLDING, Map.of("symbol", "GM"));
+        assertThat(own.error()).isFalse();
+        assertThat(own.structured()).containsEntry("owner_email", OWNER);
+        verify(holds, never()).holdAnswer(any(), any(), any());
+
+        holdings("someone@example.com");
+        when(holds.holdAnswer(any(), any(), any())).thenReturn(Optional.empty());
+        CapabilityResult withheld = run(HOLDING, Map.of("symbol", "GM"));
+        assertThat(withheld.error()).isTrue();
+        assertThat(withheld.structured()).isNull();
+        assertThat(String.valueOf(withheld.payload()) + withheld.summary()).doesNotContain("someone");
     }
 }

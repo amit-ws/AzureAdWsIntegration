@@ -405,6 +405,105 @@ public class HoldService {
         }
     }
 
+    /** Build order step 98: what the agent is told while a read's answer waits for the person. */
+    static final String ANSWER_WAITING = "The answer is held for the person (ref %s): what this read was about came "
+            + "from an earlier answer, not their words. It goes to you once if they release it. Do not retry it.";
+    /** Build order step 98: the card's reason for a read's answer that waits. */
+    static final String ANSWER_HELD_REASON = "it read %s, which came from an earlier answer in this request, not from "
+            + "your words";
+
+    /**
+     * Build order step 98: a read of values that came back in an earlier answer of the request ran, and what the system
+     * wrote in its answer didn't tie it to the request. The answer is kept, sealed, and waits on a card for the person
+     * to release it to the agent that asked, once; the read never runs again for it. The hold has the call's identity,
+     * so the same read asked again while it waits gets this hold. Only in On, for a tool call of a valid request with
+     * nothing refusing it. Empty when it couldn't be held or its answer kept: the answer then reaches no one. Never
+     * throws.
+     *
+     * @param shown the values it read, as their kind shows them, for the card
+     */
+    public Optional<HoldOutcome> holdAnswer(HoldRequest q,
+                                            com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult result,
+                                            List<String> shown) {
+        if (q == null || result == null || result.error() || q.hop() == null || results == null
+                || q.hop().capabilityType() != CapabilityType.TOOL || !q.hop().stepMode().mode().enforces()) {
+            return Optional.empty();
+        }
+        try {
+            java.util.concurrent.atomic.AtomicReference<UUID> made =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            Optional<HoldOutcome> outcome = decideAnswer(q, result, shown == null ? List.of() : shown, made);
+            outcome.ifPresent(o -> record(q, o));
+            if (made.get() != null) {
+                replaceOlderCards(q, made.get(), Instant.now());
+            }
+            return outcome;
+        } catch (RuntimeException e) {
+            log.warn("Intent hold [{}]: couldn't hold the answer of '{}' ({}); it reaches no one", q.correlationId(),
+                    q.hop().publicName(), e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    private Optional<HoldOutcome> decideAnswer(
+            HoldRequest q, com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult result,
+            List<String> shown, java.util.concurrent.atomic.AtomicReference<UUID> made) {
+        Hop hop = q.hop();
+        IntentReservation r = hop.intentReservation();
+        TaskRef ref = hop.taskRef();
+        Map<String, Object> f = facts(q);
+        if (!validTask(q, r, ref, f) || refusingFact(f)) {
+            return Optional.empty();
+        }
+        byte[] argBytes = CanonicalJson.bytes(heldArgs(hop));
+        if (argBytes.length > properties.getMaxHeldArgsBytes()) {
+            return Optional.empty();
+        }
+        String argsJson = new String(argBytes, StandardCharsets.UTF_8);
+        String callMac = callMac(hop, ref.id(), q.inputSchema(), r.envelope());
+        TaskState state = r.state();
+        ReentrantLock lock = state.holdLock();
+        if (!tryLock(lock)) {
+            return Optional.empty();
+        }
+        try {
+            Instant now = Instant.now();
+            if (state.isStopped() || state.isSuperseded()) {
+                return Optional.empty(); // an ended request gets no new card
+            }
+            Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
+            if (existing.isPresent()) {
+                return Optional.of(byStatus(q, existing.get(), now));
+            }
+            if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()
+                    || store.callHoldCount(ref.id()) >= properties.getMaxHoldsPerTask()) {
+                return Optional.empty();
+            }
+            String reason = String.format(ANSWER_HELD_REASON, shown.isEmpty() ? "a value" : String.join(", ", shown));
+            HoldStore.Created c = store.create(newHold(q, r, ref, f, HoldKind.CALL, HoldCard.ANSWER_HELD,
+                    List.of(HoldCard.ANSWER_HELD), List.of(), callMac, argsJson, reason), now);
+            if (!c.created()) {
+                return Optional.of(byStatus(q, c.hold(), now));
+            }
+            UUID id = c.hold().id();
+            boolean kept = results.keep(id, ref.id(), r.envelope().tenant(), RequestResultStore.HELD,
+                    Instant.ofEpochSecond(r.envelope().exp()), CapabilityType.TOOL.name(), result.payload(),
+                    result.downstreamFailed(), result.structured(), now);
+            if (!kept) {
+                // With no answer to release the card goes at once, and the answer reaches no one.
+                store.withdraw(id, "ANSWER_NOT_KEPT", now);
+                log.warn("Intent hold [{}]: the answer of '{}' couldn't be kept for the person; it reaches no one",
+                        q.correlationId(), hop.publicName());
+                return Optional.empty();
+            }
+            state.rearmWatchWithdraw();
+            made.set(id);
+            return Optional.of(new HoldOutcome(HoldOutcome.Result.HELD, id, true, String.format(ANSWER_WAITING, id)));
+        } finally {
+            lock.unlock();
+        }
+    }
+
     /** Build order step 88: what a stopped-partway handover's hold keeps of the other agent's task, in stored form. */
     static Map<String, Object> peerTurn(
             com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult.Interruption stopped) {
@@ -901,7 +1000,9 @@ public class HoldService {
         switch (h.status()) {
             case PENDING -> {
                 if (h.pendingAt(now)) {
-                    return new HoldOutcome(HoldOutcome.Result.SAME, h.id(), true, String.format(HELD, h.id()));
+                    // Build order step 98: an answer that waits was never run again, so it is released, not run.
+                    String held = h.card() == HoldCard.ANSWER_HELD ? ANSWER_WAITING : HELD;
+                    return new HoldOutcome(HoldOutcome.Result.SAME, h.id(), true, String.format(held, h.id()));
                 }
                 if (store.expire(h.id(), "nobody answered in time", now)) {
                     expired(h, q != null ? q.correlationId() : null);
@@ -1115,7 +1216,8 @@ public class HoldService {
                 flags, checkedWith(hop, task.tenant()),
                 hasCall && hop.capabilityType() == CapabilityType.TOOL ? retypeArg(hop, task.tenant()) : null, reason,
                 q.correlationId(), hop.traceId(), null, null, null, workloadOf(hop),
-                kind == HoldKind.CALL && hasCall && card != HoldCard.PEER_INTERRUPTED ? hop.retypes() : List.of());
+                kind == HoldKind.CALL && hasCall && card != HoldCard.PEER_INTERRUPTED && card != HoldCard.ANSWER_HELD
+                        ? hop.retypes() : List.of());
     }
 
     /**

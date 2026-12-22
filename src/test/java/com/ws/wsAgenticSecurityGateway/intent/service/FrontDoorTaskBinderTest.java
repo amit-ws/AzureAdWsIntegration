@@ -444,6 +444,45 @@ class FrontDoorTaskBinderTest {
     }
 
     @Test
+    @DisplayName("Build order step 98: a send's recipient written as a name is found through the tenant's directory "
+            + "tools and sealed into the request in the name's place; nothing found, or a send that has its "
+            + "recipient, leaves the request as read")
+    void foundRecipientSealed() {
+        TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(ref, true));
+        com.ws.wsAgenticSecurityGateway.intent.model.Clause send = new com.ws.wsAgenticSecurityGateway.intent.model
+                .Clause(null, com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN, List.of(), null, null, null, null,
+                List.of(), List.of(), null, null);
+        TaskSpec spec = new TaskSpec(List.of(send), List.of(), List.of(), List.of(), modelSpec().capture());
+        TaskSlot name = new TaskSlot("the finance team", 12, 28);
+        doReturn(new IntentCaptureService.CaptureResult(spec, "MODEL", 0, List.of(), Map.of(), name)).when(capture)
+                .captureTyped(any(), any(), any(), anyInt());
+        com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers =
+                mock(com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers.class);
+        when(resolvers.resolve(eq("amitdev.local"), eq("the finance team"), any(), any())).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers.Found("finance@example.com", "directory")));
+        binder.setResolvers(resolvers);
+
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        Map<String, Object> b = consoleAttrs();
+        b.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "turn-2"));
+        when(resolvers.resolve(any(), any(), any(), any())).thenReturn(Optional.empty());
+        binder.bind(hop(b), humanRoot(SUB, true), "amitdev.local");
+
+        ArgumentCaptor<NewTask> task = ArgumentCaptor.forClass(NewTask.class);
+        verify(store, times(2)).createTask(task.capture(), any());
+        TaskSpec found = task.getAllValues().get(0).task();
+        assertThat(found.clauses().get(0).recipients()).containsExactly(new TaskSlot("finance@example.com", 12, 28));
+        assertThat(found.foundRecipients()).containsExactly("finance@example.com");
+        assertThat(found.found()).containsExactly(new TaskSpec.Found("the finance team", "finance@example.com"));
+        TaskSpec none = task.getAllValues().get(1).task();
+        assertThat(none.clauses().get(0).recipients()).isEmpty();
+        assertThat(none.foundRecipients()).isEmpty();
+    }
+
+    @Test
     @DisplayName("first console call of a turn: captures once, stores the task, keeps its reference on the call")
     void createdOnFirstCall() {
         TaskRef ref = new TaskRef(UUID.randomUUID(), "s256");

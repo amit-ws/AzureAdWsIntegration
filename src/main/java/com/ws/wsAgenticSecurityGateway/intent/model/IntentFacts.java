@@ -182,6 +182,12 @@ public final class IntentFacts {
      */
     public static final String BOUND_VALUES = "intentBoundValues";
     /**
+     * Whether the step is a read of a value that came back in an earlier answer of the request instead of from the
+     * person's words (build order step 98): it runs, and its answer waits until a field the system writes in it names
+     * the person or someone bound to the request, or the person releases it. False for any other step.
+     */
+    public static final String ANSWER_HELD = "intentAnswerHeld";
+    /**
      * The step that first brought outside content into the request, by its capability's name (build order step 90), or
      * {@link Values#NO_SOURCE} when the request hasn't read any, or has but the gateway can't tell which step did (its
      * state of the request was lost, so it counts as read). Once set, a change or a send has every value it passes on

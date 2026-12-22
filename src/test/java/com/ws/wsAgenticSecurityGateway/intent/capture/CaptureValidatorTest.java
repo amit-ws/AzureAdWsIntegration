@@ -528,6 +528,27 @@ class CaptureValidatorTest {
         }
 
         @Test
+        @DisplayName("build order step 98: a recipient written as a name is kept apart, trimmed, where it is in the "
+                + "words, for a directory to find; 'me', an address, a name with an @ or no letter, or one too long "
+                + "is not")
+        void recipientName() {
+            CaptureValidator.Validated named = run("email it to the finance team",
+                    out("READ", "", false, "null", "null", true, q("the finance team")));
+            assertThat(named.spec().recipient()).isNull();
+            assertThat(named.recipientName()).isEqualTo(new TaskSlot("the finance team", 12, 28));
+            assertThat(run("send it to myself", out("READ", "", false, "null", "null", true, q("myself")))
+                    .recipientName()).isNull();
+            assertThat(run("email it to ana.lee@example.com", out("READ", "", false, "null", "null", true,
+                    q("ana.lee@example.com"))).recipientName()).isNull();
+            assertThat(CaptureValidator.nameSlot("email it to  Bob ", " Bob ")).isEqualTo(new TaskSlot("Bob", 13, 16));
+            assertThat(CaptureValidator.nameSlot("email it to bob@", "bob@")).isNull();
+            assertThat(CaptureValidator.nameSlot("email it to 42", "42")).isNull();
+            String longName = "x".repeat(CaptureValidator.RECIPIENT_NAME_MOST + 1);
+            assertThat(CaptureValidator.nameSlot("email it to " + longName, longName)).isNull();
+            assertThat(CaptureValidator.nameSlot("email it to Bob", "Carol")).isNull();
+        }
+
+        @Test
         @DisplayName("a send needs a send word in the message: 'share me' / 'give me' are answers here, not sends")
         void sendNeedsASendWord() {
             CaptureValidator.Validated v = run("share me tesla stock news, and its pricing",

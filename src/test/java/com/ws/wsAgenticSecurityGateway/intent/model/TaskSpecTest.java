@@ -146,25 +146,35 @@ class TaskSpecTest {
             // Build order step 78: the same for a request with no names it couldn't match.
             assertThat(tree.has("unmatched")).isFalse();
             ((ObjectNode) tree).putNull("unmatched");
+            // Build order step 98: and for a request with no recipient found in a directory.
+            assertThat(tree.has("found")).isFalse();
+            ((ObjectNode) tree).putNull("found");
             TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
         }
 
         @Test
-        @DisplayName("build order steps 75 and 78: a request with earlier values and names it couldn't match keeps "
-                + "them, each with its message or its place in the words, and reads back to the same record with "
-                + "nothing filled in")
+        @DisplayName("build order steps 75, 78 and 98: a request with earlier values, names it couldn't match and a "
+                + "recipient found in a directory keeps them, each with its message or its place in the words, and "
+                + "reads back to the same record with nothing filled in")
         void earlierRoundTrip() throws Exception {
             Clause read = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(AI202),
                     null, null, null, null, List.of(), List.of(), null, null);
-            TaskSpec s = new TaskSpec(List.of(read), List.of(), List.of(), List.of(), MODEL)
+            Clause send = new Clause(null, Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(),
+                    null, null, null, null, List.of(), List.of(), null, null);
+            TaskSpec s = new TaskSpec(List.of(read, send), List.of(), List.of(), List.of(), MODEL)
                     .withEarlier(List.of(new EarlierValue("BA 117", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L)))
-                    .withUnmatched(List.of(new TaskSlot("Skyways", 7, 14)));
+                    .withUnmatched(List.of(new TaskSlot("Skyways", 7, 14)))
+                    .withFoundRecipient("the finance team", new TaskSlot("finance@example.com", 30, 46));
             byte[] bytes = CanonicalJson.bytes(s);
             JsonNode tree = strict.readTree(bytes);
-            assertThat(tree.fieldNames()).toIterable()
-                    .containsExactly("capture", "ceilings", "clauses", "earlier", "excluded", "offer", "unmatched");
+            assertThat(tree.fieldNames()).toIterable().containsExactly("capture", "ceilings", "clauses", "earlier",
+                    "excluded", "found", "offer", "unmatched");
+            assertThat(tree.get("found")).hasSize(1);
+            assertThat(tree.get("found").get(0).fieldNames()).toIterable().containsExactly("address", "name");
+            assertThat(tree.get("clauses").get(1).get("recipients").get(0).get("value").asText())
+                    .isEqualTo("finance@example.com");
             assertThat(tree.get("earlier").get(0).fieldNames()).toIterable()
                     .containsExactly("at", "request", "value");
             assertThat(tree.get("unmatched").get(0).fieldNames()).toIterable()
@@ -174,9 +184,54 @@ class TaskSpecTest {
             assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117");
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
             assertThat(back.unmatchedNames()).extracting(TaskSlot::value).containsExactly("Skyways");
-            assertThat(s.withEarlier(List.of()).withUnmatched(List.of())).as("none again: left out again").isEqualTo(
-                    new TaskSpec(List.of(read), List.of(), List.of(), List.of(), MODEL));
+            assertThat(back.foundRecipients()).containsExactly("finance@example.com");
+            assertThat(back.foundFor("Finance team.")).isTrue();
         }
+    }
+
+    @Test
+    @DisplayName("build order step 98: a recipient found for a name goes on each send part that has none, in the place "
+            + "of the name in the words, and is listed once as found; a request whose sends all have recipients, or "
+            + "nothing found, stays as it was")
+    void foundRecipient() throws Exception {
+        TaskSlot named = new TaskSlot("ops@example.com", 0, 15);
+        TaskSpec open = spec(part(Clause.Effect.SEND, Clause.Polarity.DO, List.of(), null, null, List.of()),
+                part(Clause.Effect.READ, Clause.Polarity.DO, List.of(), null, null, List.of()));
+        TaskSlot found = new TaskSlot("finance@example.com", 8, 25);
+        TaskSpec withIt = open.withFoundRecipient(" the finance team ", found);
+        assertThat(withIt.clauses().get(0).recipients()).containsExactly(found);
+        assertThat(withIt.clauses().get(1).recipients()).isEmpty();
+        assertThat(withIt.foundRecipients()).containsExactly("finance@example.com");
+        assertThat(withIt.withFoundRecipient("the finance team", found).foundRecipients()).as("listed once")
+                .containsExactly("finance@example.com");
+        assertThat(withIt.withFoundRecipient("finance", found).foundRecipients()).as("one address, two names")
+                .containsExactly("finance@example.com");
+        assertThat(open.withFoundRecipient("the finance team", null)).isSameAs(open);
+        assertThat(open.withFoundRecipient(" ", found)).isSameAs(open);
+        assertThat(open.foundRecipients()).isEmpty();
+        TaskSpec full = spec(part(Clause.Effect.SEND, Clause.Polarity.DO, List.of(), null, null, List.of(named)));
+        assertThat(full.withFoundRecipient("the finance team", found).clauses().get(0).recipients())
+                .containsExactly(named);
+        ObjectMapper json = new ObjectMapper();
+        assertThat(json.writeValueAsString(open)).doesNotContain("found");
+        assertThat(json.writeValueAsString(withIt))
+                .contains("\"found\":[{\"name\":\"the finance team\",\"address\":\"finance@example.com\"}]");
+    }
+
+    @Test
+    @DisplayName("build order step 98: a name counts as one a recipient was found for when it differs only in case, "
+            + "spacing, a leading \"the\" or a closing stop; any other name, or none, doesn't")
+    void foundFor() {
+        TaskSpec open = spec(part(Clause.Effect.SEND, Clause.Polarity.DO, List.of(), null, null, List.of()));
+        TaskSpec withIt = open.withFoundRecipient("the Finance  Team", new TaskSlot("finance@example.com", 8, 25));
+        assertThat(withIt.foundFor("finance team")).isTrue();
+        assertThat(withIt.foundFor("The finance team!")).isTrue();
+        assertThat(withIt.foundFor("FINANCE TEAM")).isTrue();
+        assertThat(withIt.foundFor("finance")).isFalse();
+        assertThat(withIt.foundFor("the finance team lead")).isFalse();
+        assertThat(withIt.foundFor("the")).isFalse();
+        assertThat(withIt.foundFor(null)).isFalse();
+        assertThat(open.foundFor("finance team")).isFalse();
     }
 
     @Test

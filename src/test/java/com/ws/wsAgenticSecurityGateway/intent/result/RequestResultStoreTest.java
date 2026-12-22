@@ -97,6 +97,49 @@ class RequestResultStoreTest {
     }
 
     @Test
+    @DisplayName("build order step 98: a held answer is kept but neither counted nor handed out; released, it becomes "
+            + "the request's finished answer, served once; it can't be released twice, by another tenant, for another "
+            + "request, after its time, or once changed outside the gateway")
+    void heldThenReleased() {
+        when(repository.release(any(), any(), any(), any())).thenAnswer(i -> {
+            IntentRequestResultEntity r = rows.get((UUID) i.getArgument(0));
+            LocalDateTime at = i.getArgument(3);
+            if (r == null || !r.getWsTenantName().equals(i.getArgument(1)) || !RequestResultStore.HELD.equals(
+                    r.getOutcome()) || r.getServedAt() != null || !r.getKeepUntil().isAfter(at)) {
+                return 0;
+            }
+            r.setOutcome(RequestResultStore.DONE);
+            r.setResultMac(i.getArgument(2));
+            return 1;
+        });
+        Map<String, Object> structured = Map.of("holding", Map.of("symbol", "GM", "owner", "someone@example.com"));
+        assertThat(store.keep(hold, task, TENANT, RequestResultStore.HELD, EXP, answer("GM: 40 shares"), false,
+                structured, RAN)).isTrue();
+        assertThat(store.window(task, TENANT, RAN.plusSeconds(10))).as("not the request's to finish with").isEmpty();
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(10))).as("not handed out").isEmpty();
+
+        assertThat(store.release(hold, task, "another-tenant", RAN.plusSeconds(20))).isFalse();
+        assertThat(store.release(hold, UUID.randomUUID(), TENANT, RAN.plusSeconds(20))).isFalse();
+        assertThat(store.release(hold, task, TENANT, EXP.plus(Duration.ofMinutes(3)))).as("time up").isFalse();
+        assertThat(store.release(hold, task, TENANT, RAN.plusSeconds(20))).isTrue();
+        assertThat(rows.get(hold).getOutcome()).isEqualTo(RequestResultStore.DONE);
+        assertThat(store.release(hold, task, TENANT, RAN.plusSeconds(21))).as("only once").isFalse();
+
+        assertThat(store.window(task, TENANT, RAN.plusSeconds(30)).get().kept()).isEqualTo(1);
+        Optional<RequestResultStore.Served> served = store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(30));
+        assertThat(served).isPresent();
+        assertThat(served.get().outcome()).isEqualTo(RequestResultStore.DONE);
+        assertThat(served.get().answer().toolResult().structuredContent()).isEqualTo(structured);
+
+        UUID edited = UUID.randomUUID();
+        assertThat(store.keep(edited, task, TENANT, RequestResultStore.HELD, EXP, answer("F: 2 shares"), false,
+                Map.of(), RAN)).isTrue();
+        rows.get(edited).setResultEnc(rows.get(hold).getResultEnc());
+        assertThat(store.release(edited, task, TENANT, RAN.plusSeconds(40))).as("changed outside").isFalse();
+        assertThat(rows.get(edited).getOutcome()).isEqualTo(RequestResultStore.HELD);
+    }
+
+    @Test
     @DisplayName("an approved call's whole answer is kept until its card's expiry plus two minutes, then handed to the "
             + "agent finishing the answer exactly as it came, and only once")
     void keptThenServedOnce() {

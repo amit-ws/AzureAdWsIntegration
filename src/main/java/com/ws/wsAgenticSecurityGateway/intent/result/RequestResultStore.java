@@ -46,6 +46,11 @@ public class RequestResultStore {
     /** How the approved call ended, as kept: it ran, or the tool reported its own failure. */
     public static final String DONE = "DONE";
     public static final String FAILED = "FAILED";
+    /**
+     * Build order step 98: the answer of a read that ran, waiting for the person to release it. Never counted or used
+     * until released, when it becomes {@link #DONE}.
+     */
+    public static final String HELD = "HELD";
 
     private final IntentRequestResultRepository repository;
     private final SecretCryptoService crypto;
@@ -102,7 +107,7 @@ public class RequestResultStore {
     public boolean keep(UUID holdId, UUID taskId, String tenant, String outcome, Instant cardExpiry, String kind,
                         Object content, boolean toolError, Map<String, Object> structured, Instant now) {
         if (holdId == null || taskId == null || tenant == null || cardExpiry == null
-                || !(DONE.equals(outcome) || FAILED.equals(outcome))) {
+                || !(DONE.equals(outcome) || FAILED.equals(outcome) || HELD.equals(outcome))) {
             return false;
         }
         Instant keepUntil = cardExpiry.plus(properties.getResultKeep());
@@ -139,6 +144,36 @@ public class RequestResultStore {
         }
     }
 
+    /**
+     * Build order step 98: a held answer the person released becomes the finished step's answer, used once to finish
+     * its request like any approved step's. Returns whether it was released: false for an answer that isn't held, is
+     * someone else's, was changed outside the gateway, or whose time is up. Never throws.
+     */
+    @Transactional(timeout = 2)
+    public boolean release(UUID holdId, UUID taskId, String tenant, Instant now) {
+        if (holdId == null || taskId == null || tenant == null) {
+            return false;
+        }
+        try {
+            Optional<IntentRequestResultEntity> found = repository.findById(holdId);
+            if (found.isEmpty()) {
+                return false;
+            }
+            IntentRequestResultEntity row = found.get();
+            if (!tenant.equals(row.getWsTenantName()) || !taskId.equals(row.getTaskId())
+                    || !HELD.equals(row.getOutcome()) || !verifies(row)) {
+                return false;
+            }
+            String mac = keys.resultId(row.getKeyId(), holdId, taskId, DONE,
+                    instant(row.getKeepUntil()).getEpochSecond(), row.getResultEnc());
+            return repository.release(holdId, tenant, mac, utc(now)) == 1;
+        } catch (RuntimeException e) {
+            log.warn("Kept results: hold {}'s held answer couldn't be released ({})", holdId,
+                    e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     // ── Reading ──────────────────────────────────────────────────────────────────────────────────────────
 
     /**
@@ -154,8 +189,8 @@ public class RequestResultStore {
         int kept = 0;
         int served = 0;
         for (IntentRequestResultEntity row : repository.findByTaskIdAndWsTenantName(taskId, tenant)) {
-            if (!verifies(row)) {
-                continue;
+            if (HELD.equals(row.getOutcome()) || !verifies(row)) {
+                continue; // build order step 98: a held answer isn't the request's to finish with yet
             }
             Instant keepUntil = instant(row.getKeepUntil());
             if (!now.isBefore(keepUntil)) {
@@ -192,7 +227,7 @@ public class RequestResultStore {
             log.error("Kept results: hold {}'s kept result belongs to another request or tenant; not used", holdId);
             return Optional.empty();
         }
-        if (row.getServedAt() != null || !now.isBefore(instant(row.getKeepUntil()))) {
+        if (row.getServedAt() != null || !now.isBefore(instant(row.getKeepUntil())) || HELD.equals(row.getOutcome())) {
             return Optional.empty();
         }
         if (!verifies(row)) {

@@ -216,6 +216,17 @@ public class IntentFactsService {
     }
 
     /**
+     * Build order step 98: the tenant's directory tools. A read through one, of a name the person wrote that it found
+     * their send's recipient for, is part of the request. Without them such a read is checked as any other.
+     */
+    private volatile com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers;
+
+    @Autowired(required = false)
+    public void setResolvers(com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers) {
+        this.resolvers = resolvers;
+    }
+
+    /**
      * Labels tried in preview (build order step 42): what one would have done with a step is worked out beside the
      * step and only recorded. Absent in unit tests that don't need it.
      */
@@ -514,6 +525,33 @@ public class IntentFactsService {
         } catch (RuntimeException e) {
             log.warn("Intent: what '{}' brought back couldn't join its request's binding chain ({})", hop.publicName(),
                     e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Build order step 98: whether a held read's answer belongs to its request after all: in every record, the address
+     * in each field the system writes is the person's own or one bound to the request. The caller checked that the
+     * answer matched the shape its tool declares. False whenever it can't be told, so the answer waits for the person.
+     * Never throws.
+     */
+    public boolean ownsAnswer(Hop hop, String outputSchema, Map<String, Object> structured) {
+        Bindings b = bindings;
+        IntentReservation r = hop == null ? null : hop.intentReservation();
+        if (b == null || r == null || r.envelope() == null || structured == null || outputSchema == null) {
+            return false;
+        }
+        try {
+            String tenant = r.envelope().tenant(); // the request's own tenant, as checked
+            DoorKinds kinds = kindsFor(tenant, r.envelope());
+            String email = r.envelope().owner() != null ? r.envelope().owner().email() : null;
+            String self = email == null ? null : kinds.key(DoorKinds.RECIPIENT, email);
+            Bindings.View view = b.view(tenant, r.taskId());
+            return b.owned(tenant, hop.serverName(), hop.originalName(), outputSchema, structured, kinds,
+                    k -> k.equals(self) || view.bound(DoorKinds.RECIPIENT, k));
+        } catch (RuntimeException e) {
+            log.warn("Intent: whose answer '{}' brought back couldn't be told ({}); it waits for the person",
+                    hop.publicName(), e.getClass().getSimpleName());
+            return false;
         }
     }
 
@@ -893,6 +931,9 @@ public class IntentFactsService {
             // values, sealed into the next agent's token.
             hop.noteRetypes(reading.cardRetypes());
             hop.setHandedOut(reading.handedOut());
+            // Build order step 98: what a read whose answer waits was about, as the request's kinds show it.
+            hop.noteHeldValues(Boolean.TRUE.equals(facts.get(IntentFacts.ANSWER_HELD))
+                    ? List.copyOf(reading.off().held().values()) : List.of());
             // Build order step 89: the one change or send the approved card allows, taken when the step is sent.
             hop.setApprovedChangeCard(reading.byCard() ? card.id() : null);
             if (preview != null) {
@@ -997,6 +1038,8 @@ public class IntentFactsService {
         boolean replayChange = card != null && type == CapabilityType.TOOL && label != null && !broken
                 && (changes || sends);
         OffTask off = ruled.off() ? ruled
+                : effect == ToolEffect.READ && type == CapabilityType.TOOL && label != null && !broken
+                && directoryRead(hop, called, spec, envelope, kinds) ? OffTask.ON
                 : label != null && effect != null && !broken && !handover
                 ? offTask(effect, label, hop.arguments(), called, replayChange ? withCard(named, called, card, kinds)
                 : named, spec, envelope, fallback, words, kinds, answers, addLimit, replayChange ? card : null, bound)
@@ -1609,6 +1652,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.PASTED_VALUE, s.pastedValue());
         facts.put(IntentFacts.EARLIER_VALUE, !offTask && s.off().earlier()); // build order step 75
         facts.put(IntentFacts.BOUND_VALUES, (long) (offTask ? 0 : s.off().bound())); // build order step 97
+        facts.put(IntentFacts.ANSWER_HELD, !offTask && !s.off().held().isEmpty()); // build order step 98
         facts.put(IntentFacts.OPEN_TARGETS_USED, (long) state.addedCount());
         facts.put(IntentFacts.ADD_OFFERED, addOffered);
         facts.put(IntentFacts.HANDOVER, s.handover());
@@ -1706,7 +1750,7 @@ public class IntentFactsService {
      * order step 69), by their key in the door's kind with how the kind shows each.
      */
     record OffTask(boolean off, Reason why, Map<String, String> toAdd, boolean earlier, List<String> unasked,
-                   int bound) {
+                   int bound, Map<String, String> held) {
         static final OffTask ON = new OffTask(false, null, Map.of(), false);
         /**
          * Build order step 75: on task with values the person named only in an earlier message of the conversation,
@@ -1717,13 +1761,14 @@ public class IntentFactsService {
         /** A step off task offers nothing to add: a request is never widened for a step that is refused. */
         OffTask {
             unasked = unasked == null ? List.of() : List.copyOf(unasked);
-            if (off && ((toAdd != null && !toAdd.isEmpty()) || earlier || !unasked.isEmpty())) {
+            held = held == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(held));
+            if (off && ((toAdd != null && !toAdd.isEmpty()) || earlier || !unasked.isEmpty() || !held.isEmpty())) {
                 throw new IllegalArgumentException("A step off task offers no values to add");
             }
         }
 
         OffTask(boolean off, Reason why, Map<String, String> toAdd, boolean earlier) {
-            this(off, why, toAdd, earlier, List.of(), 0);
+            this(off, why, toAdd, earlier, List.of(), 0, Map.of());
         }
 
         OffTask(boolean off, Reason why, Map<String, String> toAdd) {
@@ -1735,7 +1780,7 @@ public class IntentFactsService {
          * (a change's new value), which the person confirms first.
          */
         OffTask withUnasked(List<String> inputs) {
-            return new OffTask(off, why, toAdd, earlier, inputs, bound);
+            return new OffTask(off, why, toAdd, earlier, inputs, bound, held);
         }
 
         /**
@@ -1743,7 +1788,17 @@ public class IntentFactsService {
          * it acts on as the request's own. A step off task counts none.
          */
         OffTask withBound(int values) {
-            return off || values <= 0 ? this : new OffTask(off, why, toAdd, earlier, unasked, values);
+            return off || values <= 0 ? this : new OffTask(off, why, toAdd, earlier, unasked, values, held);
+        }
+
+        /**
+         * Build order step 98: this read, on task, of values that came back in an earlier answer of the request instead
+         * of from the person's words, by their key in the door's kind with how the kind shows each: it runs, and its
+         * answer waits for the person unless what the system wrote in it names them or someone bound to the request.
+         */
+        OffTask withHeld(Map<String, String> values) {
+            return off || values == null || values.isEmpty() ? this
+                    : new OffTask(off, why, toAdd, earlier, unasked, bound, values);
         }
 
         static OffTask off(Reason why) {
@@ -1759,6 +1814,29 @@ public class IntentFactsService {
         static OffTask add(Map<String, String> values, boolean earlier) {
             return new OffTask(false, null, Collections.unmodifiableMap(new LinkedHashMap<>(values)), earlier);
         }
+    }
+
+    /**
+     * Build order step 98: a read's values the request doesn't name, when every one the person hasn't added came back
+     * in an earlier answer of the request without binding to it; empty otherwise (a value from nowhere the gateway saw
+     * is offered to the person to add, as before), and for a request that couldn't be read.
+     */
+    static Map<String, String> heldValues(Map<String, String> unnamed, AddAnswers answers, Bindings.View bound,
+                                          boolean fallback) {
+        if (fallback || bound == null || !bound.any()) {
+            return Map.of();
+        }
+        Map<String, String> held = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : unnamed.entrySet()) {
+            if (answers != null && answers.added(e.getKey())) {
+                continue;
+            }
+            if (e.getValue() == null || bound.seen(DoorKinds.TARGET, e.getKey()).isEmpty()) {
+                return Map.of();
+            }
+            held.put(e.getKey(), e.getValue());
+        }
+        return held;
     }
 
     /**
@@ -1828,6 +1906,13 @@ public class IntentFactsService {
                     // Only a value of the door's kind for what a request is about can be shown to the person and added
                     // (M1, build order steps 61 and 69): anything else is refused.
                     return OffTask.off(unnamedReason(effect, unnamed, named, words, bound));
+                }
+                // Build order step 98: a read only of values that came back in an earlier answer of the request, which
+                // the gateway saw there but couldn't bind to it, reads what outside content chose. It runs, and its
+                // answer waits for the person unless what the system wrote in it ties it to the request.
+                Map<String, String> held = heldValues(unnamed, answers, bound, fallback);
+                if (!held.isEmpty()) {
+                    return OffTask.ON.withBound(boundHere.size()).withHeld(held);
                 }
                 // Build order step 69: a value the person added counts as named for the request's reads; the rest are
                 // offered to them to add, in any request, within the most values one request may ask to add.
@@ -2696,6 +2781,27 @@ public class IntentFactsService {
             case AGENT_MOVED_ON -> ReasonCode.TASK_AGENT_MOVED_ON;
             case NO_PERSON -> ReasonCode.NO_PERSON;
         });
+    }
+
+    /**
+     * Build order step 98: whether a read reaches only a name the person wrote for their send's recipient, through the
+     * directory tool the tenant set up to find recipients by name, which found one for it: the assistant looking up
+     * the address the request already holds. Its answer is checked as any other read's.
+     */
+    boolean directoryRead(Hop hop, Map<String, String> called, TaskSpec spec, TaskEnvelope envelope,
+                          DoorKinds kinds) {
+        com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers r = resolvers;
+        if (r == null || spec == null || envelope == null || spec.foundRecipients().isEmpty() || called.size() != 1
+                || hop.arguments() == null) {
+            return false;
+        }
+        Optional<String> input = r.nameInput(envelope.tenant(), hop.serverName(), hop.originalName());
+        Object name = input.map(hop.arguments()::get).orElse(null);
+        if (!(name instanceof String s) || !spec.foundFor(s)) {
+            return false;
+        }
+        String key = kinds == null ? null : kinds.key(DoorKinds.TARGET, s);
+        return called.containsKey(key != null ? key : NOT_OF_KIND + s.strip());
     }
 
     /** What the assistant tried with a value the person didn't name: a look-up, a change or a send. */

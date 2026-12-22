@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -184,6 +185,83 @@ public class Bindings {
                     tool, e.getClass().getSimpleName());
             return 0;
         }
+    }
+
+    /**
+     * Build order step 98: whether what the system wrote in a read's answer ties every record of it to the request:
+     * the answer has a field two admins marked as written by the system, for the shape the tool declares now, whose
+     * values read as the door's kind for who a step goes to (an address), each such field has one in every record, and
+     * {@code ours} accepts every one (the person's own address, or one bound to the request). False whenever it can't
+     * be told. Never throws.
+     *
+     * @param owner the server the read went to
+     * @param tool  the tool, by the name its server gives it
+     */
+    public boolean owned(String tenant, String owner, String tool, String outputSchema, Map<String, Object> answer,
+                         DoorKinds kinds, Predicate<String> ours) {
+        if (tenant == null || owner == null || tool == null || outputSchema == null || answer == null || ours == null) {
+            return false;
+        }
+        try {
+            FieldMarks m = marks;
+            Set<String> written = m == null ? Set.of()
+                    : m.systemWrittenFields(tenant, owner, tool, FieldMarks.shapeS256(outputSchema));
+            return !written.isEmpty() && ownedBy(JSON.readTree(outputSchema), answer, kinds, written, ours);
+        } catch (JsonProcessingException | RuntimeException e) {
+            log.warn("What '{}' brought back couldn't be checked against its request ({}); it isn't taken as its own",
+                    tool, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** As {@link #owned}, for an answer already read: pure, for tests. */
+    static boolean ownedBy(JsonNode schema, Map<String, Object> answer, DoorKinds kinds, Set<String> written,
+                           Predicate<String> ours) {
+        RelationDrafter.Fields fields = RelationDrafter.fields(schema);
+        ValueKind recipient = kinds == null ? null : kinds.of(DoorKinds.RECIPIENT).orElse(null);
+        if (fields == null || answer == null || recipient == null || written == null || ours == null) {
+            return false;
+        }
+        Collection<ValueKind> inForce = kinds.byKey().values();
+        boolean any = false;
+        for (RelationDrafter.Field f : fields.fields()) {
+            RelationDrafter.Match m = written.contains(f.path()) ? RelationDrafter.match(f, inForce) : null;
+            if (m == null || !m.kind().key().equals(recipient.key())) {
+                continue;
+            }
+            int records = records(answer, f.path());
+            List<Located> values = located(answer, f.path());
+            if (records < 1 || values.size() != records) {
+                return false; // a record without one, a list too long to read whole, or more than one a record
+            }
+            for (Located l : values) {
+                String key = kinds.key(DoorKinds.RECIPIENT, l.raw());
+                if (key == null || !ours.test(key)) {
+                    return false;
+                }
+            }
+            any = true;
+        }
+        return any;
+    }
+
+    /**
+     * How many records an answer has along a field path: the length of the first list on it, or 1 for a path through
+     * no list; -1 when that list is longer than the records read, or the path doesn't reach one.
+     */
+    static int records(Map<String, Object> answer, String path) {
+        Object node = answer;
+        for (String seg : path.split("\\.")) {
+            if (!(node instanceof Map<?, ?> map)) {
+                return -1;
+            }
+            boolean list = seg.endsWith("[]");
+            node = map.get(list ? seg.substring(0, seg.length() - 2) : seg);
+            if (list) {
+                return node instanceof List<?> items && items.size() <= MOST_RECORDS ? items.size() : -1;
+            }
+        }
+        return 1;
     }
 
     /**

@@ -821,6 +821,11 @@ public class TaskStore implements TaskKeyIds {
         if (root != null && root.path("task") instanceof ObjectNode task && !task.has("unmatched")) {
             task.putNull("unmatched");
         }
+        // Build order step 98: a request with no recipient found in a directory (and every request before then) leaves
+        // the found recipients out, so its bytes stay as they were.
+        if (root != null && root.path("task") instanceof ObjectNode task && !task.has("found")) {
+            task.putNull("found");
+        }
         if (root != null && root.path("task").path("capture").path("typed") instanceof ObjectNode typed) {
             if (!typed.has("cutFrom")) {
                 typed.put("cutFrom", 0);

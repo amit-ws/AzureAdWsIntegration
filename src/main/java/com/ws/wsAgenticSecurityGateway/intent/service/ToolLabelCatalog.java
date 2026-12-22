@@ -137,6 +137,24 @@ public class ToolLabelCatalog {
         return forHop(hop, tenant).map(StoredLabel::label);
     }
 
+    /**
+     * Build order step 98: the label in force for a tool, by its server and the name its server gives it, as a step of
+     * the tool would read it now; empty for none, or when the labels can't be read.
+     */
+    public Optional<ToolLabel> inForce(String tenant, String owner, String key) {
+        if (tenant == null || owner == null || key == null) {
+            return Optional.empty();
+        }
+        try {
+            LabelStore.TenantLabels labels = store.deciding(tenant);
+            return applying(labels, tenant, labels.byKey(CapabilityType.TOOL, owner, key)).map(StoredLabel::label);
+        } catch (RuntimeException e) {
+            log.warn("Labels of tenant '{}' couldn't be read ({}); '{}' counts as not reviewed", tenant,
+                    e.getClass().getSimpleName(), key);
+            return Optional.empty();
+        }
+    }
+
     private LabelRead read(Hop hop, String tenant) {
         CapabilityType type = labelType(hop.capabilityType(), hop.originalName());
         if (type == null) {

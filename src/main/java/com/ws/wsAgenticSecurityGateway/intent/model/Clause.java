@@ -64,6 +64,12 @@ public record Clause(
                 audience, scope, List.of());
     }
 
+    /** Build order step 98: the same part sent to these recipients. */
+    public Clause withRecipients(List<TaskSlot> to) {
+        return new Clause(action, effect, polarity, mood, targets, direction, amount, quantity, date, newValues,
+                to == null ? List.of() : List.copyOf(to), audience, scope, conditions);
+    }
+
     /** What a part does, in a config pack's own words. */
     public enum Effect {
         /** Looks something up and changes nothing. */

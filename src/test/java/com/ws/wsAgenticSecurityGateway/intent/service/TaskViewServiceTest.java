@@ -199,7 +199,7 @@ class TaskViewServiceTest {
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values", "bound",
-                "finish");
+                "found", "finish");
         Map<String, Object> values = map(r.body().get("values"));
         assertThat(values.keySet()).containsExactly("added", "notAdded", "record", "note");
         assertThat(values).containsEntry("added", List.of()).containsEntry("notAdded", List.of())
@@ -543,6 +543,26 @@ class TaskViewServiceTest {
         }
 
         @Test
+        @DisplayName("Build order step 98: an answer the person released is finished with that answer, so the box says "
+                + "so, never that an action ran; once an approved action ran too, it says that")
+        void releasedAnswerNote() {
+            com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                    mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+            when(results.window(any(), any(), any())).thenReturn(Optional.of(
+                    new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
+                            Instant.ofEpochSecond(IAT + 900), 1, 0)));
+            view.setResultStore(results);
+            hold(HoldKind.CALL, HoldCard.ANSWER_HELD, HoldStatus.DONE);
+            ApprovalService.Reply r = reply(DURING);
+            assertThat(list(r.body().get("approvals")).get(0)).containsEntry("answerHeld", true);
+            assertThat(map(r.body().get("finish"))).containsEntry("available", true)
+                    .containsEntry("note", TaskViewService.RELEASED_NOTE).containsEntry("released", true);
+            hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.DONE);
+            assertThat(map(reply(DURING).body().get("finish"))).containsEntry("note", TaskViewService.FINISH_NOTE)
+                    .containsEntry("released", null);
+        }
+
+        @Test
         @DisplayName("oldest first, each with 9 keys, the short reference and the tool, never its arguments")
         void shapeAndOrder() {
             StoredHold first = hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.PENDING);
@@ -596,6 +616,8 @@ class TaskViewServiceTest {
             hold(card == HoldCard.BUDGET ? HoldKind.BUDGET : card == HoldCard.ADD ? HoldKind.ADD : HoldKind.CALL, card,
                     HoldStatus.PENDING);
             String title = (String) approvals(DURING).get(0).get("title");
+            assertThat(approvals(DURING).get(0).get("answerHeld")).as("only an answer waiting to be released")
+                    .isEqualTo(card == HoldCard.ANSWER_HELD ? Boolean.TRUE : null);
             assertThat(title).isEqualTo(switch (card) {
                 case HANDOVER -> "This hands your request to another assistant";
                 case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
@@ -612,6 +634,8 @@ class TaskViewServiceTest {
                 case ADD -> "Add these companies to your request?";
                 case POLICY -> "An approval rule asks you to confirm this action";
                 case PEER_INTERRUPTED -> "The other assistant stopped partway and needs more from you";
+                case ANSWER_HELD -> "This answer waits for you: what it read came from an earlier answer, not your "
+                        + "words";
             });
         }
 
@@ -903,7 +927,8 @@ class TaskViewServiceTest {
         view.setResultStore(results);
         ApprovalService.Reply r = reply(Instant.ofEpochSecond(EXP + 120)); // minute 7 of a 5-minute request
         assertThat(map(r.body().get("finish"))).containsEntry("available", true)
-                .containsEntry("until", until.toString()).containsEntry("note", TaskViewService.FINISH_NOTE);
+                .containsEntry("until", until.toString()).containsEntry("note", TaskViewService.FINISH_NOTE)
+                .containsEntry("released", null);
         assertThat(map(r.body().get("task"))).containsEntry("status", "ended")
                 .containsEntry("nextStep", "finish-answer");
 
@@ -926,6 +951,23 @@ class TaskViewServiceTest {
         assertThat(TaskViewService.nextStep("active", null, List.of(), true)).isEqualTo("finish-answer");
         assertThat(TaskViewService.nextStep("stopped", StopCause.PERSON, List.of(), true)).isEqualTo("send-again");
         assertThat(TaskViewService.nextStep("ended", null, List.of(), false)).isEqualTo("send-again");
+    }
+
+    @Test
+    @DisplayName("Build order step 98: an answer finished only with answers the person released says so, as nothing "
+            + "they approved ran; one with an approved action that ran, or with no card that went through, doesn't")
+    void releasedOnly() {
+        Map<String, Object> released = new java.util.HashMap<>(Map.of("status", "done", "answerHeld", true));
+        Map<String, Object> ran = Map.of("status", "done");
+        Map<String, Object> waiting = Map.of("status", "waiting");
+        Map<String, Object> declined = new java.util.HashMap<>(Map.of("status", "declined", "answerHeld", true));
+        assertThat(TaskViewService.releasedOnly(List.of(released))).isTrue();
+        assertThat(TaskViewService.releasedOnly(List.of(waiting, released, declined))).isTrue();
+        assertThat(TaskViewService.releasedOnly(List.of(released, ran))).as("an action ran too").isFalse();
+        assertThat(TaskViewService.releasedOnly(List.of(ran))).isFalse();
+        assertThat(TaskViewService.releasedOnly(List.of(waiting, declined))).as("nothing went through").isFalse();
+        assertThat(TaskViewService.releasedOnly(List.of())).isFalse();
+        assertThat(TaskViewService.RELEASED_NOTE).doesNotContain("action").contains("Finish the answer");
     }
 
     @Test
