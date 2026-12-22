@@ -87,10 +87,10 @@ class FailClosedRowsTest {
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("advisor").build();
         when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
         when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
-        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
-        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
         when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.allow(Set.of("p"), 1L));
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             String name = name(t);
             when(registry.lookupByPublicName(name)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                     .publicName(name).originalName("original").serverConfigName("server").resourceUri("file://r")
@@ -119,6 +119,7 @@ class FailClosedRowsTest {
             case SKILL -> "skillInvocation";
             case PROMPT -> "promptGet";
             case RESOURCE -> "resourceRead";
+            case RESOURCE_TEMPLATE -> throw new IllegalArgumentException("not a step kind");
         };
     }
 
@@ -156,10 +157,10 @@ class FailClosedRowsTest {
         IllegalStateException boom = new IllegalStateException(SECRET);
         when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
         when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
-        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
-        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
+        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
+        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any(), any())).thenThrow(boom);
 
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             Hop h = hop(t);
             String told = refusal(h);
             assertThat(told).as(t + ": the plain sentence").contains(REASON)
@@ -182,7 +183,7 @@ class FailClosedRowsTest {
             + "inside the check)")
     void chainFails() {
         when(chains.fromTransportContext(any(), any())).thenThrow(new IllegalArgumentException(SECRET));
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             String told = refusal(hop(t));
             assertThat(told).contains(REASON).doesNotContain("hunter2");
             recordedAsFailClosed(t, Map.of());
@@ -196,7 +197,7 @@ class FailClosedRowsTest {
             + "refusal follows it")
     void evaluationFails() {
         when(engine.evaluate(any(), any(), any(), any())).thenThrow(new IllegalStateException(SECRET));
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             Hop h = hop(t);
             String told = refusal(h);
             assertThat(told).contains(REASON).doesNotContain("hunter2");
@@ -223,7 +224,7 @@ class FailClosedRowsTest {
                 com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.OFF,
                 com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode.ON)) {
             orchestrator.setIntentModeSource(com.ws.wsAgenticSecurityGateway.support.Steps.modes(mode));
-            for (CapabilityType t : CapabilityType.values()) {
+            for (CapabilityType t : CapabilityType.stepKinds()) {
                 Hop h = hop(t);
                 assertThat(refusal(h)).as("%s in %s", t, mode).contains(REASON).doesNotContain("hunter2")
                         .doesNotContain("10.0.0.5").doesNotContain("Policy evaluation error");

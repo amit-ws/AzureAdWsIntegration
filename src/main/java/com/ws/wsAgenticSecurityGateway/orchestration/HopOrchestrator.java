@@ -43,6 +43,8 @@ import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
 import com.ws.wsAgenticSecurityGateway.pdp.service.PolicyContextBuilder;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.InputSchemas;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.UriTemplates;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.ClientSession;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.session.SessionManager;
@@ -1115,6 +1117,8 @@ public class HopOrchestrator {
                 case PROMPT -> handleGetPrompt(hop);
                 case RESOURCE -> handleReadResource(hop);
                 case SKILL -> handleSkillInvocation(hop);
+                // Build order step 85: an agent reads a concrete address, never a template as such.
+                case RESOURCE_TEMPLATE -> throw new IllegalArgumentException("A template is read through an address");
             };
         } finally {
             finishIntent(hop);
@@ -2448,13 +2452,15 @@ public class HopOrchestrator {
         PolicyEvaluationRequest offRequest = null; // Watch only: the request Off decides on (M0b)
         try {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
+            // Build order step 85: the prompt's arguments reach the policy check and the request checks, read
+            // against the arguments the prompt declares, as a tool's inputs are.
             pdpRequest = policyContextBuilder.buildForPromptGet(
-                    rc, publicName, serverName, originalName,
+                    rc, publicName, serverName, originalName, hop.arguments(),
                     correlationId, sessionId, stepTenant(hop));
             pdpRequest.setActChain(actChain.toClaim());
             requireRun(hop);
             bindFrontDoor(hop, actChain);
-            offRequest = withIntentFacts(hop, actChain, pdpRequest, null);
+            offRequest = withIntentFacts(hop, actChain, pdpRequest, InputSchemas.forPrompt(descriptor.getArguments()));
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),
@@ -2687,6 +2693,18 @@ public class HopOrchestrator {
                     denialCode.getCode(), denialCode.getMessage(), publicName));
         }
 
+        if (hop.addressRefusal() != null) {
+            // Build order step 85: an address that fits more than one published template, or only templates whose
+            // parts the gateway can't read, is never read: which one it is for, or its values, can't be told.
+            log.warn("[{}] Resource address refused: session={}, address='{}': {}", correlationId, sessionId,
+                    resourceUri, hop.addressRefusal());
+            auditService.auditOrchestrationError(correlationId, sessionId, null, publicName,
+                    GatewayErrorCode.INVALID_PARAMS, hop.addressRefusal(), requestId, clientName,
+                    LocalDateTime.now(), ++seq);
+            throw new StepRefusedException(String.format("[%d] %s", GatewayErrorCode.INVALID_PARAMS.getCode(),
+                    hop.addressRefusal()));
+        }
+
         UUID resourceAgentId = agentRegistryService.getAgentIdForSession(sessionId);
         if (resourceAgentId != null
                 && !capabilityFilterService.isCapabilityAllowed(resourceAgentId, publicName, "RESOURCE")) {
@@ -2741,7 +2759,26 @@ public class HopOrchestrator {
         CapabilityDescriptor descriptor = optDescriptor.get();
         String serverName = descriptor.getServerConfigName();
         String originalUri = descriptor.getResourceUri();
-        hop.resolve(serverName, originalUri);
+        String inputSchema;
+        if (UriTemplates.isTemplate(originalUri)) {
+            // Build order step 85: read through one of the server's templates. The address must fit it exactly as the
+            // gateway reads templates; its parts are the read's inputs, checked like a tool's.
+            Optional<Map<String, String>> values = UriTemplates.parse(originalUri).flatMap(t -> t.match(resourceUri));
+            if (values.isEmpty()) {
+                log.warn("[{}] Resource address '{}' doesn't fit the template '{}' of '{}'; refused", correlationId,
+                        resourceUri, originalUri, publicName);
+                auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
+                        GatewayErrorCode.INVALID_PARAMS, UriTemplates.UNREADABLE, requestId, clientName,
+                        LocalDateTime.now(), ++seq);
+                throw new StepRefusedException(String.format("[%d] %s", GatewayErrorCode.INVALID_PARAMS.getCode(),
+                        UriTemplates.UNREADABLE));
+            }
+            hop.resolveTemplate(serverName, originalUri, values.get());
+            inputSchema = InputSchemas.forAddress(originalUri).toString();
+        } else {
+            hop.resolve(serverName, originalUri);
+            inputSchema = InputSchemas.none().toString();
+        }
 
         log.info("[{}] Registry resolved: {} → server='{}', uri='{}'",
                 correlationId, publicName, serverName, originalUri);
@@ -2757,13 +2794,15 @@ public class HopOrchestrator {
         PolicyEvaluationRequest offRequest = null; // Watch only: the request Off decides on (M0b)
         try {
             actChain = actChainBuilder.fromTransportContext(identityContext(rc), sessionId);
+            // Build order step 85: the values the address gives its template's variables reach the policy check and
+            // the request checks; a plain resource has none.
             pdpRequest = policyContextBuilder.buildForResourceRead(
-                    rc, publicName, serverName, descriptor.getOriginalName(),
+                    rc, publicName, serverName, descriptor.getOriginalName(), hop.arguments(),
                     correlationId, sessionId, stepTenant(hop));
             pdpRequest.setActChain(actChain.toClaim());
             requireRun(hop);
             bindFrontDoor(hop, actChain);
-            offRequest = withIntentFacts(hop, actChain, pdpRequest, null);
+            offRequest = withIntentFacts(hop, actChain, pdpRequest, inputSchema);
 
             auditService.auditPdpEvaluationRequested(
                     correlationId, sessionId, pdpRequest.getAgentName(),

@@ -118,7 +118,8 @@ public class LabelReviewView {
             }
         }
 
-        // The tenant's registered tools and skills: tools of its own servers, skills of its own agents.
+        // The tenant's registered tools and skills: tools of its own servers, skills of its own agents; and its
+        // servers' prompts, resources and address templates (build order step 85).
         List<CapabilityDescriptor> own = new ArrayList<>();
         Map<String, CapabilityDescriptor> byPublicName = new HashMap<>();
         Map<String, CapabilityDescriptor> byKey = new HashMap<>();
@@ -131,7 +132,7 @@ public class LabelReviewView {
             if (owners.contains(d.getServerConfigName())) {
                 own.add(d);
                 byPublicName.put(d.getPublicName(), d);
-                byKey.put(key(type, d.getServerConfigName(), d.getOriginalName()), d);
+                byKey.put(key(type, d.getServerConfigName(), ToolLabelCatalog.registeredKey(type, d)), d);
             }
         }
         own.sort(Comparator.comparing((CapabilityDescriptor d) -> Objects.toString(d.getServerConfigName(), ""))
@@ -146,7 +147,7 @@ public class LabelReviewView {
             if (g == null || a.getAgentName() == null) {
                 continue;
             }
-            for (String type : List.of("TOOL", "SKILL")) {
+            for (String type : List.of("TOOL", "SKILL", "PROMPT", "RESOURCE")) {
                 for (String name : g.getOrDefault(type, Set.of())) {
                     usedBy.computeIfAbsent(type + "\u0000" + name, k -> new TreeSet<>()).add(a.getAgentName());
                 }
@@ -200,6 +201,8 @@ public class LabelReviewView {
             }
             granted.addAll(g.getOrDefault("TOOL", Set.of()));
             granted.addAll(g.getOrDefault("SKILL", Set.of()));
+            granted.addAll(g.getOrDefault("PROMPT", Set.of()));
+            granted.addAll(g.getOrDefault("RESOURCE", Set.of()));
             Map<String, Object> row = gapRow(tenant, a.getId(), a.getAgentName(), g, byPublicName, labelByKey);
             if (row != null) {
                 agentRows.add(row);
@@ -224,19 +227,24 @@ public class LabelReviewView {
 
         int ungrantedTools = 0;
         int ungrantedSkills = 0;
+        int ungrantedPrompts = 0;
+        int ungrantedResources = 0;
         for (CapabilityDescriptor d : own) {
             CapabilityType type = LabelCoverageReport.typeOf(d);
             if (granted.contains(d.getPublicName()) || coverage.why(tenant, type, d.getPublicName()) == null) {
                 continue;
             }
-            if (type == CapabilityType.TOOL) {
-                ungrantedTools++;
-            } else {
-                ungrantedSkills++;
+            switch (type) {
+                case TOOL -> ungrantedTools++;
+                case SKILL -> ungrantedSkills++;
+                case PROMPT -> ungrantedPrompts++;
+                default -> ungrantedResources++;
             }
         }
         notReviewed.put("ungrantedTools", ungrantedTools);
         notReviewed.put("ungrantedSkills", ungrantedSkills);
+        notReviewed.put("ungrantedPrompts", ungrantedPrompts);
+        notReviewed.put("ungrantedResources", ungrantedResources);
         out.put("notReviewed", notReviewed);
         return out;
     }
@@ -334,7 +342,9 @@ public class LabelReviewView {
         // label may no longer describe it (build order step 35). Shown only; nothing is decided from it.
         DeclaredBaseline.Changed c = changed.get(s.id());
         m.put("changed", c == null ? null : changedRow(c));
-        m.put("usedBy", List.copyOf(usedBy.getOrDefault(l.type().name() + "\u0000" + s.publicName(), Set.of())));
+        // An address template is granted as a resource (build order step 85).
+        String granted = l.type() == CapabilityType.RESOURCE_TEMPLATE ? "RESOURCE" : l.type().name();
+        m.put("usedBy", List.copyOf(usedBy.getOrDefault(granted + "\u0000" + s.publicName(), Set.of())));
         return m;
     }
 
@@ -373,7 +383,7 @@ public class LabelReviewView {
                                               Map<String, StoredLabel> labelByKey) {
         CapabilityType type = LabelCoverageReport.typeOf(d);
         String why = coverage.why(tenant, type, d.getPublicName());
-        StoredLabel label = labelByKey.get(key(type, d.getServerConfigName(), d.getOriginalName()));
+        StoredLabel label = labelByKey.get(key(type, d.getServerConfigName(), ToolLabelCatalog.registeredKey(type, d)));
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("server", d.getServerConfigName());
         m.put("type", type.name());
@@ -409,7 +419,10 @@ public class LabelReviewView {
                 : StoredLabel.INPUT_ADDED.equals(changeKind) ? "INPUT_ADDED" : "CHANGED";
     }
 
-    /** One agent's or profile's granted tools and skills nobody reviewed, or null when there are none. */
+    /**
+     * One agent's or profile's granted tools, skills, prompts and resources nobody reviewed, or null when there are
+     * none.
+     */
     private Map<String, Object> gapRow(String tenant, UUID id, String name, Map<String, Set<String>> granted,
                                        Map<String, CapabilityDescriptor> byPublicName,
                                        Map<String, StoredLabel> labelByKey) {
@@ -420,7 +433,12 @@ public class LabelReviewView {
                 labelByKey);
         List<Map<String, Object>> skills = gaps(tenant, granted.get("SKILL"), CapabilityType.SKILL, byPublicName,
                 labelByKey);
-        if (tools.isEmpty() && skills.isEmpty()) {
+        // Build order step 85: prompts and resources nobody reviewed are refused, so they are gaps too.
+        List<Map<String, Object>> prompts = gaps(tenant, granted.get("PROMPT"), CapabilityType.PROMPT, byPublicName,
+                labelByKey);
+        List<Map<String, Object>> resources = gaps(tenant, granted.get("RESOURCE"), CapabilityType.RESOURCE,
+                byPublicName, labelByKey);
+        if (tools.isEmpty() && skills.isEmpty() && prompts.isEmpty() && resources.isEmpty()) {
             return null;
         }
         Map<String, Object> m = new LinkedHashMap<>();
@@ -428,6 +446,8 @@ public class LabelReviewView {
         m.put("name", name);
         m.put("tools", tools);
         m.put("skills", skills);
+        m.put("prompts", prompts);
+        m.put("resources", resources);
         return m;
     }
 
@@ -449,9 +469,12 @@ public class LabelReviewView {
             m.put("server", d.map(CapabilityDescriptor::getServerConfigName).orElse(null));
             m.put("name", d.map(CapabilityDescriptor::getOriginalName).orElse(null));
             m.put("review", review(why));
-            // A tool changed beyond its wording since its label was approved says so (build order step 41).
-            StoredLabel label = d.isEmpty() ? null
-                    : labelByKey.get(key(type, d.get().getServerConfigName(), d.get().getOriginalName()));
+            // A tool changed beyond its wording since its label was approved says so (build order step 41). A resource
+            // is labelled by its address or its template (build order step 85).
+            CapabilityType labelled = d.map(LabelCoverageReport::typeOf).orElse(type);
+            m.put("type", labelled.name());
+            StoredLabel label = d.isEmpty() ? null : labelByKey.get(key(labelled, d.get().getServerConfigName(),
+                    ToolLabelCatalog.registeredKey(labelled, d.get())));
             boolean stale = label != null && label.status() == LabelStatus.STALE;
             m.put("change", stale ? changeWord(label.changeKind()) : null);
             m.put("changedParts", stale ? DefinitionChange.wordsOf(label.changedParts()) : List.of());

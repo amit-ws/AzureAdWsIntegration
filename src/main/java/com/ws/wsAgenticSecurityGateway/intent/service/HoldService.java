@@ -148,6 +148,20 @@ public class HoldService {
             + "Send your message again if you still want this.";
     static final String NOT_HOLDABLE = "This step needs a person's approval, which isn't available for this kind of "
             + "step yet, so it was not run.";
+    /** Build order step 85: a prompt or resource nobody reviewed, or that changed since, can't wait for a person. */
+    static final String PROMPT_NOT_REVIEWED = "Nobody has reviewed this prompt yet, and only tool calls can wait for a "
+            + "person's approval for now, so it was not fetched.";
+    static final String PROMPT_CHANGED = "This prompt changed since it was reviewed, and only tool calls can wait for "
+            + "a person's approval for now, so it was not fetched.";
+    static final String RESOURCE_NOT_REVIEWED = "Nobody has reviewed this resource yet, and only tool calls can wait "
+            + "for a person's approval for now, so it was not read.";
+    static final String RESOURCE_CHANGED = "This resource changed since it was reviewed, and only tool calls can wait "
+            + "for a person's approval for now, so it was not read.";
+    /** Build order step 85: a reviewed prompt or resource whose step needed a person's approval for another reason. */
+    static final String PROMPT_NEEDS_APPROVAL = "This prompt needs a person's approval, and only tool calls can wait "
+            + "for one for now, so it was not fetched.";
+    static final String RESOURCE_NEEDS_APPROVAL = "This resource needs a person's approval, and only tool calls can "
+            + "wait for one for now, so it was not read.";
     static final String CAP_REACHED = "Too many actions in this request are already waiting for the person's approval, "
             + "so this one was not run.";
     static final String HOLD_LIMIT = "This request has already asked the person about too many actions, so this one "
@@ -297,6 +311,26 @@ public class HoldService {
             safeRecord(q, outcome, null);
             return outcome;
         }
+    }
+
+    /**
+     * Why a step that isn't a tool call wasn't held (build order step 85): a prompt or resource says plainly that only
+     * tool calls can wait for a person, and whether nobody reviewed it or it changed since; any other step says this
+     * kind of step can't wait for a person yet.
+     */
+    static String notHoldable(Hop hop, Map<String, Object> f, List<String> askedBy) {
+        CapabilityType type = hop.capabilityType();
+        if (type != CapabilityType.PROMPT && type != CapabilityType.RESOURCE) {
+            return NOT_HOLDABLE;
+        }
+        boolean prompt = type == CapabilityType.PROMPT;
+        if (askedBy == null || !askedBy.contains(IntentRules.UNLABELLED)) {
+            return prompt ? PROMPT_NEEDS_APPROVAL : RESOURCE_NEEDS_APPROVAL;
+        }
+        if (isTrue(f, IntentFacts.TOOL_CHANGED)) {
+            return prompt ? PROMPT_CHANGED : RESOURCE_CHANGED;
+        }
+        return prompt ? PROMPT_NOT_REVIEWED : RESOURCE_NOT_REVIEWED;
     }
 
     /**
@@ -451,7 +485,7 @@ public class HoldService {
                 }
             }
             if (!tool) {
-                return refused(HoldOutcome.Result.NOT_HOLDABLE, NOT_HOLDABLE);
+                return refused(HoldOutcome.Result.NOT_HOLDABLE, notHoldable(hop, f, askedBy));
             }
             if (store.pendingCallCount(ref.id(), now) >= properties.getMaxPendingHoldsPerTask()) {
                 return refused(HoldOutcome.Result.CAP_REACHED, CAP_REACHED);

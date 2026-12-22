@@ -426,4 +426,66 @@ class DefinitionChangeTest {
         assertThat(Kind.stored("wording")).isNull();
         assertThat(Kind.stored(null)).isNull();
     }
+
+    @Nested
+    @DisplayName("Build order step 85: a prompt, resource or address template")
+    class Reads {
+
+        private static final String PROMPT = "{\"name\":\"flight_brief\",\"description\":\"A brief.\","
+                + "\"arguments\":[{\"name\":\"flight_number\",\"description\":\"The flight.\",\"required\":true},"
+                + "{\"name\":\"tone\",\"required\":false}]}";
+
+        private Result prompt(String now) {
+            return DefinitionChange.classify("PROMPT", "mcp.prompt/1", PROMPT, "mcp.prompt/1", now);
+        }
+
+        @Test
+        @DisplayName("a prompt: its wording, an argument's wording or order, or a 'required' of false said or not, "
+                + "keeps working")
+        void promptWording() {
+            assertThat(prompt(PROMPT).kind()).isEqualTo(Kind.SAME);
+            assertThat(prompt(PROMPT.replace("A brief.", "The brief."))).isEqualTo(new Result(Kind.WORDING,
+                    List.of("description"), List.of()));
+            assertThat(prompt(PROMPT.replace("The flight.", "Which flight.")).kind()).isEqualTo(Kind.WORDING);
+            assertThat(prompt(PROMPT.replace(",\"required\":false", "")).kind()).isEqualTo(Kind.WORDING);
+            assertThat(prompt("{\"name\":\"flight_brief\",\"description\":\"A brief.\",\"arguments\":["
+                    + "{\"name\":\"tone\"},{\"name\":\"flight_number\",\"required\":true}]}").kind())
+                    .as("arguments are named, so their order says nothing").isEqualTo(Kind.WORDING);
+        }
+
+        @Test
+        @DisplayName("a prompt: an argument a request may leave out, added, is an input added; a required one added, "
+                + "one made required, or one removed is a change")
+        void promptArguments() {
+            Result added = prompt(PROMPT.replace("]}", ",{\"name\":\"airport\"}]}"));
+            assertThat(added.kind()).isEqualTo(Kind.INPUT_ADDED);
+            assertThat(added.addedInputs()).containsExactly("airport");
+            assertThat(prompt(PROMPT.replace("]}", ",{\"name\":\"airport\",\"required\":true}]}")))
+                    .isEqualTo(new Result(Kind.CHANGED, List.of("arguments"), List.of()));
+            assertThat(prompt(PROMPT.replace("\"tone\",\"required\":false", "\"tone\",\"required\":true")).kind())
+                    .isEqualTo(Kind.CHANGED);
+            assertThat(prompt("{\"name\":\"flight_brief\",\"description\":\"A brief.\",\"arguments\":["
+                    + "{\"name\":\"flight_number\",\"required\":true}]}").kind()).isEqualTo(Kind.CHANGED);
+            assertThat(prompt(PROMPT.replace("\"tone\"", "\"flight_number\"")).kind())
+                    .as("two arguments with one name can't be read").isEqualTo(Kind.CHANGED);
+        }
+
+        @Test
+        @DisplayName("a resource or template: its wording keeps working; its address, name or content type is a change")
+        void resources() {
+            String board = "{\"uri\":\"flights://board\",\"name\":\"board\",\"description\":\"Departures\","
+                    + "\"mimeType\":\"text/plain\"}";
+            assertThat(DefinitionChange.classify("RESOURCE", "mcp.resource/1", board, "mcp.resource/1",
+                    board.replace("Departures", "Today's departures")).kind()).isEqualTo(Kind.WORDING);
+            assertThat(DefinitionChange.classify("RESOURCE", "mcp.resource/1", board, "mcp.resource/1",
+                    board.replace("text/plain", "text/html"))).isEqualTo(new Result(Kind.CHANGED, List.of("mimeType"),
+                    List.of()));
+            assertThat(DefinitionChange.classify("RESOURCE", "mcp.resource/1", board, "mcp.resource/1",
+                    board.replace("\"board\"", "\"departures\"")).kind()).isEqualTo(Kind.CHANGED);
+            String status = "{\"uriTemplate\":\"flights://{n}/status\",\"name\":\"status\"}";
+            assertThat(DefinitionChange.classify("RESOURCE_TEMPLATE", "mcp.resource-template/1", status,
+                    "mcp.resource-template/1", status.replace("{n}/status", "{n}/{day}/status"))).isEqualTo(
+                    new Result(Kind.CHANGED, List.of("uriTemplate"), List.of()));
+        }
+    }
 }

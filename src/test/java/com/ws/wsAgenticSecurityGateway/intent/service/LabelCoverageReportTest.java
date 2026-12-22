@@ -369,8 +369,9 @@ class LabelCoverageReportTest {
     }
 
     @Test
-    @DisplayName("registered tools and skills nobody reviewed and no profile grants: one context line, since a caller "
-            + "the gateway can't link to an agent isn't held to a profile; prompts and resources aren't counted")
+    @DisplayName("registered tools, skills, prompts and resources nobody reviewed and no profile grants: one context "
+            + "line, since a caller the gateway can't link to an agent isn't held to a profile; since build order step "
+            + "85 a prompt or resource nobody reviewed is refused, so it is counted")
     void contextLineNamesUnlinkedCallers() {
         tool("broker_market_data", schema("symbol"));
         tool("mail_forward", schema("to"));
@@ -383,9 +384,9 @@ class LabelCoverageReportTest {
 
         assertThat(lines()).containsExactly(
                 "Every tool and skill granted to an agent has been reviewed (1 tool, 0 skills).",
-                "1 registered tool and 2 skills have no review. No agent's profile grants them, but a caller the "
-                        + "gateway can't link to an agent isn't held to any profile; while task checks are on, such "
-                        + "steps meet the same checks.");
+                "1 registered tool, 2 skills and 1 prompt or resource have no review. No agent's profile grants "
+                        + "them, but a caller the gateway can't link to an agent isn't held to any profile; while task "
+                        + "checks are on, such steps meet the same checks.");
         assertThat(logs.list).allMatch(e -> e.getLevel() == Level.INFO);
     }
 

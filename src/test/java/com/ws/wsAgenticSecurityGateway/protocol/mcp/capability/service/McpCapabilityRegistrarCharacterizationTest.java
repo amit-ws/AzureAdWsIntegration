@@ -77,7 +77,7 @@ class McpCapabilityRegistrarCharacterizationTest {
                 new McpSchema.Prompt("greet", "A greeting prompt", List.of()));
 
         registrar.registerServer("sess-1", "testserver", "Test Server", "1.0", null,
-                null, tools, resources, prompts, "tenant-a");
+                null, tools, resources, List.of(), prompts, "tenant-a");
     }
 
     @Test
@@ -134,18 +134,54 @@ class McpCapabilityRegistrarCharacterizationTest {
         registrar.registerServer("sess-1", "testserver", "Test", "1.0", null, null,
                 List.of(new McpSchema.Tool("get_me", "Get me", "{\"type\":\"object\"}"),
                         new McpSchema.Tool("doomed", "Removed on re-register", "{\"type\":\"object\"}")),
-                List.of(), List.of(), "tenant-a");
+                List.of(), List.of(), List.of(), "tenant-a");
         assertThat(registry.exists("testserver_doomed")).isTrue();
 
         // Re-register the same server with only one tool — the upsert path returns the saved server.
         when(serverRepository.findByServerConfigName("testserver")).thenReturn(Optional.of(savedServer));
         registrar.registerServer("sess-1", "testserver", "Test", "1.0", null, null,
                 List.of(new McpSchema.Tool("get_me", "Get me", "{\"type\":\"object\"}")),
-                List.of(), List.of(), "tenant-a");
+                List.of(), List.of(), List.of(), "tenant-a");
 
         assertThat(registry.exists("testserver_get_me")).isTrue();
         assertThat(registry.exists("testserver_doomed")).isFalse();   // stale entry evicted by replace
         assertThat(registry.getTotalCapabilityCount()).isEqualTo(1);
+    }
+
+    @Test
+    @org.junit.jupiter.api.DisplayName("Build order step 85: a server's address templates are published as resources "
+            + "whose address is the template; one with no name, no template in its address, an address too long, or "
+            + "a name a resource already has is left out")
+    void templatesArePublished() {
+        List<McpSchema.Resource> resources = List.of(McpSchema.Resource.builder().uri("flights://board").name("board")
+                .build());
+        List<McpSchema.ResourceTemplate> templates = List.of(
+                new McpSchema.ResourceTemplate("flights://{n}/status", "status", "A flight's status", "text/plain",
+                        null),
+                new McpSchema.ResourceTemplate("flights://{n}/crew", "board", "Same name as a resource", null, null),
+                new McpSchema.ResourceTemplate("flights://plain", "plain", "No template in it", null, null),
+                new McpSchema.ResourceTemplate("flights://{n}/" + "x".repeat(1024), "long", "Too long", null, null),
+                new McpSchema.ResourceTemplate("flights://{n}/gate", " ", "No name", null, null),
+                new McpSchema.ResourceTemplate("flights://{n}/seat", "status", "A second 'status'", null, null));
+
+        registrar.registerServer("sess-1", "testserver", "Test", "1.0", null, null, List.of(), resources, templates,
+                List.of(), "tenant-a");
+
+        CapabilityDescriptor status = registry.lookupByPublicName("testserver_status").orElseThrow();
+        assertThat(status.getType()).isEqualTo(CapabilityDescriptor.CapabilityType.RESOURCE);
+        assertThat(status.getResourceUri()).isEqualTo("flights://{n}/status");
+        assertThat(status.getOriginalName()).isEqualTo("status");
+        assertThat(status.getDescription()).isEqualTo("A flight's status");
+        assertThat(registry.lookupByPublicName("testserver_board").orElseThrow().getResourceUri())
+                .as("the resource keeps its name").isEqualTo("flights://board");
+        assertThat(registry.getResourceDescriptors()).extracting(CapabilityDescriptor::getPublicName)
+                .containsExactlyInAnyOrder("testserver_board", "testserver_status");
+        assertThat(McpCapabilityRegistrar.publishedTemplateName("srv", new McpSchema.ResourceTemplate(
+                "f://{" + "x".repeat(1018) + "}", "ok", null, null, null))).as("1024 characters fit")
+                .isEqualTo("srv_ok");
+        assertThat(McpCapabilityRegistrar.publishedTemplateName("srv", null)).isNull();
+        assertThat(McpCapabilityRegistrar.publishedTemplateName("srv", new McpSchema.ResourceTemplate(null, "x", null,
+                null, null))).isNull();
     }
 
     @Test

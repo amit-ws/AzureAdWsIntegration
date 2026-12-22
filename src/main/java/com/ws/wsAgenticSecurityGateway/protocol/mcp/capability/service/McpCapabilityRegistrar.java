@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.UriTemplates;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
@@ -23,7 +24,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -45,6 +48,8 @@ public class McpCapabilityRegistrar {
 
     /** The longest tool title kept (the stored column's size); a longer one is not kept at all. */
     static final int MAX_TITLE = 512;
+    /** The longest address template published (the stored address column's size). */
+    static final int MAX_ADDRESS = 1024;
 
     private final McpServerRepository serverRepository;
     private final McpToolRepository toolRepository;
@@ -123,6 +128,7 @@ public class McpCapabilityRegistrar {
                                JsonNode capabilities,
                                List<McpSchema.Tool> tools,
                                List<McpSchema.Resource> resources,
+                               List<McpSchema.ResourceTemplate> templates,
                                List<McpSchema.Prompt> prompts,
                                String wsTenantName) {
 
@@ -248,6 +254,52 @@ public class McpCapabilityRegistrar {
                 }
             }
 
+            // Build order step 85: the server's address templates are published as resources whose address is the
+            // template, so an agent sees them as templates and a read of a concrete address is routed to its one.
+            if (templates != null) {
+                Set<String> taken = new HashSet<>();
+                for (CapabilityDescriptor d : descriptors) {
+                    if (d.getType() == CapabilityType.RESOURCE) {
+                        taken.add(d.getPublicName()); // resource names are unique per server
+                    }
+                }
+                for (McpSchema.ResourceTemplate template : templates) {
+                    String publicName = publishedTemplateName(serverConfigName, template);
+                    if (publicName == null) {
+                        log.warn("Server '{}' listed an address template the gateway can't publish (no name, no "
+                                + "template, or too long); it was left out", serverConfigName);
+                        continue;
+                    }
+                    if (!taken.add(publicName)) {
+                        log.warn("Server '{}' listed the address template '{}' under a name one of its resources "
+                                + "already has; it was left out", serverConfigName, template.name());
+                        continue;
+                    }
+                    McpResourceEntity entity = McpResourceEntity.builder()
+                            .server(serverEntity)
+                            .resourceUri(template.uriTemplate())
+                            .publicName(publicName)
+                            .name(template.name())
+                            .description(template.description())
+                            .mimeType(template.mimeType())
+                            .wsTenantName(tenant)
+                            .build();
+                    resourceRepository.save(entity);
+
+                    descriptors.add(CapabilityDescriptor.builder()
+                            .publicName(publicName)
+                            .originalName(template.name())
+                            .serverConfigName(serverConfigName)
+                            .type(CapabilityType.RESOURCE)
+                            .description(template.description())
+                            .resourceUri(template.uriTemplate())
+                            .mimeType(template.mimeType())
+                            .serverId(serverId)
+                            .build());
+                    resourceCount++;
+                }
+            }
+
             int promptCount = 0;
             if (prompts != null) {
                 for (McpSchema.Prompt prompt : prompts) {
@@ -335,6 +387,19 @@ public class McpCapabilityRegistrar {
             auditService.auditRegistryServerRefresh(
                     sessionId, serverConfigName, AuditStatus.ERROR, e.getMessage(), duration);
         }
+    }
+
+    /**
+     * Build order step 85: the name an address template is published under, or null when the gateway can't publish it
+     * (no name, an address with no template in it, or one longer than the stored address can be). A template whose
+     * name one of the server's resources already has is left out as well (see {@link #registerServer}).
+     */
+    public static String publishedTemplateName(String serverConfigName, McpSchema.ResourceTemplate template) {
+        if (template == null || template.name() == null || template.name().isBlank()
+                || !UriTemplates.isTemplate(template.uriTemplate()) || template.uriTemplate().length() > MAX_ADDRESS) {
+            return null;
+        }
+        return buildPublicName(serverConfigName, template.name());
     }
 
     /** The name the gateway publishes a server's tool, resource or prompt under; also used by the pins (McpDefinitions). */

@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.InputSchemas;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
@@ -178,7 +179,8 @@ public class SampleStepValues implements SampleRequestValues {
         }
         try {
             Optional<CapabilityDescriptor> d = r.lookupByPublicName(step.getResourceName());
-            return d.map(CapabilityDescriptor::getInputSchema).orElse(null);
+            // A prompt's arguments and an address template's parts too (build order step 85).
+            return d.map(InputSchemas::of).orElse(null);
         } catch (RuntimeException e) {
             return null;
         }

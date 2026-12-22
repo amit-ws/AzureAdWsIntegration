@@ -408,17 +408,18 @@ public class DeclaredChangesView {
     }
 
     /**
-     * A kept tool's or skill's label as the admin's views show it: the tenant's approved label that applies to this
-     * server or agent and name where it is now, with its name, effect, state and version, and whether the tool declares
-     * another version than the one the label was approved for (build order step 35); null when no approved label
-     * applies to it.
+     * A kept tool's, skill's, prompt's or resource's label as the admin's views show it: the tenant's approved label
+     * that applies to this server or agent and name where it is now, with its name, effect, state and version, and
+     * whether the tool declares another version than the one the label was approved for (build order step 35); null
+     * when no approved label applies to it.
      */
     static Map<String, Object> labelOf(ToolLabelCatalog labels, IntentCapabilitySnapshotEntity row, boolean changed) {
         if (row.getPublishedName() == null) {
             return null;
         }
-        CapabilityType type = "TOOL".equals(row.getKind()) ? CapabilityType.TOOL
-                : "SKILL".equals(row.getKind()) ? CapabilityType.SKILL : null;
+        // A prompt, resource or address template has a label too (build order step 85).
+        CapabilityType type = LabelStore.LABELLED_KINDS.contains(row.getKind()) ? CapabilityType.valueOf(row.getKind())
+                : null;
         if (type == null) {
             return null;
         }

@@ -272,6 +272,15 @@ public class LabelStore {
         return events.findByWsTenantNameAndLabelIdOrderBySeqAsc(tenant, id);
     }
 
+    /** The kinds that get labels: tools and skills, and prompts, resources and templates (build order step 85). */
+    public static final java.util.Set<CapabilityType> LABELLED = java.util.Collections.unmodifiableSet(
+            java.util.EnumSet.of(CapabilityType.TOOL, CapabilityType.SKILL, CapabilityType.PROMPT,
+                    CapabilityType.RESOURCE, CapabilityType.RESOURCE_TEMPLATE));
+
+    /** The same kinds as a snapshot row names them. */
+    public static final List<String> LABELLED_KINDS = List.of("TOOL", "SKILL", "PROMPT", "RESOURCE",
+            "RESOURCE_TEMPLATE");
+
     static final Comparator<StoredLabel> SORTING = Comparator
             .comparing((StoredLabel s) -> s.label().type() == CapabilityType.SKILL ? 1 : 0)
             .thenComparing(s -> Objects.toString(s.owner(), ""))
@@ -281,7 +290,7 @@ public class LabelStore {
     static StoredLabel stored(IntentLabelEntity e) {
         try {
             CapabilityType type = CapabilityType.valueOf(e.getKind());
-            if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
+            if (!LABELLED.contains(type)) {
                 throw new IllegalArgumentException("kind");
             }
             ToolLabel label = withStoredInputs(new ToolLabel(type, e.getPublishedName(),

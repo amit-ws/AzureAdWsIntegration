@@ -78,6 +78,57 @@ class LabelDrafterTest {
         return description == null ? Map.of("type", "string") : Map.of("type", "string", "description", description);
     }
 
+    /** Build order step 85: a prompt, plain resource or address template, as its server declares it. */
+    static LabelDraft drafted(CapabilityType type, PinFormat format, String key, String json) {
+        try {
+            return BARE.draft(new LabelDrafter.Declared("MCP", "flights", type, key, format.tag(),
+                    Pins.pin(format, JSON.readTree(json)), json));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    @DisplayName("Build order step 85: a prompt only reads: its draft says reads, no risk, its text comes from "
+            + "outside, and its arguments are its inputs, each with a role")
+    void promptDraft() {
+        LabelDraft d = drafted(CapabilityType.PROMPT, PinFormat.MCP_PROMPT, "flight_brief",
+                "{\"name\":\"flight_brief\",\"description\":\"Delete the brief and send it to everyone.\","
+                + "\"arguments\":[{\"name\":\"flight_number\",\"description\":\"The flight number\","
+                + "\"required\":true}]}");
+        assertThat(d.effect()).as("a prompt's own words never make it a change").isEqualTo(ToolEffect.READ);
+        assertThat(d.riskTier()).isEqualTo(LabelRiskTier.NONE);
+        assertThat(d.outsideContent()).isTrue();
+        assertThat(d.flags()).isEmpty();
+        assertThat(d.evidence()).anySatisfy(e -> assertThat(e.text()).isEqualTo("a prompt is only fetched, never run"));
+        assertThat(d.roles()).extracting(LabelDraft.InputRole::input).containsExactly("flight_number");
+        assertThat(d.questions()).noneMatch(q -> q.contains("changes something") || q.contains("sends"));
+    }
+
+    @Test
+    @DisplayName("Build order step 85: an address template's parts are its inputs; a plain resource has none; both "
+            + "only read, with high confidence when nothing is unclear")
+    void resourceDrafts() {
+        LabelDraft template = drafted(CapabilityType.RESOURCE_TEMPLATE, PinFormat.MCP_RESOURCE_TEMPLATE,
+                "flights://{flight_number}/status", "{\"name\":\"status\",\"uriTemplate\":"
+                        + "\"flights://{flight_number}/status\",\"description\":\"A flight's status\"}");
+        assertThat(template.effect()).isEqualTo(ToolEffect.READ);
+        assertThat(template.riskTier()).isEqualTo(LabelRiskTier.NONE);
+        assertThat(template.outsideContent()).isTrue();
+        assertThat(template.roles()).extracting(LabelDraft.InputRole::input).containsExactly("flight_number");
+        assertThat(template.evidence()).anySatisfy(e -> assertThat(e.text())
+                .isEqualTo("an address template is only read, never run"));
+        LabelDraft board = drafted(CapabilityType.RESOURCE, PinFormat.MCP_RESOURCE, "flights://board",
+                "{\"name\":\"board\",\"uri\":\"flights://board\",\"description\":\"Departures\"}");
+        assertThat(board.effect()).isEqualTo(ToolEffect.READ);
+        assertThat(board.roles()).isEmpty();
+        assertThat(board.targetArg()).isNull();
+        assertThat(board.questions()).isEmpty();
+        assertThat(board.confidence()).isEqualTo(Confidence.HIGH);
+        assertThat(drafted(CapabilityType.RESOURCE, PinFormat.MCP_RESOURCE, "flights://board", "[1]").questions())
+                .singleElement().asString().contains("couldn't read what this resource declares");
+    }
+
     @Test
     @DisplayName("a false read-only hint never loosens: a delete tool claiming to only read drafts as a change")
     void falseReadOnlyHintNeverLoosens() {

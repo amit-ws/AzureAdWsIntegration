@@ -85,12 +85,27 @@ public class ToolCallOrchestrator {
         return (McpSchema.GetPromptResult) hopOrchestrator.handle(hop).payload();
     }
 
+    /** A read of one address for a published name already worked out. */
+    public McpSchema.ReadResourceResult orchestrateReadResource(McpSyncServerExchange exchange, String publicName,
+                                                               String resourceUri) {
+        return orchestrateReadResource(exchange, new ResourceAddresses.Resolution(publicName, null), resourceUri);
+    }
+
+    /**
+     * A read of one address, for the published resource or address template the door found it is for (build order
+     * step 85). An address that is for none keeps its own text as the name, so it is refused as not found; one that
+     * can't be read is refused with the door's plain reason.
+     */
     @SuppressWarnings("unchecked")
     public McpSchema.ReadResourceResult orchestrateReadResource(McpSyncServerExchange exchange,
-                                                               String publicName,
+                                                               ResourceAddresses.Resolution where,
                                                                String resourceUri) {
+        String publicName = where != null && where.publicName() != null ? where.publicName() : resourceUri;
         Hop hop = new Hop(CapabilityType.RESOURCE, publicName, null, resourceUri,
                 McpRequestContextFactory.from(exchange));
+        if (where != null && where.refusal() != null) {
+            hop.refuseAddress(where.refusal());
+        }
         // Resource errors surface as exceptions from the spine (not error results).
         CapabilityResult result = hopOrchestrator.handle(hop);
         return new McpSchema.ReadResourceResult((List<McpSchema.ResourceContents>) result.payload());

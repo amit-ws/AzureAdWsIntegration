@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.event.CapabilitySnapshotChangedEvent;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
+import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
@@ -66,6 +67,20 @@ public class LabelUpkeep {
     static final String UNCLEAR_REASON = "This %s changed after its label was approved, and the gateway can't tell "
             + "how: the label no longer applies, so the %s counts as unknown, a change and a send, and is blocked or "
             + "asks until someone approves it again.";
+    /**
+     * Build order step 85: the same for a prompt, resource or address template, which can't wait for a person yet, so
+     * a step it can't be relied on for is refused.
+     */
+    static final String READ_INPUT_ADDED_REASON = "This %s gained inputs after its label was approved (%s), which a "
+            + "request may leave out. The label still applies to requests that leave them out; one that uses them is "
+            + "refused until someone approves the %s again.";
+    static final String READ_CHANGED_REASON = "This %s changed after its label was approved (%s): the label no longer "
+            + "applies, so it is refused until someone approves it again.";
+    static final String READ_UNCLEAR_REASON = "This %s changed after its label was approved, and the gateway can't "
+            + "tell how: the label no longer applies, so it is refused until someone approves it again.";
+    /** The words of the kinds that only read (build order step 85). */
+    private static final java.util.Set<String> READ_WORDS = java.util.Set.of("prompt", "resource",
+            "address template");
     static final String FORMAT_REASON = "The gateway now keeps this %s in a newer format (%s, before %s), and "
             + "nothing it declared before changed, so its approval carries over.%s";
     static final String NEWLY_KEPT = " The newer format also keeps: %s.";
@@ -162,7 +177,7 @@ public class LabelUpkeep {
     private Result upkeepLocked(String tenant, Instant now) {
         Map<String, IntentCapabilitySnapshotEntity> seen = new HashMap<>();
         List<IntentCapabilitySnapshotEntity> active = snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
-                List.of("TOOL", "SKILL"), "ACTIVE");
+                LabelStore.LABELLED_KINDS, "ACTIVE");
         for (IntentCapabilitySnapshotEntity row : active) {
             if (row.getEndpointS256() != null) {
                 seen.put(at(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256(),
@@ -314,6 +329,15 @@ public class LabelUpkeep {
     }
 
     static String staleReason(DefinitionChange.Result c, String what) {
+        if (READ_WORDS.contains(what)) {
+            return switch (c.kind()) {
+                case WORDING -> String.format(WORDING_REASON, what, words(c.parts()));
+                case INPUT_ADDED -> String.format(READ_INPUT_ADDED_REASON, what, String.join(", ", c.addedInputs()),
+                        what);
+                case CHANGED -> String.format(READ_CHANGED_REASON, what, words(c.parts()));
+                default -> String.format(READ_UNCLEAR_REASON, what);
+            };
+        }
         return switch (c.kind()) {
             case WORDING -> String.format(WORDING_REASON, what, words(c.parts()));
             case INPUT_ADDED -> String.format(INPUT_ADDED_REASON, what, String.join(", ", c.addedInputs()), what);
@@ -335,7 +359,11 @@ public class LabelUpkeep {
     }
 
     private static String what(String kind) {
-        return "SKILL".equals(kind) ? "skill" : "tool";
+        try {
+            return kind == null ? "tool" : ReviewRules.kindWord(CapabilityType.valueOf(kind));
+        } catch (IllegalArgumentException e) {
+            return "tool";
+        }
     }
 
     private static String at(String protocol, String owner, String kind, String keyS256, String endpointS256) {

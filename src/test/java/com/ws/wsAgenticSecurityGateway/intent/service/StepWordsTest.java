@@ -208,6 +208,19 @@ class StepWordsTest {
                 .isEqualTo(StepWords.DECLINED_EARLIER);
         assertThat(held(HoldOutcome.Result.NOT_HOLDABLE, CapabilityType.SKILL))
                 .isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.NOT_HOLDABLE, StepWords.NOT_HOLDABLE, null));
+        // Build order step 85: a prompt or resource nobody reviewed says why it couldn't wait, in its own words.
+        for (ReasonCode why : new ReasonCode[]{ReasonCode.PROMPT_NOT_REVIEWED, ReasonCode.PROMPT_CHANGED,
+                ReasonCode.RESOURCE_NOT_REVIEWED, ReasonCode.RESOURCE_CHANGED}) {
+            CapabilityType type = why.name().startsWith("PROMPT") ? CapabilityType.PROMPT : CapabilityType.RESOURCE;
+            assertThat(StepWords.of(false, false, false, "REQUIRE_APPROVAL", IntentRules.UNLABELLED,
+                    new HoldOutcome(HoldOutcome.Result.NOT_HOLDABLE, null, false, "detail"), type,
+                    valid(why.text(), why))).as("%s", why).isEqualTo(outcome(TaskStep.Status.NOT_RUN,
+                    ReasonCode.UNREVIEWED_CANT_WAIT, why.text() + ", and only tool calls can wait for your approval "
+                            + "for now", null));
+        }
+        assertThat(held(HoldOutcome.Result.NOT_HOLDABLE, CapabilityType.PROMPT))
+                .as("a prompt held for another reason gets the plain words").isEqualTo(outcome(
+                        TaskStep.Status.NOT_RUN, ReasonCode.NOT_HOLDABLE, StepWords.NOT_HOLDABLE, null));
         assertThat(StepWords.of(false, false, false, "ALLOW", "p", HoldOutcome.notChecked(), CapabilityType.TOOL,
                 valid("x"))).isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.ANSWERS_NOT_CHECKED,
                 StepWords.NOT_CHECKED, null));

@@ -161,7 +161,7 @@ class IntentRulesOrchestrationTest {
         when(policyContextBuilder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("skillInvocation")
                         .resourceName(inv.getArgument(1)).resourceType("SKILL").build());
-        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("promptGet")
                         .resourceName(inv.getArgument(1)).resourceType("PROMPT").build());
     }
@@ -633,6 +633,7 @@ class IntentRulesOrchestrationTest {
         when(registryService.lookupByPublicName(BRIEF)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(BRIEF).originalName("brief").serverConfigName(SERVER).protocol("MCP")
                 .type(CapabilityDescriptor.CapabilityType.PROMPT).build()));
+        reviewedBrief(); // build order step 85: a prompt nobody reviewed is refused before this point
         stopWhileMinting();
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(CapabilityType.PROMPT,
                         BRIEF, Map.of(), null, RequestContext.empty())))
@@ -649,8 +650,11 @@ class IntentRulesOrchestrationTest {
         String doc = "broker_doc";
         when(registryService.lookupByPublicName(doc)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(doc).originalName("doc").serverConfigName(SERVER).protocol("MCP")
-                .type(CapabilityDescriptor.CapabilityType.RESOURCE).build()));
-        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any()))
+                .type(CapabilityDescriptor.CapabilityType.RESOURCE).resourceUri("broker://doc").build()));
+        // Build order step 85: a resource nobody reviewed is refused before this point.
+        labelStore.put(SERVER, "broker://doc", new ToolLabel(CapabilityType.RESOURCE, doc, ToolEffect.READ, null,
+                false, null, null, null, true, "t"));
+        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("resourceRead")
                         .resourceName(inv.getArgument(1)).resourceType("RESOURCE").build());
         stopWhileMinting();
@@ -894,6 +898,12 @@ class IntentRulesOrchestrationTest {
     private static final String NEWS_SKILL = "news.sentiment";
     private static final String BRIEF = "broker_brief";
 
+    /** Build order step 85: the brief prompt, reviewed: it only reads. */
+    private void reviewedBrief() {
+        labelStore.put(SERVER, "brief", new ToolLabel(CapabilityType.PROMPT, BRIEF, ToolEffect.READ, null, false, null,
+                null, null, true, "t"));
+    }
+
     private com.ws.wsAgenticSecurityGateway.intent.model.TaskState state() {
         return registry.find(TASK_ID).orElseThrow();
     }
@@ -946,6 +956,93 @@ class IntentRulesOrchestrationTest {
     }
 
     @Test
+    @DisplayName("Build order step 85: a labelled prompt is checked value by value like a tool: fetched for the "
+            + "company the request names, refused for another; one nobody reviewed is refused in plain words")
+    void promptCheckedByValue() {
+        start(true);
+        FakeHoldStore store = holds();
+        when(registryService.lookupByPublicName(BRIEF)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(BRIEF).originalName("brief").serverConfigName(SERVER).protocol("MCP")
+                .type(CapabilityDescriptor.CapabilityType.PROMPT)
+                .arguments("[{\"name\":\"symbol\",\"required\":true}]").build()));
+        labelStore.put(SERVER, "brief", new ToolLabel(CapabilityType.PROMPT, BRIEF, ToolEffect.READ, "symbol", false,
+                null, null, null, true, "t"));
+        org.mockito.ArgumentCaptor<Map<String, Object>> args = org.mockito.ArgumentCaptor.captor();
+        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), args.capture(), any(), any(), any()))
+                .thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("promptGet")
+                        .resourceName(inv.getArgument(1)).resourceType("PROMPT").build());
+        when(mcpClientService.getPrompt(eq(SERVER), eq("brief"), any())).thenReturn(new McpSchema.GetPromptResult(
+                "A brief", List.of()));
+
+        assertThat(hopOrchestrator.handle(new Hop(CapabilityType.PROMPT, BRIEF, Map.of("symbol", "TSLA"), null,
+                RequestContext.empty())).error()).isFalse();
+        assertThat(args.getValue()).containsExactly(Map.entry("symbol", "TSLA"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(CapabilityType.PROMPT,
+                        BRIEF, Map.of("symbol", NOT_A_COMPANY), null, RequestContext.empty())))
+                .hasMessageContaining("outside what the person asked for");
+        verify(mcpClientService, times(1)).getPrompt(any(), any(), any());
+
+        labelStore.clear();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(CapabilityType.PROMPT,
+                        BRIEF, Map.of("symbol", "TSLA"), null, RequestContext.empty())))
+                .hasMessageContaining("Nobody has reviewed this prompt yet, and only tool calls can wait for a "
+                        + "person's approval for now, so it was not fetched.");
+        verify(mcpClientService, times(1)).getPrompt(any(), any(), any());
+        assertThat(store.created).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 85: a read through an address template is checked value by value like a tool: the "
+            + "company the request names is read at its own address; another one is refused and never read; an "
+            + "address that doesn't fit the template is refused in plain words; a template nobody reviewed is refused")
+    void templateReadCheckedByValue() {
+        start(true);
+        FakeHoldStore store = holds();
+        String status = "broker_status";
+        when(registryService.lookupByPublicName(status)).thenReturn(Optional.of(CapabilityDescriptor.builder()
+                .publicName(status).originalName("status").serverConfigName(SERVER).protocol("MCP")
+                .type(CapabilityDescriptor.CapabilityType.RESOURCE).resourceUri("broker://{symbol}/status").build()));
+        labelStore.put(SERVER, "broker://{symbol}/status", new ToolLabel(CapabilityType.RESOURCE_TEMPLATE, status,
+                ToolEffect.READ, "symbol", false, null, null, null, true, "t"));
+        org.mockito.ArgumentCaptor<Map<String, Object>> values = org.mockito.ArgumentCaptor.captor();
+        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), values.capture(), any(), any(),
+                any())).thenAnswer(inv -> PolicyEvaluationRequest.builder().agentName("advisor").action("resourceRead")
+                .resourceName(inv.getArgument(1)).resourceType("RESOURCE").build());
+        when(mcpClientService.readResource(any(), any(), any(), any(), any())).thenAnswer(inv -> List.of(
+                new McpSchema.TextResourceContents(inv.getArgument(2), "text/plain", "on time")));
+
+        CapabilityResult tsla = hopOrchestrator.handle(new Hop(CapabilityType.RESOURCE, status, null,
+                "broker://TSLA/status", RequestContext.empty()));
+        assertThat(tsla.error()).isFalse();
+        assertThat(values.getValue()).containsExactly(Map.entry("symbol", "TSLA"));
+        verify(mcpClientService).readResource(any(), eq(SERVER), eq("broker://TSLA/status"), any(), any());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(
+                        CapabilityType.RESOURCE, status, null, "broker://Ford%20Motor/status", RequestContext.empty())))
+                .hasMessageContaining("outside what the person asked for");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(
+                        CapabilityType.RESOURCE, status, null, "broker://TSLA/status/extra", RequestContext.empty())))
+                .hasMessageContaining("The gateway can't read the parts of this address, so it was not read.");
+        verify(mcpClientService, times(1)).readResource(any(), any(), any(), any(), any());
+
+        // An address the door found fits more than one template is never read, whichever one it names.
+        Hop several = new Hop(CapabilityType.RESOURCE, status, null, "broker://TSLA/status", RequestContext.empty());
+        several.refuseAddress(com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.UriTemplates.FITS_SEVERAL);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(several))
+                .hasMessageContaining(com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.UriTemplates
+                        .FITS_SEVERAL);
+        verify(mcpClientService, times(1)).readResource(any(), any(), any(), any(), any());
+
+        labelStore.clear();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> hopOrchestrator.handle(new Hop(
+                        CapabilityType.RESOURCE, status, null, "broker://TSLA/status", RequestContext.empty())))
+                .hasMessageContaining("Nobody has reviewed this resource yet, and only tool calls can wait for a "
+                        + "person's approval for now, so it was not read.");
+        verify(mcpClientService, times(1)).readResource(any(), any(), any(), any(), any());
+        assertThat(store.created).as("nothing waits for the person").isEmpty();
+    }
+
+    @Test
     @DisplayName("M1: a prompt whose server failed after it was asked still marks the request (a prompt's text "
             + "always comes from outside)")
     void promptErrorSetsTheMark() {
@@ -953,6 +1050,7 @@ class IntentRulesOrchestrationTest {
         when(registryService.lookupByPublicName(BRIEF)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                 .publicName(BRIEF).originalName("brief").serverConfigName(SERVER).protocol("MCP")
                 .type(CapabilityDescriptor.CapabilityType.PROMPT).build()));
+        reviewedBrief();
         when(mcpClientService.getPrompt(eq(SERVER), eq("brief"), any()))
                 .thenThrow(new IllegalStateException("the server closed the stream"));
         try {

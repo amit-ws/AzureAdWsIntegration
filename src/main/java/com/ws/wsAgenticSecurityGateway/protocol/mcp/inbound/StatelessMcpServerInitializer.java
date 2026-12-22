@@ -323,7 +323,7 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
                                                                      McpSchema.ReadResourceRequest request) {
         return withStatelessIdentity(ctx,
                 exchange -> orchestrator.orchestrateReadResource(
-                        exchange, resolvePublicNameByUri(request.uri()), request.uri()));
+                        exchange, resolveAddress(request.uri()), request.uri()));
     }
 
     /**
@@ -365,12 +365,8 @@ public class StatelessMcpServerInitializer implements ApplicationRunner {
         }
     }
 
-    private String resolvePublicNameByUri(String uri) {
-        for (CapabilityDescriptor descriptor : registryService.getResourceDescriptors()) {
-            if (uri != null && uri.equals(descriptor.getResourceUri())) {
-                return descriptor.getPublicName();
-            }
-        }
-        return uri;
+    /** Build order step 85: the published resource or address template the address read is for. */
+    private ResourceAddresses.Resolution resolveAddress(String uri) {
+        return ResourceAddresses.resolve(uri, registryService.getResourceDescriptors());
     }
 }

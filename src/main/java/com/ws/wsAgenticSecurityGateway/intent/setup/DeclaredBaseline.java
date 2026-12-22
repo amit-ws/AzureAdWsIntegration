@@ -91,7 +91,7 @@ public class DeclaredBaseline {
         }
         Map<String, IntentCapabilitySnapshotEntity> seen = new HashMap<>();
         for (IntentCapabilitySnapshotEntity row : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
-                List.of("TOOL", "SKILL"), ACTIVE)) {
+                LabelStore.LABELLED_KINDS, ACTIVE)) {
             if (listed(row)) {
                 seen.put(at(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256(),
                         row.getEndpointS256()), row);
@@ -128,11 +128,14 @@ public class DeclaredBaseline {
         return out;
     }
 
-    /** A listed tool or skill with a version and an address: only those can be held against a label. */
+    /**
+     * A listed tool, skill, prompt, resource or address template (build order step 85) with a version and an address:
+     * only those can be held against a label.
+     */
     private static boolean listed(IntentCapabilitySnapshotEntity row) {
         return row != null && ACTIVE.equals(row.getStatus()) && row.getPublishedName() != null
                 && row.getPin() != null && row.getEndpointS256() != null
-                && ("TOOL".equals(row.getKind()) || "SKILL".equals(row.getKind()));
+                && LabelStore.LABELLED_KINDS.contains(row.getKind());
     }
 
     private static String at(String protocol, String owner, String kind, String keyS256, String endpointS256) {

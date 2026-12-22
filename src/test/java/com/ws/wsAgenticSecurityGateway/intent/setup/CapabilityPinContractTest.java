@@ -43,8 +43,8 @@ class CapabilityPinContractTest {
                 JSON.readValue(raw("mcp-prompt.json"), McpSchema.ListPromptsResult.class).prompts()));
         add(rows, "mcp-resource.json", McpDefinitions.resources("owner",
                 JSON.readValue(raw("mcp-resource.json"), McpSchema.ListResourcesResult.class).resources()));
-        add(rows, "mcp-template.json", McpDefinitions.templates(
-                JSON.readValue(raw("mcp-template.json"), McpSchema.ListResourceTemplatesResult.class).resourceTemplates()));
+        add(rows, "mcp-template.json", McpDefinitions.templates("owner", JSON.readValue(raw("mcp-template.json"),
+                McpSchema.ListResourceTemplatesResult.class).resourceTemplates(), List.of()));
         McpSchema.InitializeResult init = JSON.readValue(raw("mcp-server.json"), McpSchema.InitializeResult.class);
         add(rows, "mcp-server.json", McpDefinitions.server(init.serverInfo(), init.instructions()));
         return rows;

@@ -97,8 +97,50 @@ class ReviewRulesTest {
                 false, LabelRiskTier.NONE, "bell\u0007");
         assertThat(ReviewRules.problems(CapabilityType.TOOL, control, ORDER_INPUTS))
                 .containsExactly("The note can hold plain text and line breaks only.");
-        assertThat(ReviewRules.problems(CapabilityType.PROMPT, label(ToolEffect.READ, LabelRiskTier.NONE, null, null,
-                null, null), Set.of())).containsExactly("Only tools and skills get labels.");
+    }
+
+    @Test
+    @DisplayName("Build order step 85: a prompt, resource or address template is labelled too, but it only reads, so "
+            + "its label says reads with no risk and names at most the input it acts on")
+    void readOnlyKinds() {
+        Set<String> flight = Set.of("flight_number");
+        for (CapabilityType type : List.of(CapabilityType.PROMPT, CapabilityType.RESOURCE,
+                CapabilityType.RESOURCE_TEMPLATE)) {
+            assertThat(ReviewRules.problems(type, label(ToolEffect.READ, LabelRiskTier.NONE, null, null, null, null),
+                    Set.of())).as("%s", type).isEmpty();
+        }
+        assertThat(ReviewRules.problems(CapabilityType.PROMPT, label(ToolEffect.READ, LabelRiskTier.NONE,
+                "flight_number", null, null, null), flight)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.RESOURCE_TEMPLATE, label(ToolEffect.READ, LabelRiskTier.NONE,
+                "flight_number", null, null, null), flight)).isEmpty();
+        assertThat(ReviewRules.problems(CapabilityType.PROMPT, label(ToolEffect.WRITE, LabelRiskTier.MEDIUM,
+                "flight_number", null, null, null), flight)).containsExactly("A prompt only reads: choose reads only.");
+        assertThat(ReviewRules.problems(CapabilityType.RESOURCE, label(ToolEffect.READ, LabelRiskTier.HIGH, null,
+                null, null, null), Set.of())).containsExactly("A resource that only reads has no risk: choose None.");
+        assertThat(ReviewRules.problems(CapabilityType.RESOURCE_TEMPLATE, label(ToolEffect.SEND, LabelRiskTier.HIGH,
+                null, null, null, "flight_number"), flight)).containsExactly(
+                "An address template only reads: choose reads only.",
+                "An address template only reads, so it can name only the input it acts on.");
+        assertThat(ReviewRules.problems(CapabilityType.PROMPT, label(null, LabelRiskTier.NONE, null, null, null,
+                null), Set.of())).containsExactly("Choose what it does: a prompt only reads.");
+        assertThat(ReviewRules.problems(CapabilityType.PROMPT, label(ToolEffect.HANDOVER, LabelRiskTier.MEDIUM, null,
+                null, null, null), Set.of())).containsExactly("A prompt only reads: choose reads only.");
+        assertThat(ReviewRules.problems(CapabilityType.RESOURCE, label(ToolEffect.READ, LabelRiskTier.NONE,
+                "flight_number", null, null, null), Set.of()))
+                .containsExactly("'flight_number' isn't one of its inputs.");
+    }
+
+    @Test
+    @DisplayName("Build order step 85: a prompt's arguments and an address template's parts are its inputs; a plain "
+            + "resource has none")
+    void readOnlyInputs() {
+        assertThat(ReviewRules.inputs("{\"name\":\"brief\",\"arguments\":[{\"name\":\"flight_number\","
+                + "\"required\":true},{\"name\":\"tone\"}]}")).containsExactly(
+                new ReviewRules.Input("flight_number", true), new ReviewRules.Input("tone", false));
+        assertThat(ReviewRules.inputs("{\"name\":\"status\",\"uriTemplate\":\"flights://{flight_number}/status\"}"))
+                .containsExactly(new ReviewRules.Input("flight_number", true));
+        assertThat(ReviewRules.inputs("{\"name\":\"board\",\"uri\":\"flights://board\"}")).isEmpty();
+        assertThat(ReviewRules.inputNames("{\"uriTemplate\":\"f://{+path}\"}")).isEmpty();
     }
 
     @Test

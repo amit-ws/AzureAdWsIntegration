@@ -106,15 +106,16 @@ public class LabelPreviews {
     // ── Which preview applies to a step ─────────────────────────────────────────────────────────────────────────
 
     /**
-     * The label in preview for this step's tool or skill, if one applies now. Empty for a prompt or resource, and
-     * when none applies. Throws when the previews can't be read (the caller previews nothing then).
+     * The label in preview for this step's tool, skill, prompt or resource (by the template it was read through, for
+     * a resource: build order step 85), if one applies now; empty when none applies. Throws when the previews can't be
+     * read (the caller previews nothing then).
      */
     public Optional<Applied> forHop(Hop hop, String tenant) {
         if (hop == null || tenant == null || tenant.isBlank()) {
             return Optional.empty();
         }
-        CapabilityType type = hop.capabilityType();
-        if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
+        CapabilityType type = ToolLabelCatalog.labelType(hop.capabilityType(), hop.originalName());
+        if (type == null) {
             return Optional.empty();
         }
         List<IntentLabelPreviewEntity> running = running(tenant);
@@ -126,9 +127,11 @@ public class LabelPreviews {
         if ((owner == null || key == null) && registry != null && hop.publicName() != null) {
             // Not matched to its server yet: the registration the registry gives the name now (as labels are read).
             Optional<CapabilityDescriptor> d = registry.lookupByPublicName(hop.publicName());
-            if (d.isPresent() && d.get().getServerConfigName() != null && d.get().getOriginalName() != null) {
+            String registered = d.map(c -> ToolLabelCatalog.registeredKey(hop.capabilityType(), c)).orElse(null);
+            if (d.isPresent() && d.get().getServerConfigName() != null && registered != null) {
                 owner = d.get().getServerConfigName();
-                key = d.get().getOriginalName();
+                key = registered;
+                type = ToolLabelCatalog.labelType(hop.capabilityType(), registered);
             }
         }
         if (owner == null || key == null) {

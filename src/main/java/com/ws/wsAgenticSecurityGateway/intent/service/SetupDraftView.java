@@ -68,8 +68,8 @@ import java.util.UUID;
 public class SetupDraftView {
 
     static final String NOT_VERIFIED = "Written by the server or agent. The gateway hasn't verified it.";
-    static final String DRAFTS_DECIDE_NOTHING = "The gateway drafts these from what each tool or skill declares. A "
-            + "draft decides nothing: nothing here applies until an admin approves it.";
+    static final String DRAFTS_DECIDE_NOTHING = "The gateway drafts these from what each tool, skill, prompt or "
+            + "resource declares. A draft decides nothing: nothing here applies until an admin approves it.";
     static final String CLOSED_DECIDES_NOTHING = "This draft is closed and decides nothing. What decides for it now is "
             + "the label in force, if it has one.";
 
@@ -174,7 +174,7 @@ public class SetupDraftView {
         int rejected = 0;
         Map<String, Set<String>> heldBack = heldBack(tenant, null, null);
         for (IntentCapabilitySnapshotEntity s : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
-                List.of("TOOL", "SKILL"), "ACTIVE")) {
+                LabelStore.LABELLED_KINDS, "ACTIVE")) {
             Map<String, Object> q = owner(byOwner, s.getProtocol(), s.getOwnerName());
             listed++;
             bump(q, "listed");
@@ -344,7 +344,7 @@ public class SetupDraftView {
     public List<Map<String, Object>> rejected(String tenant, String protocol, String owner) {
         Map<String, String> currentPin = new HashMap<>();
         for (IntentCapabilitySnapshotEntity s : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
-                List.of("TOOL", "SKILL"), "ACTIVE")) {
+                LabelStore.LABELLED_KINDS, "ACTIVE")) {
             if (protocol.equals(s.getProtocol()) && owner.equals(s.getOwnerName()) && s.getEndpointS256() != null) {
                 currentPin.put(at(s.getProtocol(), s.getOwnerName(), s.getKind(), s.getUpstreamKey(),
                         s.getEndpointS256()), s.getPin());

@@ -289,6 +289,7 @@ public class McpSessionManager {
                         capsJson,
                         session.getTools(),
                         session.getResources(),
+                        session.getTemplates(),
                         session.getPrompts(),
                         wsTenantName
                 );
@@ -615,8 +616,8 @@ public class McpSessionManager {
                         skipped, notes);
             }
             if (completed(outcomes, ListingOutcomes.RESOURCE_TEMPLATE)) {
-                collect(McpDefinitions.templates(session.getTemplates()), ListingOutcomes.RESOURCE_TEMPLATE, items,
-                        skipped, notes);
+                collect(McpDefinitions.templates(owner, session.getTemplates(), session.getResources()),
+                        ListingOutcomes.RESOURCE_TEMPLATE, items, skipped, notes);
             }
             eventPublisher.publishEvent(new CapabilitySyncEvent(session.getWsTenantName(), "MCP", owner, null, trigger,
                     outcomes.sequence(), outcomes.listedAt(), outcomes.asMap(), items, skipped, notes,
@@ -738,6 +739,7 @@ public class McpSessionManager {
                     capsJson,
                     session.getTools(),
                     session.getResources(),
+                    session.getTemplates(),
                     session.getPrompts(),
                     session.getWsTenantName()
             );

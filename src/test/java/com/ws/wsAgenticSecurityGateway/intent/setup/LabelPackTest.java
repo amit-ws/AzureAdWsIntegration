@@ -614,12 +614,14 @@ class LabelPackTest {
         }
 
         @Test
-        @DisplayName("prompts and resources are not labelled (they count as reads) → refused")
+        @DisplayName("a config pack labels tools and skills only: a prompt or resource is labelled on the setup page "
+                + "(build order step 85) → refused, saying so")
         void promptsAndResourcesRefused() {
-            for (String type : new String[]{"PROMPT", "RESOURCE"}) {
+            for (String type : new String[]{"PROMPT", "RESOURCE", "RESOURCE_TEMPLATE"}) {
                 String json = file(GOOD_READ.replace("\"TOOL\"", "\"" + type + "\""));
                 assertThatThrownBy(() -> parse(json)).as(type)
-                        .isInstanceOf(IllegalStateException.class).hasMessageContaining(type);
+                        .isInstanceOf(IllegalStateException.class).hasMessageContaining(type)
+                        .hasMessageContaining("prompts and resources are labelled on the setup page");
             }
         }
 

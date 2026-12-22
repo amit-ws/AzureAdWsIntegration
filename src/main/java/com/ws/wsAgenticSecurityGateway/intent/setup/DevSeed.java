@@ -225,7 +225,7 @@ public class DevSeed {
     private Result seedLocked(String tenant, Instant now) {
         Map<String, IntentCapabilitySnapshotEntity> seen = new HashMap<>();
         for (IntentCapabilitySnapshotEntity row : snapshots.findByWsTenantNameAndKindInAndStatus(tenant,
-                List.of("TOOL", "SKILL"), "ACTIVE")) {
+                LabelStore.LABELLED_KINDS, "ACTIVE")) {
             seen.put(key(row.getProtocol(), row.getOwnerName(), row.getKind(), row.getUpstreamKeyS256()), row);
         }
         // A label is bound to the address its server was reviewed at (build order step 35): the one for a tool is the

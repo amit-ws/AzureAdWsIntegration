@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.CapabilityDescriptor;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.UriTemplates;
 import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegistryService;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRead;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredLabel;
@@ -22,11 +23,12 @@ import java.util.Set;
  * The labels the intent checks read (engine M3): what each tool and skill does, and which of its inputs name its
  * target, side, quantity or recipient, from the tenant's own approved labels in the label store. A tool or skill with
  * no approved label of the tenant's gets no answer here, and the checks treat it as not reviewed: they ask a person
- * or refuse rather than guess.
+ * or refuse rather than guess. Prompts, resources and address templates are labelled the same way (build order step
+ * 85): a prompt by its name, a plain resource by its address, and a read through a template by the template.
  *
  * <p><b>Lookup.</b> By the tenant and the registration key (the server or agent, and the tool's own name there), or by
  * the published name the gateway gives it, exact and case-sensitive. One tenant's label never answers for another
- * tenant. Prompts and resources are never labelled: callers treat them as reads, not as unlabelled.
+ * tenant.
  *
  * <p><b>One label per step.</b> A step reads its label once ({@link #forHop}); every later check of the same step gets
  * the same one, so a label approved while a step runs never changes that step halfway, and the next step reads the
@@ -62,8 +64,8 @@ public class ToolLabelCatalog {
 
     /**
      * The label this step is decided with, read the first time it is asked for and kept on the step. Empty for a
-     * prompt or resource, for a tool or skill with no approved label of the tenant's, and when the labels can't be
-     * read (the step then counts as not reviewed, the stricter answer). Never throws.
+     * tool, skill, prompt or resource with no approved label of the tenant's, and when the labels can't be read (the
+     * step then counts as not reviewed, the stricter answer). Never throws.
      *
      * @param tenant the step's tenant; the step's own stamp is used when it has one
      */
@@ -136,8 +138,8 @@ public class ToolLabelCatalog {
     }
 
     private LabelRead read(Hop hop, String tenant) {
-        CapabilityType type = hop.capabilityType();
-        if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
+        CapabilityType type = labelType(hop.capabilityType(), hop.originalName());
+        if (type == null) {
             return LabelRead.NONE;
         }
         String t = hop.stepMode() != null && hop.stepMode().tenant() != null ? hop.stepMode().tenant() : tenant;
@@ -146,11 +148,14 @@ public class ToolLabelCatalog {
             String owner = hop.serverName();
             String key = hop.originalName();
             if ((owner == null || key == null) && registry != null && hop.publicName() != null) {
-                // Not matched to its server yet: the registration the registry gives the name now.
+                // Not matched to its server yet: the registration the registry gives the name now (a resource's is
+                // its address, or its template).
                 Optional<CapabilityDescriptor> d = registry.lookupByPublicName(hop.publicName());
-                if (d.isPresent() && d.get().getServerConfigName() != null && d.get().getOriginalName() != null) {
+                String registered = d.map(c -> registeredKey(hop.capabilityType(), c)).orElse(null);
+                if (d.isPresent() && d.get().getServerConfigName() != null && registered != null) {
                     owner = d.get().getServerConfigName();
-                    key = d.get().getOriginalName();
+                    key = registered;
+                    type = labelType(hop.capabilityType(), registered);
                 }
             }
             if (owner != null && key != null) {
@@ -169,6 +174,35 @@ public class ToolLabelCatalog {
                     e.getClass().getSimpleName(), hop.publicName());
             return LabelRead.NONE;
         }
+    }
+
+    /**
+     * The kind of label a step of this kind is decided by (build order step 85): its own kind, but a resource read
+     * through an address template by the template's label. Null for a kind that has no labels.
+     *
+     * @param key the step's registration key: a resource's is its address, or the template it was read through
+     */
+    public static CapabilityType labelType(CapabilityType type, String key) {
+        if (type == null) {
+            return null;
+        }
+        return switch (type) {
+            case TOOL, SKILL, PROMPT -> type;
+            case RESOURCE -> UriTemplates.isTemplate(key) ? CapabilityType.RESOURCE_TEMPLATE : CapabilityType.RESOURCE;
+            case RESOURCE_TEMPLATE -> null;
+        };
+    }
+
+    /**
+     * The registration key a step's label is kept under, as the registry has it: a tool's, skill's or prompt's own
+     * name, and a resource's address or the template it was published with (build order step 85).
+     */
+    public static String registeredKey(CapabilityType type, CapabilityDescriptor d) {
+        if (type == null || d == null) {
+            return null;
+        }
+        return type == CapabilityType.RESOURCE || type == CapabilityType.RESOURCE_TEMPLATE ? d.getResourceUri()
+                : d.getOriginalName();
     }
 
     /**

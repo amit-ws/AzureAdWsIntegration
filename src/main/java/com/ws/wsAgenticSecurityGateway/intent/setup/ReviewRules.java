@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.InputSchemas;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ScopeSet;
@@ -246,12 +247,19 @@ public final class ReviewRules {
     }
 
     /**
-     * Every reason this label can't be approved for a tool or skill with these inputs, in plain words; empty when it
-     * can be.
+     * Every reason this label can't be approved for a tool, skill, prompt, resource or address template with these
+     * inputs, in plain words; empty when it can be.
      */
     public static List<String> problems(CapabilityType type, Proposed p, Set<String> inputs) {
         List<String> out = new ArrayList<>();
-        if (p.effect() == null) {
+        boolean reads = readsOnly(type);
+        if (reads && p.effect() != null && p.effect() != ToolEffect.READ) {
+            // Build order step 85: a prompt or resource can only be fetched or read.
+            out.add(capitalized(withArticle(kindWord(type))) + " only reads: choose reads only.");
+        }
+        if (p.effect() == null && reads) {
+            out.add("Choose what it does: " + withArticle(kindWord(type)) + " only reads.");
+        } else if (p.effect() == null) {
             out.add(type == CapabilityType.SKILL
                     ? "Choose what it does: reads only, changes something, sends something, or hands work to another "
                     + "agent."
@@ -263,7 +271,8 @@ public final class ReviewRules {
             switch (p.effect()) {
                 case READ -> {
                     if (p.riskTier() != LabelRiskTier.NONE) {
-                        out.add("A tool that only reads has no risk: choose None.");
+                        out.add(capitalized(withArticle(reads ? kindWord(type) : "tool")) + " that only reads has no "
+                                + "risk: choose None.");
                     }
                 }
                 case WRITE -> {
@@ -283,7 +292,7 @@ public final class ReviewRules {
                 }
             }
         }
-        if (p.effect() == ToolEffect.HANDOVER && type != CapabilityType.SKILL) {
+        if (p.effect() == ToolEffect.HANDOVER && type != CapabilityType.SKILL && !reads) {
             out.add("Only a skill can hand work to another agent.");
         }
 
@@ -314,6 +323,11 @@ public final class ReviewRules {
         if (type == CapabilityType.SKILL) {
             if (anyRole) {
                 out.add("A skill takes free text, so none of its inputs can have a role.");
+            }
+        } else if (reads) {
+            if (p.actionArg() != null || p.quantityArg() != null || p.recipientArg() != null) {
+                out.add(capitalized(withArticle(kindWord(type))) + " only reads, so it can name only the input it acts "
+                        + "on.");
             }
         } else if (type == CapabilityType.TOOL && p.effect() != null) {
             switch (p.effect()) {
@@ -346,8 +360,8 @@ public final class ReviewRules {
                     // said above: only a skill hands work over
                 }
             }
-        } else if (type != CapabilityType.TOOL && type != CapabilityType.SKILL) {
-            out.add("Only tools and skills get labels.");
+        } else if (type != CapabilityType.TOOL) {
+            out.add("Only tools, skills, prompts and resources get labels.");
         }
 
         out.addAll(scopeProblems(p.inputs(), p.scopes()));
@@ -360,6 +374,35 @@ public final class ReviewRules {
             }
         }
         return out;
+    }
+
+    /** Whether a label of this kind can only say "reads" (build order step 85): a prompt, resource or template. */
+    static boolean readsOnly(CapabilityType type) {
+        return type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE
+                || type == CapabilityType.RESOURCE_TEMPLATE;
+    }
+
+    /** What a kind is called on the page (build order step 85). */
+    static String kindWord(CapabilityType type) {
+        if (type == null) {
+            return "step";
+        }
+        return switch (type) {
+            case TOOL -> "tool";
+            case SKILL -> "skill";
+            case PROMPT -> "prompt";
+            case RESOURCE -> "resource";
+            case RESOURCE_TEMPLATE -> "address template";
+        };
+    }
+
+    /** A kind's word with its article: "a prompt", "an address template". */
+    static String withArticle(String word) {
+        return (word != null && !word.isEmpty() && "aeiou".indexOf(word.charAt(0)) >= 0 ? "an " : "a ") + word;
+    }
+
+    private static String capitalized(String s) {
+        return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 
     /** The words for each part where one label is looser than another, as the page shows them. */
@@ -392,8 +435,9 @@ public final class ReviewRules {
     }
 
     /**
-     * The inputs a tool declares, in its own order, from its kept definition (its input schema's properties); none
-     * for a skill, which takes free text, or for a definition that can't be read.
+     * The inputs a tool declares, in its own order, from its kept definition (its input schema's properties); a
+     * prompt's arguments and the parts of an address template, the same way (build order step 85); none for a skill,
+     * which takes free text, for a plain resource, or for a definition that can't be read.
      */
     public static List<Input> inputs(String definitionText) {
         List<Input> out = new ArrayList<>();
@@ -401,8 +445,7 @@ public final class ReviewRules {
             return out;
         }
         try {
-            JsonNode def = JSON.readTree(definitionText);
-            JsonNode schema = def == null ? null : def.get("inputSchema");
+            JsonNode schema = schemaOf(JSON.readTree(definitionText));
             JsonNode props = schema == null ? null : schema.get("properties");
             Set<String> required = new HashSet<>();
             JsonNode req = schema == null ? null : schema.get("required");
@@ -420,6 +463,24 @@ public final class ReviewRules {
             return new ArrayList<>();
         }
         return out;
+    }
+
+    /**
+     * A kept definition's inputs as an input schema (build order step 85): a tool's own; a prompt's arguments, each a
+     * text input; an address template's parts, each a required text input; null for anything else.
+     */
+    static JsonNode schemaOf(JsonNode def) {
+        if (def == null || !def.isObject()) {
+            return null;
+        }
+        if (def.has("inputSchema")) {
+            return def.get("inputSchema");
+        }
+        if (def.has("arguments")) {
+            return InputSchemas.forPrompt(def.get("arguments"));
+        }
+        JsonNode template = def.get("uriTemplate");
+        return template != null && template.isTextual() ? InputSchemas.forAddress(template.asText()) : null;
     }
 
     /** The names of the inputs a tool declares. */

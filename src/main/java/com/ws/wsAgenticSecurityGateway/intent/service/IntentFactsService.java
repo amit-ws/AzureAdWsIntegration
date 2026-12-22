@@ -590,8 +590,9 @@ public class IntentFactsService {
 
     /**
      * What a step does, by its label, for the records of every state (build order step 17): READ for a prompt or a
-     * resource, the label's effect for a tool or skill that has one (as the effect fact reports it, also when the label
-     * names an input the tool doesn't have), and UNKNOWN for one nobody reviewed. Read from the labels only: no task is
+     * resource, which only ever reads, reviewed or not (build order step 85); the label's effect for a tool or skill
+     * that has one (as the effect fact reports it, also when the label names an input the tool doesn't have), and
+     * UNKNOWN for one nobody reviewed. Read from the labels only: no task is
      * read, nothing is reserved and no decision uses it, so a step in Off is decided exactly as before. Null when it
      * can't be worked out. Never throws.
      */
@@ -615,12 +616,11 @@ public class IntentFactsService {
 
     /**
      * The label the step is decided with (build order step 35), the same one its effect comes from, so its records can
-     * say which review of the tool decided it. Empty for a prompt or resource and for a tool nobody reviewed. Never
-     * throws.
+     * say which review of the tool, prompt or resource decided it (build order step 85). Empty for one nobody reviewed.
+     * Never throws.
      */
     public Optional<StoredLabel> stepLabel(Hop hop) {
-        if (hop == null || hop.capabilityType() == null || hop.capabilityType() == CapabilityType.PROMPT
-                || hop.capabilityType() == CapabilityType.RESOURCE) {
+        if (hop == null || hop.capabilityType() == null) {
             return Optional.empty();
         }
         try {
@@ -695,11 +695,13 @@ public class IntentFactsService {
 
         // What this step is
         CapabilityType type = hop.capabilityType();
+        // A prompt or resource only ever reads (build order step 85), but its label still says which of its inputs
+        // carry what, and one nobody reviewed is unreviewed like a tool.
         boolean readByKind = type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
-        Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
+        Optional<ToolLabel> label = labels.labelForHop(hop, tenant);
         // Reviewed once, but changed beyond wording since (build order step 41): its label decides nothing until an
         // admin approves it again, so it is unreviewed like any other, and the person is told it changed.
-        boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
+        boolean toolChanged = label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
 
         // The task
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
@@ -802,7 +804,8 @@ public class IntentFactsService {
                       AddAnswers answers, int addLimit) {
         CapabilityType type = hop.capabilityType();
         boolean broken = label != null && labelBroken(label, inputSchema);
-        boolean unlabelled = !readByKind && (label == null || broken);
+        boolean unlabelled = label == null || broken;
+        // A prompt or resource only reads, whatever its label says (build order step 85).
         ToolEffect effect = readByKind ? ToolEffect.READ : label != null ? label.effect() : null;
         Map<String, String> called = label != null ? called(label.targets(hop.arguments()), kinds) : Map.of();
 
@@ -849,8 +852,9 @@ public class IntentFactsService {
                 kinds);
         // Build order step 83 (rule 45): a reviewed tool's call that gives a value to an input its label doesn't
         // understand asks the person, and a value its label doesn't allow is refused. A broken label's roles can't be
-        // trusted, and an unreviewed tool is asked about as a whole.
-        boolean rolesApply = label != null && !broken && type == CapabilityType.TOOL;
+        // trusted, and an unreviewed tool is asked about as a whole. A prompt's arguments and the parts of a read
+        // address are checked the same way (build order step 85).
+        boolean rolesApply = label != null && !broken && (type == CapabilityType.TOOL || readByKind);
         // Build order step 84: a scope input passes with a value an admin approved for it, or one of the scopes the
         // request named; and a change setting a value its part of the request doesn't give asks the person too.
         Set<String> scopes = rolesApply ? namedScopes(spec) : Set.of();
@@ -1103,8 +1107,8 @@ public class IntentFactsService {
         TaskSpec spec = envelope.task();
         CapabilityType type = hop.capabilityType();
         boolean readByKind = type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
-        Optional<ToolLabel> label = readByKind ? Optional.empty() : labels.labelForHop(hop, tenant);
-        boolean toolChanged = !readByKind && label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
+        Optional<ToolLabel> label = labels.labelForHop(hop, tenant);
+        boolean toolChanged = label.isEmpty() && labels.changedForHop(hop, tenant).isPresent();
         boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
         DoorKinds kinds = kindsFor(tenant, envelope);
         boolean open = open(spec, fallback, kinds);
@@ -1759,8 +1763,7 @@ public class IntentFactsService {
         if (wrongPlace(hop)) {
             return words.reason(ReasonCode.WORDS_WRONG_PLACE);
         }
-        Reason unreviewed = words.reason(w.toolChanged() ? ReasonCode.TOOL_CHANGED
-                : w.broken() ? ReasonCode.TOOL_REVIEW_BROKEN : ReasonCode.TOOL_NOT_REVIEWED);
+        Reason unreviewed = words.reason(unreviewedCode(hop.capabilityType(), w.toolChanged(), w.broken()));
         if (w.sendNotAsked()) {
             if (w.fallback()) {
                 // "didn't ask to send" may be untrue when the request couldn't be read
@@ -1801,7 +1804,8 @@ public class IntentFactsService {
                     fills("tool", unreviewed.text(), "kinds", kinds(w.scan().kinds())));
         }
         if (!w.notAllowed().isEmpty()) {
-            return words.reason(ReasonCode.INPUT_NOT_ALLOWED, fills("inputs", inputNames(w.notAllowed())));
+            return words.reason(ReasonCode.INPUT_NOT_ALLOWED, fills("inputs", inputNames(w.notAllowed()),
+                    "what", inputsOf(hop.capabilityType())));
         }
         if (w.unlabelled()) {
             return unreviewed;
@@ -1813,12 +1817,15 @@ public class IntentFactsService {
             roleless.removeAll(w.outsideScope());
             roleless.removeAll(w.unasked());
             if (!roleless.isEmpty()) {
-                return words.reason(ReasonCode.INPUT_NOT_REVIEWED, fills("inputs", inputNames(roleless)));
+                return words.reason(ReasonCode.INPUT_NOT_REVIEWED, fills("inputs", inputNames(roleless),
+                        "what", inputsOf(hop.capabilityType())));
             }
             if (!w.outsideScope().isEmpty()) {
-                return words.reason(ReasonCode.SCOPE_NOT_APPROVED, fills("inputs", inputNames(w.outsideScope())));
+                return words.reason(ReasonCode.SCOPE_NOT_APPROVED, fills("inputs", inputNames(w.outsideScope()),
+                        "what", inputsOf(hop.capabilityType())));
             }
-            return words.reason(ReasonCode.NEW_VALUE_NOT_ASKED, fills("inputs", inputNames(w.unasked())));
+            return words.reason(ReasonCode.NEW_VALUE_NOT_ASKED, fills("inputs", inputNames(w.unasked()),
+                    "what", inputsOf(hop.capabilityType())));
         }
         // What the request only asked about, or asked for only on a condition (build order step 68), as its card says.
         if (w.mood() == Clause.Mood.CONDITION) {
@@ -1844,6 +1851,26 @@ public class IntentFactsService {
             return words.reason(ReasonCode.MORE_CALLS_NEEDED);
         }
         return words.reason(ReasonCode.ON_TASK);
+    }
+
+    /**
+     * Why a step nobody can rely on isn't reviewed, by what it is (build order step 85): a tool's or skill's changed,
+     * broken or missing review, and a prompt's or resource's in their own words.
+     */
+    static ReasonCode unreviewedCode(CapabilityType type, boolean changed, boolean broken) {
+        if (type == CapabilityType.PROMPT) {
+            return changed ? ReasonCode.PROMPT_CHANGED : ReasonCode.PROMPT_NOT_REVIEWED;
+        }
+        if (type == CapabilityType.RESOURCE) {
+            return changed ? ReasonCode.RESOURCE_CHANGED : ReasonCode.RESOURCE_NOT_REVIEWED;
+        }
+        return changed ? ReasonCode.TOOL_CHANGED
+                : broken ? ReasonCode.TOOL_REVIEW_BROKEN : ReasonCode.TOOL_NOT_REVIEWED;
+    }
+
+    /** Whose inputs a reason names (build order step 85): the tool's, the prompt's, or the read address's parts. */
+    static String inputsOf(CapabilityType type) {
+        return type == CapabilityType.PROMPT ? "prompt" : type == CapabilityType.RESOURCE ? "address" : "tool";
     }
 
     /**

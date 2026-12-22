@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.orchestration.adapter;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.UriTemplates;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.HttpMcpTransport;
 import com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config.McpSession;
@@ -215,11 +216,17 @@ public class McpAdapter implements ProtocolAdapter {
         return sb.toString();
     }
 
+    /**
+     * Reads the resource from its server: a plain resource at its published address, and a read through an address
+     * template (build order step 85) at the concrete address the agent read, which the spine checked fits it.
+     */
     @Override
     public CapabilityResult readResource(Hop hop, String correlationId,
                                          LocalDateTime firedAt, int eventSequence) {
+        String address = UriTemplates.isTemplate(hop.originalName()) && hop.resourceUri() != null
+                ? hop.resourceUri() : hop.originalName();
         List<McpSchema.ResourceContents> contents = mcpClientService.readResource(correlationId,
-                hop.serverName(), hop.originalName(), firedAt, eventSequence);
+                hop.serverName(), address, firedAt, eventSequence);
         return CapabilityResult.ok(contents, summarizeResource(contents), fullTextResource(contents),
                 contents != null ? contents.size() : 0, typesOfResource(contents));
     }

@@ -191,12 +191,59 @@ class ToolLabelCatalogTest {
         }
 
         @Test
-        @DisplayName("prompts and resources carry no label: they count as reads, not as unreviewed")
+        @DisplayName("Build order step 85: a prompt or resource reads its own kind's label, keyed by its name, its "
+                + "address or its address template; a tool's label at the same key isn't one")
         void promptsAndResources() {
-            ToolLabelCatalog catalog = TestLabels.fake().put("srv", "quote", QUOTE).catalog();
-            assertThat(catalog.forHop(hop(CapabilityType.PROMPT, "srv_quote"), A)).isEmpty();
-            assertThat(catalog.forHop(hop(CapabilityType.RESOURCE, "srv_quote"), A)).isEmpty();
+            ToolLabel brief = new ToolLabel(CapabilityType.PROMPT, "srv_brief", ToolEffect.READ, "flight", false, null,
+                    null, null, true, "n");
+            ToolLabel board = new ToolLabel(CapabilityType.RESOURCE, "srv_board", ToolEffect.READ, null, false, null,
+                    null, null, true, "n");
+            ToolLabel status = new ToolLabel(CapabilityType.RESOURCE_TEMPLATE, "srv_status", ToolEffect.READ, "n",
+                    false, null, null, null, true, "n");
+            ToolLabelCatalog catalog = TestLabels.fake().put("srv", "quote", QUOTE).put("srv", "brief", brief)
+                    .put("srv", "flights://board", board).put("srv", "flights://{n}/status", status).catalog();
+            assertThat(catalog.forHop(resolved(CapabilityType.PROMPT, "srv_quote", "srv", "quote"), A)).isEmpty();
+            assertThat(catalog.forHop(resolved(CapabilityType.RESOURCE, "srv_quote", "srv", "quote"), A)).isEmpty();
             assertThat(catalog.find(A, CapabilityType.PROMPT, "srv_quote")).isEmpty();
+            assertThat(catalog.labelForHop(resolved(CapabilityType.PROMPT, "srv_brief", "srv", "brief"), A))
+                    .contains(brief);
+            assertThat(catalog.labelForHop(resolved(CapabilityType.TOOL, "srv_brief", "srv", "brief"), A)).isEmpty();
+            assertThat(catalog.labelForHop(resolved(CapabilityType.RESOURCE, "srv_board", "srv", "flights://board"), A))
+                    .contains(board);
+            Hop read = resolved(CapabilityType.RESOURCE, "srv_status", "srv", "x");
+            read.resolveTemplate("srv", "flights://{n}/status", Map.of("n", "BA117"));
+            assertThat(catalog.labelForHop(read, A)).as("read through its template").contains(status);
+            ToolLabelCatalog plainAtTemplate = TestLabels.fake().put("srv", "flights://{n}/status",
+                    new ToolLabel(CapabilityType.RESOURCE, "srv_status", ToolEffect.READ, null, false, null, null, null,
+                            true, "n")).catalog();
+            Hop again = resolved(CapabilityType.RESOURCE, "srv_status", "srv", "x");
+            again.resolveTemplate("srv", "flights://{n}/status", Map.of("n", "BA117"));
+            assertThat(plainAtTemplate.labelForHop(again, A)).as("a plain resource's label isn't a template's")
+                    .isEmpty();
+        }
+
+        @Test
+        @DisplayName("Build order step 85: the kind a label is kept under, and the key a registration has")
+        void kindsAndKeys() {
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.TOOL, "x")).isEqualTo(CapabilityType.TOOL);
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.SKILL, "x")).isEqualTo(CapabilityType.SKILL);
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.PROMPT, "{x}")).isEqualTo(CapabilityType.PROMPT);
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.RESOURCE, "f://board"))
+                    .isEqualTo(CapabilityType.RESOURCE);
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.RESOURCE, "f://{id}"))
+                    .isEqualTo(CapabilityType.RESOURCE_TEMPLATE);
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.RESOURCE, null)).isEqualTo(CapabilityType.RESOURCE);
+            assertThat(ToolLabelCatalog.labelType(CapabilityType.RESOURCE_TEMPLATE, "f://{id}"))
+                    .as("a step is never of the template kind itself").isNull();
+            assertThat(ToolLabelCatalog.labelType(null, "x")).isNull();
+            CapabilityDescriptor resource = CapabilityDescriptor.builder().publicName("srv_board").originalName("board")
+                    .serverConfigName("srv").type(CapabilityDescriptor.CapabilityType.RESOURCE)
+                    .resourceUri("f://board").build();
+            CapabilityDescriptor prompt = CapabilityDescriptor.builder().publicName("srv_brief").originalName("brief")
+                    .serverConfigName("srv").type(CapabilityDescriptor.CapabilityType.PROMPT).build();
+            assertThat(ToolLabelCatalog.registeredKey(CapabilityType.RESOURCE, resource)).isEqualTo("f://board");
+            assertThat(ToolLabelCatalog.registeredKey(CapabilityType.PROMPT, prompt)).isEqualTo("brief");
+            assertThat(ToolLabelCatalog.registeredKey(CapabilityType.RESOURCE, null)).isNull();
         }
 
         @Test

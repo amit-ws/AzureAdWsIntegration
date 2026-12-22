@@ -61,8 +61,11 @@ public final class ReviewGroups {
         if (!IntentLabelDraftEntity.OPEN.equals(d.getStatus())) {
             return "It was reviewed already.";
         }
-        if (!"TOOL".equals(d.getKind())) {
+        if ("SKILL".equals(d.getKind())) {
             return "Work handed to another agent is never approved together with others. Review it on its own.";
+        }
+        if (!"TOOL".equals(d.getKind())) {
+            return "Only tools are approved together with others. Review it on its own."; // build order step 85
         }
         if (!"MEDIUM".equals(d.getConfidence())) {
             return "Only tools the gateway is fairly sure of, but not sure, are grouped. Review it on its own.";

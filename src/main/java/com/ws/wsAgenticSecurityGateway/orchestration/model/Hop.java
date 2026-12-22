@@ -33,11 +33,13 @@ public final class Hop {
     private final CapabilityType capabilityType;
     private final String publicName;
     private final Map<String, Object> arguments; // tool / prompt args; null for resource
-    private final String resourceUri;            // resource only; null otherwise
+    private final String resourceUri;            // resource only: the address the caller read; null otherwise
     private final RequestContext requestContext;
 
     private String serverName;   // resolved after registry lookup
-    private String originalName; // resolved (tool/prompt name); resource uri for RESOURCE
+    private String originalName; // resolved (tool/prompt name); resource uri for RESOURCE, or its template
+    private volatile Map<String, Object> addressValues; // resource read through a template: its parts (step 85)
+    private volatile String addressRefusal;             // resource: why its address can't be read (step 85)
     private String traceId;      // request-scoped umbrella id (whole journey); set by the spine in handle()
     private String protocol;     // which adapter handles this hop (MCP/A2A); set by the spine in handle()
     private volatile TaskRef taskRef;           // intent: the person's task for this hop; set by the front door, or
@@ -91,7 +93,14 @@ public final class Hop {
 
     public String publicName() { return publicName; }
 
-    public Map<String, Object> arguments() { return arguments; }
+    /**
+     * The values the call gives the capability's inputs: a tool's, skill's or prompt's arguments; for a resource read
+     * through a template, the value each part of its address has (build order step 85), and null for a plain one. A
+     * resource read has no arguments of its own, so only its address speaks for it.
+     */
+    public Map<String, Object> arguments() {
+        return capabilityType == CapabilityType.RESOURCE ? addressValues : arguments;
+    }
 
     public String resourceUri() { return resourceUri; }
 
@@ -116,6 +125,24 @@ public final class Hop {
         this.serverName = serverName;
         this.originalName = originalName;
     }
+
+    /**
+     * Build order step 85: a resource read through one of its server's templates, resolved by the spine: the template
+     * is the resource's name there, and the parts the caller's address gives the template's variables are its inputs.
+     * The address read stays {@link #resourceUri()}.
+     */
+    public void resolveTemplate(String serverName, String template, Map<String, String> values) {
+        this.serverName = serverName;
+        this.originalName = template;
+        this.addressValues = values == null ? Map.of()
+                : java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<String, Object>(values));
+    }
+
+    /** Build order step 85: why the address of this resource read can't be read, in plain words; null when it can. */
+    public String addressRefusal() { return addressRefusal; }
+
+    /** Set at the door when the address read fits more than one published template, or one the gateway can't read. */
+    public void refuseAddress(String why) { this.addressRefusal = why; }
 
     /**
      * Intent: the person's task for this hop, or null. Created or reused at the front door (the console's own call),

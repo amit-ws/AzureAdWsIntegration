@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 
 /**
@@ -116,7 +117,12 @@ public final class DefinitionChange {
     /** The top-level members that are wording, by kind. */
     private static final Map<String, Set<String>> WORDING_MEMBERS = Map.of(
             "TOOL", Set.of("description", "title"),
-            "SKILL", Set.of("name", "description", "examples", "tags"));
+            "SKILL", Set.of("name", "description", "examples", "tags"),
+            // Build order step 85: a resource's or template's name sets the name it is published under, so it is
+            // more than wording; a prompt's name is its key.
+            "PROMPT", Set.of("description", "title"),
+            "RESOURCE", Set.of("description", "title"),
+            "RESOURCE_TEMPLATE", Set.of("description", "title"));
     /** The members that hold a JSON Schema, by kind. */
     private static final Map<String, Set<String>> SCHEMA_MEMBERS = Map.of(
             "TOOL", Set.of("inputSchema", "outputSchema"),
@@ -138,7 +144,15 @@ public final class DefinitionChange {
                             "openWorldHint", "returnDirect")),
             "a2a.skill/1", members(
                     "id", null, "name", null, "description", null, "tags", null, "examples", null,
-                    "inputModes", null, "outputModes", null, "security", null, "signedBy", null));
+                    "inputModes", null, "outputModes", null, "security", null, "signedBy", null),
+            "mcp.prompt/1", members(
+                    "name", null, "title", null, "description", null, "arguments", null),
+            "mcp.resource/1", members(
+                    "uri", null, "name", null, "title", null, "description", null, "mimeType", null,
+                    "annotations", Set.of("audience", "priority")),
+            "mcp.resource-template/1", members(
+                    "uriTemplate", null, "name", null, "title", null, "description", null, "mimeType", null,
+                    "annotations", Set.of("audience", "priority")));
 
     private DefinitionChange() {
     }
@@ -146,7 +160,8 @@ public final class DefinitionChange {
     /**
      * Compares the version a label was approved for with the version declared now.
      *
-     * @param kind           TOOL or SKILL (any other kind: every difference is a change)
+     * @param kind           TOOL, SKILL, PROMPT, RESOURCE or RESOURCE_TEMPLATE (any other kind: every difference is a
+     *                       change)
      * @param approvedFormat the approved version's pin format tag
      * @param approvedText   the approved version's definition, in its standard form
      * @param nowFormat      the current version's pin format tag
@@ -199,6 +214,20 @@ public final class DefinitionChange {
                 } else {
                     changed.add(name);
                 }
+            } else if ("PROMPT".equals(kind) && "arguments".equals(name)) {
+                // Build order step 85: an argument's title and description are wording; one it may leave out, added,
+                // is an input added; anything else about them is a change.
+                Map<String, JsonNode> had = arguments(a);
+                Map<String, JsonNode> has = arguments(b);
+                List<String> gained = had == null || has == null ? null : optionalArgumentsAdded(had, has);
+                if (had != null && had.equals(has)) {
+                    wording.add(name);
+                } else if (gained != null) {
+                    grew.add(name);
+                    added.addAll(gained);
+                } else {
+                    changed.add(name);
+                }
             } else if ("TOOL".equals(kind) && "annotations".equals(name)) {
                 if (equalOrBothMissing(hints(a), hints(b))) {
                     wording.add(name);
@@ -229,7 +258,9 @@ public final class DefinitionChange {
             Map.entry("inputSchema", "inputs"), Map.entry("outputSchema", "output shape"),
             Map.entry("annotations", "hints"), Map.entry("examples", "examples"), Map.entry("tags", "tags"),
             Map.entry("inputModes", "input types"), Map.entry("outputModes", "output types"),
-            Map.entry("security", "security"), Map.entry("signedBy", "signers"), Map.entry("id", "id"));
+            Map.entry("security", "security"), Map.entry("signedBy", "signers"), Map.entry("id", "id"),
+            Map.entry("arguments", "arguments"), Map.entry("mimeType", "content type"), Map.entry("uri", "address"),
+            Map.entry("uriTemplate", "address template"));
 
     /** The parts in plain words, each once, in the order given. */
     public static List<String> words(List<String> parts) {
@@ -437,6 +468,61 @@ public final class DefinitionChange {
      * server would apply when a call leaves it out, and the rest of the shape (what it requires, its type, any rule
      * about extra inputs) is the same. Null otherwise, and when nothing was added.
      */
+    /**
+     * A prompt's arguments by name, each without its wording (title, description) and with a {@code required} of
+     * false left out, as not saying it; empty for none; null when the list can't be read, one has no name, or two share
+     * one (build order step 85).
+     */
+    static Map<String, JsonNode> arguments(JsonNode list) {
+        Map<String, JsonNode> out = new TreeMap<>();
+        if (list == null || list.isNull()) {
+            return out;
+        }
+        if (!list.isArray()) {
+            return null;
+        }
+        for (JsonNode arg : list) {
+            if (arg == null || !arg.isObject() || arg.get("name") == null || !arg.get("name").isTextual()) {
+                return null;
+            }
+            ObjectNode bare = ((ObjectNode) arg).deepCopy();
+            bare.remove("title");
+            bare.remove("description");
+            if (bare.has("required") && bare.get("required").isBoolean() && !bare.get("required").asBoolean()) {
+                bare.remove("required");
+            }
+            if (out.put(arg.get("name").asText(), bare) != null) {
+                return null;
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The arguments a prompt gained that a request may leave out, in name order, when that is all that changed about
+     * its arguments; null otherwise (build order step 85).
+     */
+    static List<String> optionalArgumentsAdded(Map<String, JsonNode> had, Map<String, JsonNode> has) {
+        for (Map.Entry<String, JsonNode> e : had.entrySet()) {
+            if (!e.getValue().equals(has.get(e.getKey()))) {
+                return null;
+            }
+        }
+        List<String> added = new ArrayList<>();
+        for (Map.Entry<String, JsonNode> e : has.entrySet()) {
+            if (had.containsKey(e.getKey())) {
+                continue;
+            }
+            ObjectNode extra = ((ObjectNode) e.getValue()).deepCopy();
+            extra.remove("name");
+            if (extra.size() > 0) {
+                return null; // required, or something this reader doesn't know
+            }
+            added.add(e.getKey());
+        }
+        return added.isEmpty() ? null : added;
+    }
+
     static List<String> optionalAdded(JsonNode approved, JsonNode now) {
         if (approved == null || now == null || !approved.isObject() || !now.isObject()) {
             return null;

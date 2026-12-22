@@ -122,9 +122,9 @@ class GovernedFlowCharacterizationTest {
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("test-agent").build();
         when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
         when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L));
@@ -771,12 +771,15 @@ class GovernedFlowCharacterizationTest {
         assertThat(skill.error()).isTrue();
         assertThat(skill.summary()).startsWith("[-33003]").contains("isn't available for this kind of step");
 
+        // Build order step 85: a prompt or resource says so in its own words.
         givenPrompt();
         assertThatThrownBy(() -> orchestrator.orchestrateGetPrompt(exchange, PROMPT_PUBLIC, Map.of()))
-                .hasMessageStartingWith("[-33003]").hasMessageContaining("isn't available for this kind of step");
+                .hasMessageStartingWith("[-33003]").hasMessageContaining("This prompt needs a person's approval, and "
+                        + "only tool calls can wait for one for now, so it was not fetched.");
         givenResource();
         assertThatThrownBy(() -> orchestrator.orchestrateReadResource(exchange, RESOURCE_PUBLIC, RESOURCE_URI))
-                .hasMessageStartingWith("[-33003]").hasMessageContaining("isn't available for this kind of step");
+                .hasMessageStartingWith("[-33003]").hasMessageContaining("This resource needs a person's approval, "
+                        + "and only tool calls can wait for one for now, so it was not read.");
 
         assertThat(store.created).isEmpty();
         verify(mcpClientService, never()).getPrompt(any(), any(), any());

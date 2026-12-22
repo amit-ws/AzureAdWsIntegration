@@ -157,7 +157,7 @@ class LabelStoreTest {
         IntentLabelEntity badEffect = row("A", "APPROVED");
         badEffect.setEffect("EXPLODE");
         IntentLabelEntity badKind = row("B", "APPROVED");
-        badKind.setKind("PROMPT");
+        badKind.setKind("SERVER"); // a server's own row is never labelled; since build order step 85 a prompt is
         IntentLabelEntity badStatus = row("C", "APPROVED");
         badStatus.setStatus("MAYBE");
         IntentLabelEntity badRisk = row("D", "APPROVED");
@@ -170,6 +170,21 @@ class LabelStoreTest {
         when(labels.findByWsTenantNameAndStatusIn(eq(TENANT), anyCollection()))
                 .thenReturn(List.of(badEffect, row("GLOBAL_QUOTE", "APPROVED")));
         assertThat(store(5000).deciding(TENANT).all()).extracting(StoredLabel::key).containsExactly("GLOBAL_QUOTE");
+    }
+
+    @Test
+    @DisplayName("Build order step 85: a prompt's, resource's or address template's row reads back as its label")
+    void readOnlyKindsRead() {
+        for (String kind : List.of("PROMPT", "RESOURCE", "RESOURCE_TEMPLATE")) {
+            IntentLabelEntity e = row("K", "APPROVED");
+            e.setKind(kind);
+            StoredLabel s = LabelStore.stored(e);
+            assertThat(s).as(kind).isNotNull();
+            assertThat(s.label().type()).isEqualTo(CapabilityType.valueOf(kind));
+        }
+        IntentLabelEntity unknown = row("K", "APPROVED");
+        unknown.setKind("CARD");
+        assertThat(LabelStore.stored(unknown)).isNull();
     }
 
     @Test

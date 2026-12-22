@@ -97,9 +97,9 @@ class ToolCallOrchestratorCharacterizationTest {
         PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().agentName("test-agent").build();
         when(policyContextBuilder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any()))
+        when(policyContextBuilder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
         when(cedarPolicyEngine.evaluate(any(), any(), any(), any()))
                 .thenReturn(PolicyEvaluationResult.allow(Set.of("test-policy"), 1L));

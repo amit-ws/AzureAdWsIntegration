@@ -339,11 +339,13 @@ public final class LabelPack {
     static List<String> check(RawLabel r) {
         List<String> p = new ArrayList<>();
 
-        // Type: MCP tools and A2A skills only. Prompts and resources count as reads and carry no label.
+        // Type: MCP tools and A2A skills only. Since build order step 85 prompts and resources have labels too, but an
+        // admin writes them on the setup page: a pack can't check a resource's published name from its address.
         if (r.type() == null) {
             p.add("type is missing (TOOL or SKILL)");
         } else if (r.type() != CapabilityType.TOOL && r.type() != CapabilityType.SKILL) {
-            p.add("type " + r.type() + " can't be labelled: prompts and resources count as reads");
+            p.add("type " + r.type() + " can't be labelled in a config pack: prompts and resources are labelled on "
+                    + "the setup page");
         }
 
         // Binding: the server or agent it belongs to and the tool's own name there, exactly.

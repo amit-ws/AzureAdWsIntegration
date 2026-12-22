@@ -154,7 +154,7 @@ class McpSessionManagerSyncEventTest {
                 CapabilitySyncEvent.Trigger.NIGHTLY);
         assertThat(syncs.get(1).endpointS256()).isEqualTo(syncs.get(0).endpointS256());
         verify(registrar, times(3)).registerServer(any(), eq("broker"), any(), any(), any(), any(), any(), any(), any(),
-                any());
+                any(), any());
         verify(audit, org.mockito.Mockito.never()).auditClientNotificationReceived(anyString(), anyString(),
                 anyString());
     }
@@ -166,7 +166,7 @@ class McpSessionManagerSyncEventTest {
         assertThat(r).isEqualTo(new McpSessionManager.Relisted(false, false, McpSessionManager.NOT_CONNECTED));
         assertThat(manager.recheck(null, CapabilitySyncEvent.Trigger.NIGHTLY).connected()).isFalse();
         verify(registrar, org.mockito.Mockito.never()).registerServer(any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any());
+                any(), any(), any(), any());
     }
 
     @Test
@@ -175,7 +175,7 @@ class McpSessionManagerSyncEventTest {
         try (StubbedMcpClient server = new StubbedMcpClient(List.of(StubbedMcpClient.tool("GET_QUOTE", Map.of())))) {
             manager.connect("broker", config(), "amitdev.local");
             doThrow(new IllegalStateException("registry down")).when(registrar).registerServer(any(), any(), any(),
-                    any(), any(), any(), any(), any(), any(), any());
+                    any(), any(), any(), any(), any(), any(), any(), any());
             assertThat(manager.recheck("broker", CapabilitySyncEvent.Trigger.CHECK_AGAIN))
                     .isEqualTo(new McpSessionManager.Relisted(true, false, McpSessionManager.NOT_LISTED));
         }
@@ -185,7 +185,7 @@ class McpSessionManagerSyncEventTest {
     @DisplayName("registerServer throws: no sync event")
     void noSyncWhenRegistrationFails() throws Exception {
         doThrow(new IllegalStateException("registry down")).when(registrar).registerServer(any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any());
+                any(), any(), any(), any(), any(), any(), any());
         try (StubbedMcpClient server = new StubbedMcpClient(List.of(StubbedMcpClient.tool("GET_QUOTE", Map.of())))) {
             manager.connect("broker", config(), "amitdev.local");
             manager.relistAfterNotice("broker", manager.getSession("broker"), List.of(McpSessionManager.TOOLS_CHANGED));
@@ -202,13 +202,13 @@ class McpSessionManagerSyncEventTest {
             manager.connect("broker", config(), "amitdev.local");
             manager.relistAfterNotice("broker", manager.getSession("broker"), List.of(McpSessionManager.TOOLS_CHANGED));
             verify(registrar, times(2)).registerServer(any(), eq("broker"), any(), any(), eq("2024-11-05"), any(),
-                    any(), any(), any(), any());
+                    any(), any(), any(), any(), any());
             int before = syncs().size();
             manager.disconnect("broker");
             assertThat(syncs()).hasSize(before);
         }
         verify(registrar, org.mockito.Mockito.never()).registerServer(any(), any(), any(), any(), isNull(), any(),
-                any(), any(), any(), any());
+                any(), any(), any(), any(), any());
     }
 
     @Test

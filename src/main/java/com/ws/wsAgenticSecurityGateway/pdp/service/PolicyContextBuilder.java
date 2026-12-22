@@ -76,30 +76,37 @@ public class PolicyContextBuilder {
                 originalName, "SKILL", arguments, correlationId, sessionId, tenant);
     }
 
+    /** Build order step 85: with the prompt's arguments, read by the policy check as a tool's are. */
     public PolicyEvaluationRequest buildForPromptGet(
             RequestContext requestContext,
             String publicName,
             String serverName,
             String originalName,
+            Map<String, Object> arguments,
             String correlationId,
             String sessionId,
             String tenant) {
 
         return buildRequest(requestContext, "promptGet", publicName, serverName,
-                originalName, "PROMPT", null, correlationId, sessionId, tenant);
+                originalName, "PROMPT", arguments, correlationId, sessionId, tenant);
     }
 
+    /**
+     * Build order step 85: with the values a read address gives its template's variables, read by the policy check as
+     * a tool's arguments are; none for a plain resource.
+     */
     public PolicyEvaluationRequest buildForResourceRead(
             RequestContext requestContext,
             String publicName,
             String serverName,
             String originalName,
+            Map<String, Object> addressValues,
             String correlationId,
             String sessionId,
             String tenant) {
 
         return buildRequest(requestContext, "resourceRead", publicName, serverName,
-                originalName, "RESOURCE", null, correlationId, sessionId, tenant);
+                originalName, "RESOURCE", addressValues, correlationId, sessionId, tenant);
     }
 
     /**

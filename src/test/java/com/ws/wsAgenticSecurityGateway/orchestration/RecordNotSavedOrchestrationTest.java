@@ -87,10 +87,10 @@ class RecordNotSavedOrchestrationTest {
         when(builder.buildForToolCall(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
         when(builder.buildForSkillInvocation(any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenReturn(request);
-        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
-        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForPromptGet(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
+        when(builder.buildForResourceRead(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(request);
         when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.allow(Set.of("p"), 1L));
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             String name = name(t);
             when(registry.lookupByPublicName(name)).thenReturn(Optional.of(CapabilityDescriptor.builder()
                     .publicName(name).originalName("original").serverConfigName("server").resourceUri("file://r")
@@ -119,6 +119,7 @@ class RecordNotSavedOrchestrationTest {
             case SKILL -> "skillInvocation";
             case PROMPT -> "promptGet";
             case RESOURCE -> "resourceRead";
+            case RESOURCE_TEMPLATE -> throw new IllegalArgumentException("not a step kind");
         };
     }
 
@@ -152,7 +153,7 @@ class RecordNotSavedOrchestrationTest {
             + "on every path, and the failure's own text never reaches the caller")
     void allowedRefused() {
         recordsLost();
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             Hop h = hop(t);
             String text = told(h, t == CapabilityType.TOOL || t == CapabilityType.SKILL);
             assertThat(text).startsWith("[" + GatewayErrorCode.RECORD_NOT_SAVED.getCode() + "]")
@@ -191,7 +192,7 @@ class RecordNotSavedOrchestrationTest {
         recordsLost();
         when(engine.evaluate(any(), any(), any(), any())).thenReturn(PolicyEvaluationResult.deny(Set.of("no"),
                 "Not for this agent", 1L));
-        for (CapabilityType t : CapabilityType.values()) {
+        for (CapabilityType t : CapabilityType.stepKinds()) {
             Hop h = hop(t);
             assertThat(told(h, false)).startsWith("[" + GatewayErrorCode.PDP_DENIED.getCode() + "]");
             assertThat(h.recordNotSaved()).isFalse();

@@ -4,8 +4,8 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
  * What a tool or skill does to the world, as its label states it.
  *
  * <p>Labels are written in the shipped labels file with these exact names (upper case); a handover belongs to skills only. A tool or skill with no label
- * has no effect at all: later checks treat it as unknown and ask a person, never guess. (Prompts and resources are
- * never labelled in the MVP; they count as reads.)
+ * has no effect at all: later checks treat it as unknown and ask a person, never guess. A prompt or resource only
+ * reads, so its label always says READ (build order step 85).
  */
 public enum ToolEffect {
 

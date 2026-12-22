@@ -261,8 +261,7 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
     private McpSchema.ReadResourceResult handleReadResource(McpSyncServerExchange exchange,
                                                              McpSchema.ReadResourceRequest request) {
         ensureAgentRegistered(exchange);
-        String publicName = resolvePublicNameByUri(request.uri());
-        return orchestrator.orchestrateReadResource(exchange, publicName, request.uri());
+        return orchestrator.orchestrateReadResource(exchange, resolveAddress(request.uri()), request.uri());
     }
 
     private void primeRegisteredSignatures(List<CapabilityDescriptor> toolDescriptors,
@@ -562,14 +561,9 @@ public class HttpMcpServerInitializer implements ApplicationRunner {
         }
     }
 
-    private String resolvePublicNameByUri(String uri) {
-        List<CapabilityDescriptor> resources = registryService.getResourceDescriptors();
-        for (CapabilityDescriptor descriptor : resources) {
-            if (uri.equals(descriptor.getResourceUri())) {
-                return descriptor.getPublicName();
-            }
-        }
-        return uri;
+    /** Build order step 85: the published resource or address template the address read is for. */
+    private ResourceAddresses.Resolution resolveAddress(String uri) {
+        return ResourceAddresses.resolve(uri, registryService.getResourceDescriptors());
     }
 
     private List<McpSchema.PromptArgument> parsePromptArguments(String argumentsJson) {

@@ -390,6 +390,42 @@ class LabelReviewViewTest {
     }
 
     @Test
+    @DisplayName("Build order step 85: a server's prompts, resources and address templates are listed like its tools; "
+            + "one granted to an agent that nobody reviewed is named with that agent, and the rest are counted")
+    void promptsAndResources() {
+        read("alphavantage", "brief", CapabilityDescriptor.CapabilityType.PROMPT, null);
+        read("alphavantage", "board", CapabilityDescriptor.CapabilityType.RESOURCE, "av://board");
+        read("alphavantage", "status", CapabilityDescriptor.CapabilityType.RESOURCE, "av://{symbol}/status");
+        read("alphavantage", "notes", CapabilityDescriptor.CapabilityType.PROMPT, null);
+        labels.putFor(MINE, "alphavantage", "av://board", new ToolLabel(CapabilityType.RESOURCE, "alphavantage_board",
+                ToolEffect.READ, null, false, null, null, null, true, "n"), LabelStatus.APPROVED);
+        Map<String, Set<String>> helper = granted(Set.of("alphavantage_GLOBAL_QUOTE"), Set.of());
+        helper.put("PROMPT", Set.of("alphavantage_brief"));
+        helper.put("RESOURCE", Set.of("alphavantage_board", "alphavantage_status"));
+        byAgent.put(HELPER, helper);
+
+        Map<String, Object> forTenant = view.forTenant(MINE);
+        List<Map<String, Object>> reg = rows(forTenant.get("registered"));
+        assertThat(byPublicName(reg, "alphavantage_brief")).containsEntry("type", "PROMPT")
+                .containsEntry("review", "none");
+        assertThat(byPublicName(reg, "alphavantage_board")).containsEntry("type", "RESOURCE")
+                .containsEntry("review", "reviewed").containsEntry("effect", "read");
+        assertThat(byPublicName(reg, "alphavantage_status")).containsEntry("type", "RESOURCE_TEMPLATE")
+                .containsEntry("review", "none");
+
+        Map<String, Object> notReviewed = map(forTenant.get("notReviewed"));
+        Map<String, Object> row = rows(notReviewed.get("agents")).get(0);
+        assertThat(row).containsEntry("name", "helper");
+        assertThat(rows(row.get("tools"))).isEmpty();
+        assertThat(rows(row.get("prompts"))).extracting(r -> r.get("publicName")).containsExactly("alphavantage_brief");
+        assertThat(rows(row.get("prompts"))).extracting(r -> r.get("type")).containsExactly("PROMPT");
+        assertThat(rows(row.get("resources"))).extracting(r -> r.get("publicName"))
+                .as("the labelled address is reviewed; the template isn't").containsExactly("alphavantage_status");
+        assertThat(rows(row.get("resources"))).extracting(r -> r.get("type")).containsExactly("RESOURCE_TEMPLATE");
+        assertThat(notReviewed).containsEntry("ungrantedPrompts", 1).containsEntry("ungrantedResources", 0);
+    }
+
+    @Test
     @DisplayName("Another tenant's servers, agents, skills and profiles never appear, even when they have gaps")
     void otherTenantsStayOut() throws Exception {
         byAgent.put(STRANGER, granted(Set.of("ledger_WIPE"), Set.of("stranger.secret")));
@@ -423,6 +459,12 @@ class LabelReviewViewTest {
         String publicName = server + "_" + name;
         registered.put(publicName, CapabilityDescriptor.builder().publicName(publicName).originalName(name)
                 .serverConfigName(server).type(CapabilityDescriptor.CapabilityType.TOOL).inputSchema(schema).build());
+    }
+
+    private void read(String server, String name, CapabilityDescriptor.CapabilityType type, String uri) {
+        String publicName = server + "_" + name;
+        registered.put(publicName, CapabilityDescriptor.builder().publicName(publicName).originalName(name)
+                .serverConfigName(server).type(type).resourceUri(uri).build());
     }
 
     private void skill(String agent, String name) {

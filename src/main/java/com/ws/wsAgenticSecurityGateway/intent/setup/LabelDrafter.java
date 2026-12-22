@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.setup;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.model.InputSchemas;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRiskTier;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
@@ -107,7 +108,9 @@ public final class LabelDrafter {
     enum Source {
         NAME("its name", false), DESCRIPTION("its description", false), EXAMPLES("its examples", true),
         TAGS("its tags", true), HINTS("the server's hints", true), REFERENCE("the config pack", false),
-        PROFILE("its agent's gateway profile", false);
+        PROFILE("its agent's gateway profile", false),
+        /** Build order step 85: what it is, for a prompt, resource or address template, which only ever reads. */
+        KIND("what it is", false);
 
         final String words;
         /** Whether the words name more than one thing ("the server's hints say", "its name says"). */
@@ -226,7 +229,9 @@ public final class LabelDrafter {
             return run.finish(null);
         }
         run.def = def;
-        if (d.type() == CapabilityType.SKILL) {
+        if (ReviewRules.readsOnly(d.type())) {
+            run.readReads();
+        } else if (d.type() == CapabilityType.SKILL) {
             run.readSkill();
             if (d.handsOver()) {
                 run.profile();
@@ -282,7 +287,7 @@ public final class LabelDrafter {
 
         Run(Declared declared) {
             this.declared = declared;
-            this.what = declared.type() == CapabilityType.SKILL ? "skill" : "tool";
+            this.what = ReviewRules.kindWord(declared.type());
         }
 
         void question(String q) {
@@ -301,6 +306,25 @@ public final class LabelDrafter {
             description(text(def.get("description")));
             hints(def.get("annotations"));
             outsideWords(nameParts(declared.key()), "its name");
+        }
+
+        /**
+         * Build order step 85: a prompt is only fetched and a resource only read, so what it is decides that it reads,
+         * whatever its words say. What it returns comes from its server, so it carries outside content. Its inputs
+         * are a prompt's arguments or the parts of an address template, read like a tool's.
+         */
+        void readReads() {
+            setEffect(Source.KIND, ToolEffect.READ, null);
+            String how = declared.type() == CapabilityType.PROMPT ? " is only fetched, never run"
+                    : " is only read, never run";
+            evidence("KIND", ToolEffect.READ.name(), ReviewRules.withArticle(what) + how, "what it is", false);
+            outside = true;
+            evidence("OUTSIDE", "OUTSIDE", "what it returns comes from its server", "what it is", false);
+            JsonNode schema = ReviewRules.schemaOf(def);
+            com.fasterxml.jackson.databind.node.ObjectNode withInputs =
+                    ((com.fasterxml.jackson.databind.node.ObjectNode) def).deepCopy();
+            withInputs.set("inputSchema", schema != null ? schema : InputSchemas.none());
+            def = withInputs;
         }
 
         void readSkill() {
@@ -519,6 +543,15 @@ public final class LabelDrafter {
         // ── The effect ────────────────────────────────────────────────────────────────────────────────
 
         ToolEffect effect() {
+            if (ReviewRules.readsOnly(declared.type())) {
+                // Build order step 85: a config pack can't make a prompt or resource do more than read.
+                ToolEffect referenced = effects.get(Source.REFERENCE);
+                if (referenced != null && referenced != ToolEffect.READ) {
+                    question("The " + reference.packName() + " says this " + what + " " + does(referenced) + ", but "
+                            + ReviewRules.withArticle(what) + " only reads. The draft says it reads; check the label.");
+                }
+                return ToolEffect.READ;
+            }
             ToolEffect strictest = null;
             for (ToolEffect e : effects.values()) {
                 if (strictest == null || rank(e) > rank(strictest)) {
@@ -993,6 +1026,9 @@ public final class LabelDrafter {
             }
             if (effect == ToolEffect.HANDOVER && effects.get(Source.PROFILE) == ToolEffect.HANDOVER) {
                 return Confidence.HIGH; // the gateway knows it from its own setup, not from the agent's words
+            }
+            if (ReviewRules.readsOnly(declared.type())) {
+                return Confidence.HIGH; // build order step 85: what it is says it reads, not its words
             }
             int agreeing = 0;
             boolean notServer = trusted; // two admins vouch for what the server says about its tools

@@ -89,7 +89,7 @@ class PolicyContextBuilderTest {
         PolicyEvaluationRequest req = builder.buildForToolCall(
                 rc, "tool", "srv", "orig", Map.of(), "corr-4", "sess-4", "tenant-a");
         PolicyEvaluationRequest other = builder.buildForPromptGet(
-                rc, "prompt", "srv", "orig", "corr-5", "sess-5", "tenant-b");
+                rc, "prompt", "srv", "orig", Map.of(), "corr-5", "sess-5", "tenant-b");
 
         assertThat(req.getCustomAttributes()).containsEntry("riskScore", 70L);
         assertThat(other.getCustomAttributes()).isNull();

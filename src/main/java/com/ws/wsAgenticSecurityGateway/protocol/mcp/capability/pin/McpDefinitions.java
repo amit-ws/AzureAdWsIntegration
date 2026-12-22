@@ -18,6 +18,8 @@ import io.modelcontextprotocol.spec.McpSchema;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -91,10 +93,33 @@ public final class McpDefinitions {
         return project(resources, PinFormat.MCP_RESOURCE, McpSchema.Resource::uri, names::get, McpDefinitions::resource);
     }
 
-    /** A server's resource templates, keyed by uriTemplate; the gateway publishes none of them yet. */
-    public static Projection templates(List<McpSchema.ResourceTemplate> templates) {
+    /**
+     * A server's resource templates, keyed by uriTemplate and published under the registry's name, built from the
+     * template's name (build order step 85). One the gateway leaves out (no name, not a template, too long, or a name
+     * one of the server's resources already has) is kept with no published name, as the registry publishes none.
+     */
+    public static Projection templates(String owner, List<McpSchema.ResourceTemplate> templates,
+                                       List<McpSchema.Resource> resources) {
+        Set<String> taken = new HashSet<>();
+        if (resources != null) {
+            for (McpSchema.Resource r : resources) {
+                if (r != null && r.uri() != null && r.name() != null) {
+                    taken.add(McpCapabilityRegistrar.buildPublicName(owner, r.name()));
+                }
+            }
+        }
+        Map<String, String> names = new LinkedHashMap<>();
+        if (templates != null) {
+            for (McpSchema.ResourceTemplate t : templates) {
+                if (t == null || t.uriTemplate() == null) {
+                    continue;
+                }
+                String name = McpCapabilityRegistrar.publishedTemplateName(owner, t);
+                names.put(t.uriTemplate(), name != null && taken.add(name) ? name : null);
+            }
+        }
         return project(templates, PinFormat.MCP_RESOURCE_TEMPLATE, McpSchema.ResourceTemplate::uriTemplate,
-                name -> null, McpDefinitions::template);
+                names::get, McpDefinitions::template);
     }
 
     /** The server's own row: serverInfo {name, title} and instructions, with serverInfo.version recorded beside. */

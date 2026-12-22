@@ -95,7 +95,8 @@ public class SetupService {
     /** The unique keys the drafts rely on: one open draft per tool or skill per address. */
     static final int DRAFT_KEYS = 1;
 
-    private static final List<String> KINDS = List.of("TOOL", "SKILL");
+    /** The kinds drafted: tools and skills, and prompts, resources and address templates (build order step 85). */
+    private static final List<String> KINDS = LabelStore.LABELLED_KINDS;
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final IntentCapabilitySnapshotRepository snapshots;

@@ -150,11 +150,12 @@ class McpDefinitionsTest {
         assertThat(r.upstreamKey()).isEqualTo("file:///reports/q3.txt");
         assertThat(r.publishedName()).isEqualTo("srv_q3");
 
-        Projection templates = McpDefinitions.templates(
-                read("mcp-template.json", McpSchema.ListResourceTemplatesResult.class).resourceTemplates());
+        Projection templates = McpDefinitions.templates("srv",
+                read("mcp-template.json", McpSchema.ListResourceTemplatesResult.class).resourceTemplates(), List.of());
         assertThat(templates.items().get(0).definitionText()).isEqualTo("{\"annotations\":{\"audience\":[\"assistant\"]},"
                 + "\"mimeType\":\"text/plain\",\"name\":\"quarterly\",\"uriTemplate\":\"file:///reports/{quarter}.txt\"}");
-        assertThat(templates.items().get(0).publishedName()).isNull();
+        // Build order step 85: published under the registry's name, like a resource.
+        assertThat(templates.items().get(0).publishedName()).isEqualTo("srv_quarterly");
     }
 
     @Test

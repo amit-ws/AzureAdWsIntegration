@@ -143,8 +143,11 @@ public enum ReasonCode {
      */
     SEND_PARTS_DIFFER(Group.OUTSIDE, "this step sends about {found} together, which your request asks to send "
             + "separately"),
-    /** Build order step 84: a change setting a value ({inputs}) the request didn't give, which the person confirms. */
-    NEW_VALUE_NOT_ASKED(Group.OUTSIDE, "this step sets {inputs} of the tool to a value your request didn't give"),
+    /**
+     * Build order step 84: a change setting a value ({inputs}) the request didn't give, which the person confirms;
+     * {what} says whose inputs they are (build order step 85).
+     */
+    NEW_VALUE_NOT_ASKED(Group.OUTSIDE, "this step sets {inputs} of the {what} to a value your request didn't give"),
 
     /** The step's tool changed beyond its wording since it was reviewed. */
     TOOL_CHANGED(Group.TOOL, "this tool changed and needs an admin's approval"),
@@ -152,6 +155,17 @@ public enum ReasonCode {
     TOOL_REVIEW_BROKEN(Group.TOOL, "this tool's review doesn't match the tool"),
     /** The step's tool hasn't been reviewed. */
     TOOL_NOT_REVIEWED(Group.TOOL, "this tool hasn't been reviewed"),
+    /** Build order step 85: the step's prompt hasn't been reviewed, or its review doesn't match it. */
+    PROMPT_NOT_REVIEWED(Group.TOOL, "this prompt hasn't been reviewed"),
+    /** Build order step 85: the step's prompt changed beyond its wording since it was reviewed. */
+    PROMPT_CHANGED(Group.TOOL, "this prompt changed and needs an admin's approval"),
+    /**
+     * Build order step 85: the resource the step reads (a plain one, or the address template its address fits) hasn't
+     * been reviewed, or its review doesn't match it.
+     */
+    RESOURCE_NOT_REVIEWED(Group.TOOL, "this resource hasn't been reviewed"),
+    /** Build order step 85: the resource the step reads changed beyond its wording since it was reviewed. */
+    RESOURCE_CHANGED(Group.TOOL, "this resource changed and needs an admin's approval"),
     /** A tool nobody can rely on ({tool}) whose inputs are too large or too deeply encoded to check. */
     UNREVIEWED_INPUTS_UNCHECKED(Group.TOOL,
             "{tool}, and its inputs are too large or too deeply encoded to check, which can't be approved yet"),
@@ -161,11 +175,11 @@ public enum ReasonCode {
      * A reviewed tool's step that gives a value to an input nobody has said what it's for ({inputs}, by name; build
      * order step 83).
      */
-    INPUT_NOT_REVIEWED(Group.TOOL, "this step uses {inputs} of the tool, which nobody has said what it's for"),
+    INPUT_NOT_REVIEWED(Group.TOOL, "this step uses {inputs} of the {what}, which nobody has said what it's for"),
     /** A reviewed tool's step giving an input a value its review doesn't allow ({inputs}, by name; build order 83). */
-    INPUT_NOT_ALLOWED(Group.TOOL, "this step gives {inputs} of the tool a value its review doesn't allow"),
+    INPUT_NOT_ALLOWED(Group.TOOL, "this step gives {inputs} of the {what} a value its review doesn't allow"),
     /** Build order step 84: a scope input given a value ({inputs}) no admin approved and the request didn't name. */
-    SCOPE_NOT_APPROVED(Group.TOOL, "this step gives {inputs} of the tool a value nobody approved for it"),
+    SCOPE_NOT_APPROVED(Group.TOOL, "this step gives {inputs} of the {what} a value nobody approved for it"),
     /** The same call was already tried the most times allowed ({count}). */
     SAME_CALL_REPEATED(Group.TOOL, "the same call was already tried {count} times"),
 
@@ -261,6 +275,11 @@ public enum ReasonCode {
     REQUEST_WAS_STOPPED(Group.HOLD, "your request was stopped"),
     /** The step needed approval this kind of step can't get yet. */
     NOT_HOLDABLE(Group.HOLD, "it needed your approval, which can't be given for this kind of step yet"),
+    /**
+     * Build order step 85: a prompt or resource nobody reviewed ({why}, as the step's reason says it), which can't wait
+     * for the person's approval, as only tool calls can for now.
+     */
+    UNREVIEWED_CANT_WAIT(Group.HOLD, "{why}, and only tool calls can wait for your approval for now"),
     /** Too many actions of the request were already waiting. */
     HOLD_CAP_REACHED(Group.HOLD, "too many actions in this request were already waiting for you"),
     /** The request had already asked about too many actions. */

@@ -686,6 +686,35 @@ class HoldServiceTest {
         assertThat(store.created).isEmpty();
     }
 
+    @Test
+    @DisplayName("Build order step 85: a prompt or resource that can't wait says why in plain words: nobody reviewed "
+            + "it, it changed since it was reviewed, or it needs a person's approval for another reason")
+    void notHoldableWords() {
+        Map<String, Object> changed = facts(IntentFacts.UNLABELLED, IntentFacts.TOOL_CHANGED);
+        assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), facts(IntentFacts.UNLABELLED),
+                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this prompt yet, and only tool calls "
+                + "can wait for a person's approval for now, so it was not fetched.");
+        assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), changed, IntentRules.UNLABELLED))
+                .detail()).isEqualTo("This prompt changed since it was reviewed, and only tool calls can wait for a "
+                + "person's approval for now, so it was not fetched.");
+        assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), facts(IntentFacts.UNLABELLED),
+                IntentRules.UNLABELLED)).detail()).isEqualTo("Nobody has reviewed this resource yet, and only tool "
+                + "calls can wait for a person's approval for now, so it was not read.");
+        assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), changed, IntentRules.UNLABELLED))
+                .detail()).isEqualTo("This resource changed since it was reviewed, and only tool calls can wait for a "
+                + "person's approval for now, so it was not read.");
+        assertThat(service.hold(request(hop(CapabilityType.PROMPT, "x", args()), facts(), "ask-rule")).detail())
+                .isEqualTo("This prompt needs a person's approval, and only tool calls can wait for one for now, so "
+                        + "it was not fetched.");
+        assertThat(service.hold(request(hop(CapabilityType.RESOURCE, "x", null), facts(), "ask-rule")).detail())
+                .isEqualTo("This resource needs a person's approval, and only tool calls can wait for one for now, so "
+                        + "it was not read.");
+        assertThat(service.hold(request(hop(CapabilityType.SKILL, "x", args("input", "y")),
+                facts(IntentFacts.UNLABELLED), IntentRules.UNLABELLED)).detail())
+                .as("an agent-to-agent step keeps its words").isEqualTo(HoldService.NOT_HOLDABLE);
+        assertThat(store.created).isEmpty();
+    }
+
     // ── The "continue?" question ──────────────────────────────────────────────────────────────────────────
 
     @Test

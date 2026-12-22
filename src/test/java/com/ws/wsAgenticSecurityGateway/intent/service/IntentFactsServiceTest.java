@@ -1030,6 +1030,32 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 85: a prompt or resource reviewed once that changed beyond wording is unreviewed "
+            + "again and says it changed, in its own words")
+    void changedPromptOrResource() {
+        givenTask(research("TSLA"));
+        fake.put("github", "summary", new ToolLabel(CapabilityType.PROMPT, "github_summary", ToolEffect.READ, null,
+                false, null, null, null, true, "n"));
+        fake.put("github", "file://readme", new ToolLabel(CapabilityType.RESOURCE, "github_readme", ToolEffect.READ,
+                null, false, null, null, null, true, "n"));
+        assertThat(facts(hop(CapabilityType.PROMPT, "github_summary", args())))
+                .containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.TOOL_CHANGED, false);
+        assertThat(facts(hop(CapabilityType.RESOURCE, "github_readme", null)))
+                .containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.TOOL_CHANGED, false);
+
+        fake.changed("github", "summary", StoredLabel.CHANGED, "arguments");
+        fake.changed("github", "file://readme", StoredLabel.CHANGED, "description");
+        assertThat(facts(hop(CapabilityType.PROMPT, "github_summary", args())))
+                .containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.TOOL_CHANGED, true)
+                .containsEntry(IntentFacts.REASON, "this prompt changed and needs an admin's approval")
+                .containsEntry(IntentFacts.REASON_CODE, "PROMPT_CHANGED");
+        assertThat(facts(hop(CapabilityType.RESOURCE, "github_readme", null)))
+                .containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.TOOL_CHANGED, true)
+                .containsEntry(IntentFacts.REASON, "this resource changed and needs an admin's approval")
+                .containsEntry(IntentFacts.REASON_CODE, "RESOURCE_CHANGED");
+    }
+
+    @Test
     @DisplayName("Build order step 41: a step for another assistant that changed beyond wording says so")
     void changedHandover() {
         givenTask(research("TSLA"));
@@ -1090,8 +1116,8 @@ class IntentFactsServiceTest {
     // ── Labels ────────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("M1: an unreviewed tool counts as a change and a send, an unreviewed skill is a handover; prompts "
-            + "and resources are reads, never 'unlabelled'")
+    @DisplayName("M1: an unreviewed tool counts as a change and a send, an unreviewed skill is a handover; since build "
+            + "order step 85 a prompt or resource nobody reviewed is unlabelled too, though it only ever reads")
     void unlabelled() {
         givenTask(research("TSLA"));
         assertThat(facts(tool("github_create_issue", args("title", "x"))))
@@ -1114,9 +1140,15 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.UNLABELLED, false).containsEntry(IntentFacts.EFFECT, "READ")
                 .containsEntry(IntentFacts.HANDOVER, false);
         assertThat(facts(hop(CapabilityType.PROMPT, "github_summary", args()))).containsEntry(IntentFacts.EFFECT, "READ")
-                .containsEntry(IntentFacts.UNLABELLED, false);
+                .containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.SEND_NOT_ASKED, false)
+                .containsEntry(IntentFacts.ANY_SEND, false).containsEntry(IntentFacts.CHANGE_IN_READ_ONLY, false)
+                .containsEntry(IntentFacts.HANDOVER, false)
+                .containsEntry(IntentFacts.REASON, "this prompt hasn't been reviewed")
+                .containsEntry(IntentFacts.REASON_CODE, "PROMPT_NOT_REVIEWED");
         assertThat(facts(hop(CapabilityType.RESOURCE, "github_readme", null))).containsEntry(IntentFacts.EFFECT, "READ")
-                .containsEntry(IntentFacts.UNLABELLED, false);
+                .containsEntry(IntentFacts.UNLABELLED, true).containsEntry(IntentFacts.SEND_NOT_ASKED, false)
+                .containsEntry(IntentFacts.REASON, "this resource hasn't been reviewed")
+                .containsEntry(IntentFacts.REASON_CODE, "RESOURCE_NOT_REVIEWED");
     }
 
     @Test
