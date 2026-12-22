@@ -202,4 +202,11 @@ public class IntentHoldEntity {
     /** For linking screens only; never a key. */
     @Column(name = "trace_id_hint", length = 128)
     private String traceIdHint;
+
+    /**
+     * Build order step 89: when a step this card's approved run caused made the one change or send the card allows.
+     * Null until then.
+     */
+    @Column(name = "card_values_used_at")
+    private LocalDateTime cardValuesUsedAt;
 }

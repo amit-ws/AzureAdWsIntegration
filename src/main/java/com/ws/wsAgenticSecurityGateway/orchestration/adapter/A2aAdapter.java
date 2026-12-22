@@ -181,14 +181,27 @@ public class A2aAdapter implements ProtocolAdapter {
         // Every part and the real final state, read one way for the egress check, the step list and the door (M2 Stage
         // 8): anything but a finished task or a message ended badly; the door re-reads the payload to pass it on.
         A2aReply reply = A2aReply.parse(result);
-        CapabilityResult out = CapabilityResult.ok(result, reply.summary(), reply.egressText(), 1,
-                reply.task() ? "TASK" : "MESSAGE").withDownstreamFailed(!reply.completed());
+        CapabilityResult out = answerOf(result, reply);
         if (reply.interrupted() && reply.taskId() != null) {
             // Build order step 88: the task stopped partway for the person; the spine decides if it waits for them.
             out = out.withInterruption(new CapabilityResult.Interruption(reply.taskId(), reply.contextId(),
                     reply.egressText(), reply.state() == A2aReply.State.AUTH_REQUIRED));
         }
         return out;
+    }
+
+    /**
+     * Build order step 89: the other agent's reply as the answer to work handed to it, read the way a reply that just
+     * arrived is: its summary, the text the egress check reads, whether it's a task or a message, and whether it ended
+     * badly. Used to hand a kept reply to the agent that handed the work over.
+     */
+    public static CapabilityResult answerOf(JsonNode result) {
+        return answerOf(result, A2aReply.parse(result));
+    }
+
+    private static CapabilityResult answerOf(JsonNode result, A2aReply reply) {
+        return CapabilityResult.ok(result, reply.summary(), reply.egressText(), 1, reply.task() ? "TASK" : "MESSAGE")
+                .withDownstreamFailed(!reply.completed());
     }
 
     /**

@@ -31,6 +31,7 @@ import com.ws.wsAgenticSecurityGateway.postprocessor.service.EgressClassificatio
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardStates;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.CardSignature;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
@@ -175,6 +176,46 @@ class ApprovedHandoverRunTest {
         assertThat(hop.dispatched()).isTrue();
         assertThat(hop.arguments()).isEqualTo(MESSAGE);
         verify(engine).evaluate(eq(TENANT), any(), eq(CedarPolicyEngine.RuleView.FULL), any());
+    }
+
+    @Test
+    @DisplayName("build order step 89: once its claim is won, the run's token names the card and the exact call "
+            + "approved on it, and ends two minutes later; a run that lost its claim, or a call with no approved "
+            + "fingerprint, names none")
+    void approvalSealedOnceClaimed() {
+        String mac = "A".repeat(43);
+        AtomicReference<ApprovalClaim.Value> atMint = new AtomicReference<>();
+        when(minter.mintForHop(any(), any(), any(), any(), any(), anyInt())).thenAnswer(inv -> {
+            atMint.set(((Hop) inv.getArgument(0)).approval());
+            return new MintedToken("obo-token", "jti", "kid", "ES256", "iss", "sub", SERVER, "s", Instant.now(),
+                    Instant.now().plusSeconds(60), Map.of());
+        });
+        ApprovedCall call = call();
+        Hop hop = hop();
+        hop.setApprovedCallMac(mac);
+        long before = Instant.now().getEpochSecond();
+        assertThat(orchestrator.runApproved(call, hop, () -> true).outcome()).isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(atMint.get()).as("sealed before the token is minted").isNotNull();
+        assertThat(atMint.get().ref()).isEqualTo(call.holdId());
+        assertThat(atMint.get().call()).isEqualTo(mac);
+        assertThat(atMint.get().until()).isBetween(before + 120, Instant.now().getEpochSecond() + 120);
+        assertThat(hop.approvalCarried()).as("its own run, not one it was caused by").isFalse();
+
+        Hop lost = hop();
+        lost.setApprovedCallMac(mac);
+        assertThat(orchestrator.runApproved(call(), lost, () -> false).outcome())
+                .isEqualTo(ApprovedRun.Outcome.NOT_CLAIMED);
+        assertThat(lost.approval()).isNull();
+
+        Hop none = hop();
+        orchestrator.runApproved(call(), none, () -> true);
+        assertThat(none.approval()).isNull();
+
+        Hop broken = hop();
+        broken.setApprovedCallMac("not a fingerprint");
+        assertThat(orchestrator.runApproved(call(), broken, () -> true).outcome())
+                .as("runs, naming no approval").isEqualTo(ApprovedRun.Outcome.DONE);
+        assertThat(broken.approval()).isNull();
     }
 
     @Test

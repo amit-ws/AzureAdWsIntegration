@@ -73,12 +73,14 @@ public class HopTokenMinter {
         String capabilityType = hop.capabilityType() != null ? hop.capabilityType().name() : "TOOL";
         String scope = scopeDeriver.derive(hop.protocol(), hop.serverName(), hop.publicName(), capabilityType);
 
+        // Build order step 89: an approved run's approval, or the one the caller's token carried, is sealed too, and
+        // the token ends no later than that run does.
         // Intent (piece 6): the person's task for this hop, sealed into the token as task_ref. Null when intent is off
         // or the hop has no task (the hop is non-null from here on: the open-mode skip above returns first).
         TaskRef taskRef = hop.taskRef();
         MintRequest request = new MintRequest(tenant, chain, hop.serverName(), scope, hop.traceId(), correlationId,
                 StsService.TOKEN_SECONDS, taskRef != null ? taskRef.id() : null, taskRef != null ? taskRef.s256() : null,
-                hop.runId(), hop.stepMode() != null ? hop.stepMode().door() : null);
+                hop.runId(), hop.stepMode() != null ? hop.stepMode().door() : null, hop.approval());
         MintedToken minted = stsService.mint(request);
 
         auditService.auditStsTokenMinted(correlationId, sessionId, tenant, hop.serverName(),

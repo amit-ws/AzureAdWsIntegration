@@ -6,6 +6,7 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
@@ -173,6 +174,55 @@ class StsServiceTest {
 
         assertThat(c.getJSONObjectClaim("task_ref")).isEqualTo(Map.of("id", taskId.toString(), "s256", S256));
         assertThat(c.getStringClaim("run_id")).isEqualTo(runId.toString());
+    }
+
+    /** Build order step 89: a request that carries the approval its steps run under. */
+    private MintRequest withApproval(ApprovalClaim.Value approval) {
+        MintRequest r = req();
+        return new MintRequest(r.tenant(), r.actChain(), r.targetServer(), r.scope(), r.traceId(), r.correlationId(),
+                r.ttlSeconds(), null, null, null, null, approval);
+    }
+
+    @Test
+    void mint_withApproval_sealsIt_andEndsWithTheApprovedRun() throws Exception {
+        // Build order step 89: the approval travels with the token, and the token ends no later than the approved run
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        UUID card = UUID.randomUUID();
+        long until = Instant.now().plusSeconds(40).getEpochSecond();
+
+        MintedToken minted = sts.mint(withApproval(new ApprovalClaim.Value(card, S256, until)));
+        SignedJWT jwt = SignedJWT.parse(minted.token());
+
+        assertThat(jwt.verify(new RSASSAVerifier(signingKey.toPublicJWK()))).isTrue();
+        JWTClaimsSet c = jwt.getJWTClaimsSet();
+        assertThat(c.getJSONObjectClaim("ws_approval"))
+                .isEqualTo(Map.of("ref", card.toString(), "call", S256, "until", until));
+        assertThat(c.getExpirationTime().toInstant()).isEqualTo(Instant.ofEpochSecond(until));
+        assertThat(minted.expiresAt()).isEqualTo(Instant.ofEpochSecond(until));
+        assertThat(c.getClaims().keySet()).containsExactlyInAnyOrder("iss", "sub", "aud", "iat", "nbf", "exp", "jti",
+                "act_chain", "scope", "trace_id", "corr_id", "ws_tenant", "obo_invariants", "act", "ws_approval");
+    }
+
+    @Test
+    void mint_withApprovalEndingLater_keepsItsOwnLifetime() throws Exception {
+        // a run that ends after the token's own two minutes doesn't lengthen the token
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        long until = Instant.now().plusSeconds(3600).getEpochSecond();
+
+        MintedToken minted = sts.mint(withApproval(new ApprovalClaim.Value(UUID.randomUUID(), S256, until)));
+
+        assertThat(minted.expiresAt()).isBefore(Instant.now().plusSeconds(121))
+                .isEqualTo(minted.issuedAt().plusSeconds(120));
+    }
+
+    @Test
+    void mint_withApprovalThatEnded_isRefused() {
+        // no token is minted for a step of an approved run that is over, so nothing it causes can run
+        when(keyService.activeSigningKey("acme")).thenReturn(signingKey);
+        long ended = Instant.now().minusSeconds(1).getEpochSecond();
+
+        assertThatThrownBy(() -> sts.mint(withApproval(new ApprovalClaim.Value(UUID.randomUUID(), S256, ended))))
+                .isInstanceOf(StsMintException.class);
     }
 
     @Test

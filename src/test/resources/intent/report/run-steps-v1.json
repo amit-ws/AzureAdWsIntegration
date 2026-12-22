@@ -98,6 +98,8 @@
       "DECLINED": "Refused without asking again: the person declined this exact call",
       "EXPIRED": "Refused without asking again: nobody answered this exact call in time",
       "ALREADY_HANDLED": "Refused: this exact call was already approved and handled",
+      "APPROVED_RUN_NO_ASK": "Refused without a card: it goes beyond the work the person approved, which can't ask them again",
+      "APPROVED_CHANGE_MADE": "Refused: the change the person approved was already made once",
       "CANCELLED": "Refused: the request was stopped",
       "BUDGET_WAITING": "Refused without a new card: the request's question about going on is already waiting",
       "NOT_CHECKED": "Refused: it couldn't be checked against the person's earlier answers about it"

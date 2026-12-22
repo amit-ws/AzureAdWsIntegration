@@ -9,6 +9,7 @@ import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.OboInvariants;
@@ -74,6 +75,18 @@ public class StsService {
         Instant now = Instant.now();
         long ttl = req.ttlSeconds() > 0 ? req.ttlSeconds() : TOKEN_SECONDS;
         Instant exp = now.plusSeconds(ttl);
+        // Build order step 89: a token carrying an approval ends no later than the approved run does (two minutes
+        // after the person's yes was claimed), and none is minted once that run is over.
+        ApprovalClaim.Value approval = req.approval();
+        if (approval != null) {
+            Instant end = approval.untilInstant();
+            if (!end.isAfter(now)) {
+                throw new StsMintException("The approved run this token is for has ended");
+            }
+            if (end.isBefore(exp)) {
+                exp = end;
+            }
+        }
         String jti = UUID.randomUUID().toString();
 
         ActChain chain = req.actChain();
@@ -140,6 +153,11 @@ public class StsService {
         // decided by that door's setting. Only when the hop came through one, so other hops mint the same token.
         if (req.door() != null && !req.door().isBlank()) {
             claims.claim(DOOR_CLAIM, req.door());
+        }
+
+        // Build order step 89: the approval this hop runs under, so the steps it causes are checked against it.
+        if (approval != null) {
+            claims.claim(ApprovalClaim.NAME, ApprovalClaim.toClaim(approval));
         }
 
         try {

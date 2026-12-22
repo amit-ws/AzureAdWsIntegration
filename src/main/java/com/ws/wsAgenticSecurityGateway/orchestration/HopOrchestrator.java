@@ -12,6 +12,7 @@ import com.ws.wsAgenticSecurityGateway.agentRegistry.entity.GatewayAgentEntity;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentCapabilityFilterService;
 import com.ws.wsAgenticSecurityGateway.agentRegistry.service.AgentRegistryService;
 import com.ws.wsAgenticSecurityGateway.common.context.TenantContext;
+import com.ws.wsAgenticSecurityGateway.orchestration.adapter.A2aAdapter;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.McpAdapter;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.capability.AgentCardStates;
 import com.ws.wsAgenticSecurityGateway.orchestration.adapter.NotSentException;
@@ -31,6 +32,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.postprocessor.model.EgressContext;
 import com.ws.wsAgenticSecurityGateway.postprocessor.service.EgressClassificationService;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.MintedToken;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.ActChainBuilder;
@@ -38,6 +40,7 @@ import com.ws.wsAgenticSecurityGateway.sts.service.HopTokenMinter;
 import lombok.Setter;
 import org.slf4j.MDC;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsMintException;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.pdp.service.CedarPolicyEngine;
@@ -849,7 +852,8 @@ public class HopOrchestrator {
      * it while the person finishes the answer. The agent gets the call's kept answer exactly as the approved run got it
      * (its blocks, its structured part and the tool's own error flag), and nothing is sent again. The hold check
      * recorded it; the answer was checked for what it carries when the approved call ran. Since build order step 88 a
-     * prompt's answer and a resource read's contents are kept and handed back the same way.
+     * prompt's answer and a resource read's contents are kept and handed back the same way, and since build order step
+     * 89 the other agent's reply to work handed to it, to the agent that handed it over.
      */
     private CapabilityResult servedAnswer(Hop hop, HoldOutcome held, String correlationId, String publicName) {
         KeptAnswer kept = hop.keptAnswer();
@@ -858,6 +862,7 @@ public class HopOrchestrator {
         return switch (hop.capabilityType()) {
             case PROMPT -> McpAdapter.promptAnswerOf(kept.prompt());
             case RESOURCE -> McpAdapter.resourceAnswerOf(kept.contents());
+            case SKILL -> A2aAdapter.answerOf(kept.reply());
             default -> McpAdapter.answerOf(kept.toolResult());
         };
     }
@@ -1043,27 +1048,64 @@ public class HopOrchestrator {
      * D20 (M1, On only): a step whose request was stopped after the step was decided isn't sent. Checked once the
      * step's token is minted and before anything is handed over, so a Stop that lands while the step is being prepared
      * still keeps it from leaving. The hop notes the stop, so the person's step list reads "your request was stopped",
-     * and the refusal is recorded. Returns the agent's plain reason, or null when the step may be sent.
+     * and the refusal is recorded. Build order step 89: a change or send covered by the card the person approved for
+     * the run that caused it takes that card's one use here, as it is sent, so a step refused before this point doesn't
+     * spend it; a second one isn't sent. Returns the agent's plain reason, or null when the step may be sent.
      */
     private String stoppedBeforeSending(Hop hop, String correlationId, String sessionId, String serverName,
                                         String publicName, String requestId, String clientName, int seq) {
         String text = stoppedText(hop);
+        String noted = STOPPED_BEFORE_SENDING;
         if (text == null) {
-            return null;
+            text = approvedChangeTaken(hop);
+            if (text == null) {
+                return null;
+            }
+            noted = APPROVED_CHANGE_MADE;
+            HoldOutcome made = new HoldOutcome(HoldOutcome.Result.APPROVED_CHANGE_MADE, hop.approvedChangeCard(),
+                    false, text);
+            hop.noteHoldOutcome(made);
+            log.warn("[{}] Intent: the change the approved card allows was already made; '{}' not sent", correlationId,
+                    publicName);
+            HoldService holds = holdService;
+            if (holds != null) { // the run's report shows why it wasn't sent, naming the card
+                holds.recordApprovedChangeMade(new HoldRequest(hop, null, hop.stepMode().tenant(), hop.protocol(),
+                        null, sessionId, correlationId, clientName, null, null, seq, false, null), made);
+            }
+        } else {
+            hop.noteHoldOutcome(new HoldOutcome(HoldOutcome.Result.CANCELLED, null, false, text));
+            log.warn("[{}] Intent: the request was stopped after '{}' was decided; not sent", correlationId,
+                    publicName);
         }
-        hop.noteHoldOutcome(new HoldOutcome(HoldOutcome.Result.CANCELLED, null, false, text));
-        log.warn("[{}] Intent: the request was stopped after '{}' was decided; not sent", correlationId, publicName);
-        inFlightRegistry.fail(correlationId, STOPPED_BEFORE_SENDING);
+        inFlightRegistry.fail(correlationId, noted);
         try {
             auditService.auditOrchestrationError(correlationId, sessionId, serverName, publicName,
-                    GatewayErrorCode.PDP_DENIED, STOPPED_BEFORE_SENDING, requestId, clientName, LocalDateTime.now(),
-                    seq);
+                    GatewayErrorCode.PDP_DENIED, noted, requestId, clientName, LocalDateTime.now(), seq);
         } catch (RuntimeException e) {
             log.warn("[{}] Intent: couldn't record the step that wasn't sent ({})", correlationId,
                     e.getClass().getSimpleName());
         }
         return text;
     }
+
+    /**
+     * Build order step 89: the agent's reason when an On step's change or send, covered by the card the person approved
+     * for the run that caused it, can't take that card's one use (it was taken by an earlier step, or can't be
+     * recorded); null when it took it, or when the step needs none.
+     */
+    private String approvedChangeTaken(Hop hop) {
+        UUID card = hop != null ? hop.approvedChangeCard() : null;
+        if (card == null || hop.stepMode() == null || hop.stepMode().mode() == null
+                || !hop.stepMode().mode().enforces()) {
+            return null;
+        }
+        HoldService holds = holdService;
+        return holds != null && holds.useApprovedChange(card, Instant.now()) ? null : APPROVED_CHANGE_MADE;
+    }
+
+    /** Build order step 89: why a second change or send under one approved card wasn't sent. */
+    static final String APPROVED_CHANGE_MADE = "The change the person approved was already made once, so this step "
+            + "was not run.";
 
     /**
      * The agent's reason for an On step whose request is stopped in this gateway, or null when it isn't. A request
@@ -1987,6 +2029,20 @@ public class HopOrchestrator {
         if (!claim.getAsBoolean()) {
             return ApprovedRun.notClaimed(correlationId, traceId);
         }
+        // Build order step 89: the token of work handed to another agent names the card and the exact call approved on
+        // it, and ends two minutes after this claim; the tokens of every step that agent takes for it carry the same,
+        // so those steps are checked against this run rather than the request's own lifetime. A tool's run causes no
+        // steps of its own here, so its token names none.
+        String approvedCall = hop.approvedCallMac();
+        if (approvedCall != null && call.holdId() != null && hop.capabilityType() == CapabilityType.SKILL) {
+            try {
+                hop.setApproval(new ApprovalClaim.Value(call.holdId(), approvedCall,
+                        Instant.now().plusSeconds(StsService.TOKEN_SECONDS).getEpochSecond()));
+            } catch (IllegalArgumentException e) {
+                log.warn("[{}] Approved run: its card's call fingerprint isn't well-formed; no approval is sealed",
+                        correlationId);
+            }
+        }
 
         inFlightRegistry.register(correlationId, publicName, serverName, originalName, sessionId, requestId,
                 clientName, "");
@@ -2316,6 +2372,9 @@ public class HopOrchestrator {
                             correlationId, pdpRequest.getAgentName(), publicName, pdpResult.getReason());
                     HoldOutcome held = holdForApproval(hop, actChain, sessionId, descriptor.getProtocol(),
                             agentIdForAccess, correlationId, clientName, pdpRequest, pdpResult, ++seq, null);
+                    if (held.served() && hop.keptAnswer() != null) { // build order step 89: the kept reply, once
+                        return servedAnswer(hop, held, correlationId, publicName);
+                    }
                     // Build order step 87: a handover that waits for the person is the asking agent's task, waiting.
                     return waitingOr(buildSkillError(approvalCode(held), publicName, serverName,
                             approvalDetail(held)), held);
@@ -2336,6 +2395,9 @@ public class HopOrchestrator {
             HoldOutcome prior = priorHold(hop, actChain, sessionId, descriptor.getProtocol(), agentIdForAccess,
                     correlationId, clientName, pdpRequest, pdpResult, seq + 1, null);
             if (prior != null) {
+                if (prior.served() && hop.keptAnswer() != null) { // build order step 89: the kept reply, once
+                    return servedAnswer(hop, prior, correlationId, publicName);
+                }
                 log.warn("[{}] Intent: skill='{}' already has a hold in this request ({}); not sent here",
                         correlationId, publicName, prior.result());
                 return waitingOr(buildSkillError(approvalCode(prior), publicName, serverName,

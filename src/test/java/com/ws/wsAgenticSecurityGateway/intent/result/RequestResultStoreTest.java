@@ -206,7 +206,7 @@ class RequestResultStoreTest {
         assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.TOOL, prompt,
                 false, null, RAN)).isFalse();
         assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, "SKILL",
-                answer("a handover's answer is the person's"), false, null, RAN)).isFalse();
+                answer("blocks, not another agent's reply"), false, null, RAN)).isFalse();
         assertThat(rows).hasSize(kept);
     }
 
@@ -231,7 +231,58 @@ class RequestResultStoreTest {
                     .isInstanceOf(IllegalArgumentException.class);
         }
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> new KeptAnswer(KeptAnswer.PROMPT, null, false, null,
-                null, null)).isInstanceOf(IllegalArgumentException.class);
+                null, null, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static com.fasterxml.jackson.databind.JsonNode reply(String text) {
+        com.fasterxml.jackson.databind.node.ObjectNode task = new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode();
+        task.put("kind", "task").put("id", "t-1").putObject("status").put("state", "completed");
+        task.putArray("artifacts").addObject().putArray("parts").addObject().put("kind", "text").put("text", text);
+        return task;
+    }
+
+    @Test
+    @DisplayName("Build order step 89: the other agent's reply to work handed to it is kept whole, encrypted, and handed "
+            + "back once as a handover's answer; anything but a reply object isn't kept")
+    void handoverRepliesKept() {
+        assertThat(store.keep(hold, task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.SKILL,
+                reply("Refund RF-1 accepted"), false, null, RAN)).isTrue();
+        assertThat(rows.get(hold).getResultEnc()).doesNotContain("RF-1");
+        KeptAnswer back = store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(5)).orElseThrow().answer();
+        assertThat(back.kind()).isEqualTo(KeptAnswer.SKILL);
+        assertThat(back.reply()).isEqualTo(reply("Refund RF-1 accepted"));
+        assertThat(store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(6))).as("once").isEmpty();
+
+        ((com.fasterxml.jackson.databind.node.ObjectNode) back.reply()).put("id", "changed");
+        assertThat(back.reply().path("id").asText()).as("the kept reply never changes").isEqualTo("t-1");
+
+        int kept = rows.size();
+        for (Object notAReply : List.of(new com.fasterxml.jackson.databind.ObjectMapper().createArrayNode(),
+                com.fasterxml.jackson.databind.node.TextNode.valueOf("text"), "text")) {
+            assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.SKILL,
+                    notAReply, false, null, RAN)).as(String.valueOf(notAReply)).isFalse();
+        }
+        assertThat(store.keep(UUID.randomUUID(), task, TENANT, RequestResultStore.DONE, EXP, KeptAnswer.TOOL,
+                reply("a reply, not blocks"), false, null, RAN)).isFalse();
+        assertThat(rows).hasSize(kept);
+    }
+
+    @Test
+    @DisplayName("Build order step 89: a reply's stored form names its kind and reads back exactly; one without a reply "
+            + "object isn't read, and a kept reply never shows in logs")
+    void storedReplyForm() {
+        KeptAnswer a = KeptAnswer.ofSkill(reply("secret refund details"));
+        assertThat(a.toJson()).startsWith("{\"v\":2,\"kind\":\"SKILL\"");
+        assertThat(KeptAnswer.fromJson(a.toJson()).reply()).isEqualTo(reply("secret refund details"));
+        assertThat(a.toString()).isEqualTo("KeptAnswer[reply]");
+        for (String bad : List.of("{\"v\":2,\"kind\":\"SKILL\"}", "{\"v\":2,\"kind\":\"SKILL\",\"reply\":[]}",
+                "{\"v\":2,\"kind\":\"SKILL\",\"reply\":\"text\"}", "{\"v\":1,\"kind\":\"SKILL\",\"reply\":{}}")) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> KeptAnswer.fromJson(bad)).as(bad)
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> KeptAnswer.ofSkill(null))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

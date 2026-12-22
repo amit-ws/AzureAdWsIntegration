@@ -16,29 +16,36 @@ import java.util.Map;
 /**
  * A step's whole answer as it is kept for finishing the answer: a tool's (build order step 71) with every content
  * block, the structured part and the tool's own error flag, exactly as the approved call got them; and since build
- * order step 88 a prompt's (its description and messages) or a resource read's (its contents). The agent that finishes
+ * order step 88 a prompt's (its description and messages) or a resource read's (its contents); and since build order
+ * step 89 work handed to another agent's: that agent's whole reply (its task or its message). The agent that finishes
  * the answer gets the same answer it would have got had the step run then: a tool's upstream {@code _meta} isn't kept
- * (the gateway never passes it on), and a prompt's or read's answer is kept whole, as the door hands it on.
+ * (the gateway never passes it on), and a prompt's, read's or reply's answer is kept whole, as the door hands it on.
  * {@link #toString()} never shows the answer.
  *
- * @param kind       {@link #TOOL}, {@link #PROMPT} or {@link #RESOURCE}: which step kept it
+ * @param kind       {@link #TOOL}, {@link #PROMPT}, {@link #RESOURCE} or {@link #SKILL}: which step kept it
  * @param content    a tool's answer: its content blocks (empty for the other kinds)
  * @param toolError  whether the tool marked its answer as its own failure (false for the other kinds)
  * @param structured the tool's structured part, or null
  * @param prompt     a prompt's answer, or null
  * @param contents   a resource read's contents, or null
+ * @param reply      the other agent's reply to work handed to it, or null
  */
 public record KeptAnswer(String kind, List<McpSchema.Content> content, boolean toolError,
                          Map<String, Object> structured, McpSchema.GetPromptResult prompt,
-                         List<McpSchema.ResourceContents> contents) {
+                         List<McpSchema.ResourceContents> contents, JsonNode reply) {
 
     public static final String TOOL = "TOOL";
     public static final String PROMPT = "PROMPT";
     public static final String RESOURCE = "RESOURCE";
+    /** Build order step 89: work handed to another agent. */
+    public static final String SKILL = "SKILL";
 
     /** A tool's answer, stored as it has been since build order step 71. */
     static final int FORMAT = 1;
-    /** Build order step 88: a prompt's or a resource read's answer, which names its kind. */
+    /**
+     * Build order step 88: a prompt's or a resource read's answer, which names its kind; since build order step 89 the
+     * other agent's reply to work handed to it too.
+     */
     static final int READ_FORMAT = 2;
 
     private static final ObjectMapper JSON = new ObjectMapper()
@@ -46,28 +53,44 @@ public record KeptAnswer(String kind, List<McpSchema.Content> content, boolean t
             .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
     public KeptAnswer {
-        kind = PROMPT.equals(kind) || RESOURCE.equals(kind) ? kind : TOOL;
+        kind = PROMPT.equals(kind) || RESOURCE.equals(kind) || SKILL.equals(kind) ? kind : TOOL;
         content = content == null ? List.of() : List.copyOf(content);
         structured = structured == null ? null : Map.copyOf(structured);
         contents = contents == null ? null : List.copyOf(contents);
-        if (PROMPT.equals(kind) && prompt == null || RESOURCE.equals(kind) && contents == null) {
+        reply = reply == null ? null : reply.deepCopy();
+        if (PROMPT.equals(kind) && prompt == null || RESOURCE.equals(kind) && contents == null
+                || SKILL.equals(kind) && (reply == null || !reply.isObject())) {
             throw new IllegalArgumentException("A kept answer needs its step's answer");
         }
     }
 
+    /** The other agent's reply, a copy each time: the kept answer itself never changes. */
+    @Override
+    public JsonNode reply() {
+        return reply == null ? null : reply.deepCopy();
+    }
+
     /** A tool's answer: its blocks, its error flag and its structured part. */
     public KeptAnswer(List<McpSchema.Content> content, boolean toolError, Map<String, Object> structured) {
-        this(TOOL, content, toolError, structured, null, null);
+        this(TOOL, content, toolError, structured, null, null, null);
     }
 
     /** Build order step 88: a prompt's answer, as the approved fetch got it. */
     public static KeptAnswer ofPrompt(McpSchema.GetPromptResult prompt) {
-        return new KeptAnswer(PROMPT, null, false, null, prompt, null);
+        return new KeptAnswer(PROMPT, null, false, null, prompt, null, null);
     }
 
     /** Build order step 88: a resource read's contents, as the approved read got them. */
     public static KeptAnswer ofResource(List<McpSchema.ResourceContents> contents) {
-        return new KeptAnswer(RESOURCE, null, false, null, null, contents);
+        return new KeptAnswer(RESOURCE, null, false, null, null, contents, null);
+    }
+
+    /**
+     * Build order step 89: the other agent's reply to work handed to it (its task or its message), as the approved
+     * handover got it.
+     */
+    public static KeptAnswer ofSkill(JsonNode reply) {
+        return new KeptAnswer(SKILL, null, false, null, null, null, reply);
     }
 
     /** The answer as the MCP door hands a tool's back: its blocks, its structured part and its error flag. */
@@ -79,11 +102,13 @@ public record KeptAnswer(String kind, List<McpSchema.Content> content, boolean t
     String toJson() {
         try {
             ObjectNode root = JSON.createObjectNode();
-            if (PROMPT.equals(kind) || RESOURCE.equals(kind)) {
+            if (PROMPT.equals(kind) || RESOURCE.equals(kind) || SKILL.equals(kind)) {
                 root.put("v", READ_FORMAT);
                 root.put("kind", kind);
                 if (PROMPT.equals(kind)) {
                     root.set("prompt", JSON.valueToTree(prompt));
+                } else if (SKILL.equals(kind)) {
+                    root.set("reply", reply.deepCopy());
                 } else {
                     ArrayNode items = root.putArray("contents");
                     for (McpSchema.ResourceContents c : contents) {
@@ -109,7 +134,8 @@ public record KeptAnswer(String kind, List<McpSchema.Content> content, boolean t
 
     /**
      * Reads the stored form strictly: a tool's (format 1: every block a content block, the flag a boolean), or a
-     * prompt's or a resource read's (format 2: its kind, then a prompt answer or every item a resource's contents).
+     * prompt's, a resource read's or another agent's reply (format 2: its kind, then a prompt answer, every item a
+     * resource's contents, or the reply as an object).
      */
     static KeptAnswer fromJson(String json) {
         try {
@@ -163,6 +189,9 @@ public record KeptAnswer(String kind, List<McpSchema.Content> content, boolean t
             }
             return ofResource(items);
         }
+        if (SKILL.equals(kind) && root.path("reply").isObject()) {
+            return ofSkill(root.get("reply"));
+        }
         throw new IllegalArgumentException("Not a kept answer");
     }
 
@@ -173,6 +202,9 @@ public record KeptAnswer(String kind, List<McpSchema.Content> content, boolean t
         }
         if (RESOURCE.equals(kind)) {
             return "KeptAnswer[resource, " + contents.size() + " item(s)]";
+        }
+        if (SKILL.equals(kind)) {
+            return "KeptAnswer[reply]";
         }
         return "KeptAnswer[" + content.size() + " block(s), toolError=" + toolError + "]";
     }

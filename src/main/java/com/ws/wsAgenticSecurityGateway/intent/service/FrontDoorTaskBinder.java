@@ -36,6 +36,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributes;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.TaskRefClaim;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
@@ -690,10 +691,31 @@ public class FrontDoorTaskBinder {
             hop.setSealOutcome(new SealOutcome(SealOutcome.Outcome.CARRIED, null, taskId));
             hop.setCarriedToken(carriedToken(raw));
             log.info("Seal: task {} carried on '{}'", taskId, hop.publicName());
+            readApproval(hop, raw.get(ApprovalClaim.NAME));
         } catch (RuntimeException e) {
             hop.setSealOutcome(SealOutcome.of(SealOutcome.Outcome.MALFORMED, e.getClass().getSimpleName()));
             log.warn("Seal: could not read the task from the caller's token ({})", e.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Build order step 89: the approval a step's token carries when an approved run caused the step (the other agent's
+     * own steps, after the person approved work handed to it). Read only here, from the gateway's own token, after the
+     * task it was sealed with is carried, and only in exactly its shape. One that isn't well-formed can only come from
+     * a bug: it is left out, and the step is then checked as any other step of the request, which never widens it.
+     */
+    private static void readApproval(Hop hop, Object claim) {
+        if (claim == null) {
+            return;
+        }
+        Optional<ApprovalClaim.Value> approval = ApprovalClaim.fromClaim(claim);
+        if (approval.isEmpty()) {
+            log.warn("Seal: the approval in the gateway's token on '{}' isn't well-formed; not carried",
+                    hop.publicName());
+            return;
+        }
+        hop.setCarriedApproval(approval.get());
+        log.info("Seal: approved run {} carried on '{}'", approval.get().ref(), hop.publicName());
     }
 
     /**

@@ -4,6 +4,7 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -33,8 +34,13 @@ public interface IntentRequestResultRepository extends JpaRepository<IntentReque
     int markServed(@Param("id") UUID id, @Param("tenant") String tenant, @Param("runId") UUID runId,
                    @Param("at") LocalDateTime at);
 
-    /** Deletes every result kept until before this time. Returns how many. */
+    /**
+     * Deletes every result kept until before this time. Returns how many. It brings its own transaction (build order
+     * step 89): the regular clean-up calls it from inside the results store, where the store's own transactions don't
+     * apply, so without one every clean-up was refused and nothing was ever deleted.
+     */
     @Modifying
+    @Transactional(timeout = 5)
     @Query(value = "delete from ws_agentic_security.intent_request_result where keep_until <= :at",
             nativeQuery = true)
     int deleteKeptUntil(@Param("at") LocalDateTime at);

@@ -244,6 +244,8 @@ public final class StepWords {
                     : notRun(words.reason(ReasonCode.MORE_CALLS_ASKED), id);
             case BUDGET_WAITING -> notRun(words.reason(ReasonCode.MORE_CALLS_WAITING), id);
             case ALREADY_HANDLED -> notRun(words.reason(ReasonCode.ALREADY_HANDLED), id);
+            case APPROVED_CHANGE_MADE -> notRun(words.reason(ReasonCode.APPROVED_CHANGE_MADE), id);
+            case APPROVED_RUN_NO_ASK -> notRun(words.reason(ReasonCode.APPROVED_RUN_NO_ASK), id);
             // Build order step 71: the step got the kept result of the call the person approved; nothing was sent.
             case SERVED -> new Outcome(TaskStep.Status.DONE, words.reason(ReasonCode.RESULT_SERVED), id);
             case DECLINED -> notRun(words.reason(ReasonCode.DECLINED_EARLIER), id);

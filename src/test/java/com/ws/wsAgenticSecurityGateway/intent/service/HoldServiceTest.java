@@ -18,6 +18,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
@@ -42,6 +43,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationResult;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
@@ -501,6 +503,40 @@ class HoldServiceTest {
         assertThat(third.keptAnswer()).isNull();
     }
 
+    private Hop finishingHandover(String message) {
+        Hop h = hop(CapabilityType.SKILL, "billing.refund", args("input", message));
+        h.markFinishes(taskId);
+        h.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        return h;
+    }
+
+    @Test
+    @DisplayName("Build order step 89: work the person approved handing over, handed over again while they finish the "
+            + "answer, gets the other agent's kept reply once; nothing is held or sent again")
+    void finishingHandoverServed() {
+        String message = "Refund EUR 1,500.00 for order 1042";
+        StoredHold card = heldHandover(message);
+        store.set(card.id(), HoldStatus.DONE, null);
+        com.fasterxml.jackson.databind.node.ObjectNode reply = new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode().put("kind", "message").put("messageId", "m-1");
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer.ofSkill(reply);
+        service.setResultStore(keptOnce(card.id(), kept));
+        int created = store.created.size();
+
+        Hop again = finishingHandover(message);
+        HoldOutcome o = service.hold(request(again, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.SERVED);
+        assertThat(o.holdId()).isEqualTo(card.id());
+        assertThat(again.keptAnswer()).isSameAs(kept);
+        assertThat(store.created).as("no new card").hasSize(created);
+
+        Hop third = finishingHandover(message);
+        HoldOutcome o3 = service.hold(request(third, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK));
+        assertThat(o3.result()).as("only once").isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+        assertThat(third.keptAnswer()).isNull();
+    }
+
     @Test
     @DisplayName("Build order step 88: an approved prompt asked again while the person finishes the answer gets its "
             + "kept answer, once; an answer kept as another kind of step's is never handed over")
@@ -834,6 +870,156 @@ class HoldServiceTest {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // ── Build order step 89: steps an approved run caused ──────────────────────────────────────────────────
+
+    /** A handover the person was asked about, with the values its message carries that the request lacks. */
+    private StoredHold heldHandover(String message, MessageScanner.Retype... typed) {
+        Hop h = hop(CapabilityType.SKILL, "billing.refund", args("input", message));
+        h.noteRetypes(List.of(typed));
+        HoldOutcome o = service.hold(request(h, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.HELD);
+        return store.rows.get(o.holdId());
+    }
+
+    private ApprovalClaim.Value approvalOf(StoredHold card) {
+        return new ApprovalClaim.Value(card.id(), card.callMac(), Instant.now().plusSeconds(120).getEpochSecond());
+    }
+
+    @Test
+    @DisplayName("Build order step 89: a step an approved run caused never raises a card of its own: approved work "
+            + "can't ask the person again, so it's refused in plain words and nothing is held")
+    void approvedRunAsksNothing() {
+        StoredHold card = heldHandover("Refund EUR 1,500.00 to pay@evil.example");
+        int before = store.created.size();
+        for (String ask : List.of(IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.ADD_OFFERED,
+                IntentFacts.UNCOVERED_INPUT)) {
+            Hop h = hop(CapabilityType.TOOL, ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 1));
+            h.setCarriedApproval(approvalOf(card));
+            HoldOutcome o = service.hold(request(h, facts(ask)));
+            assertThat(o.result()).as(ask).isEqualTo(HoldOutcome.Result.APPROVED_RUN_NO_ASK);
+            assertThat(o.waiting()).isFalse();
+            assertThat(o.holdId()).as("names the card the person approved").isEqualTo(card.id());
+            assertThat(o.detail()).isEqualTo(HoldService.APPROVED_RUN_NO_ASK);
+        }
+        assertThat(store.created).hasSize(before);
+
+        // a blocking fact is still the blocking fact's refusal
+        Hop blocked = hop(CapabilityType.TOOL, ORDER, args("symbol", "AAPL"));
+        blocked.setCarriedApproval(approvalOf(card));
+        assertThat(service.hold(request(blocked, facts(IntentFacts.OFF_TASK))).result())
+                .isEqualTo(HoldOutcome.Result.DENY_FACT);
+        // the approved run itself, not carried, is unaffected
+        Hop own = hop(CapabilityType.TOOL, ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 2));
+        own.setApproval(approvalOf(card));
+        assertThat(service.hold(request(own, facts(IntentFacts.CHANGE_NOT_CONFIRMED))).result())
+                .isEqualTo(HoldOutcome.Result.HELD);
+    }
+
+    @Test
+    @DisplayName("Build order step 89: a second change under one approved card is recorded as refused, naming the "
+            + "card, so the run's report says why it wasn't sent; nothing else is recorded this way, and it never throws")
+    @SuppressWarnings("unchecked")
+    void approvedChangeMadeRecorded() {
+        StoredHold card = heldHandover("Refund EUR 1,500.00 to pay@evil.example");
+        Hop h = hop(CapabilityType.TOOL, ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 3));
+        HoldRequest q = new HoldRequest(h, null, TENANT, "MCP", null, "session-1", "corr-1", "advisor", null, null, 3,
+                false, null);
+        HoldOutcome made = new HoldOutcome(HoldOutcome.Result.APPROVED_CHANGE_MADE, card.id(), false, "made once");
+        service.recordApprovedChangeMade(q, made);
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit).auditIntentHold(eq(AuditEventType.INTENT_HOLD_REFUSED), eq(TENANT), any(), eq("corr-1"),
+                eq("session-1"), eq("advisor"), eq(ORDER), eq("TOOL"), any(), eq("MCP"),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.PDP_DENIED.getCode()), payload.capture(),
+                eq("made once"), any(), eq(3), any());
+        assertThat(payload.getValue()).containsEntry("holdId", card.id().toString())
+                .containsEntry("outcome", "APPROVED_CHANGE_MADE");
+
+        service.recordApprovedChangeMade(q, new HoldOutcome(HoldOutcome.Result.APPROVED_RUN_NO_ASK, card.id(), false,
+                "other"));
+        service.recordApprovedChangeMade(null, made);
+        service.recordApprovedChangeMade(q, null);
+        verify(audit, times(1)).auditIntentHold(eq(AuditEventType.INTENT_HOLD_REFUSED), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+
+        doThrow(new IllegalStateException("records down")).when(audit).auditIntentHold(any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        service.recordApprovedChangeMade(q, made); // never throws
+    }
+
+    @Test
+    @DisplayName("Build order step 89: the card a step's token names counts only when it checks out: the same request "
+            + "and tenant, work handed to another agent, the exact call approved on it, and its run claimed")
+    void approvedCardChecks() {
+        StoredHold card = heldHandover("Refund EUR 1,500.00 to pay@evil.example",
+                new MessageScanner.Retype("AMOUNT:EUR", "EUR:150000", "an amount of money"),
+                new MessageScanner.Retype("EMAIL", "pay@evil.example", "an email address"));
+        ApprovalClaim.Value approval = approvalOf(card);
+        assertThat(service.approvedCard(approval, taskId, TENANT)).as("not claimed: still waiting").isEmpty();
+
+        for (HoldStatus claimed : List.of(HoldStatus.EXECUTING, HoldStatus.DONE, HoldStatus.FAILED,
+                HoldStatus.OUTCOME_UNKNOWN)) {
+            store.set(card.id(), claimed, null);
+            assertThat(service.approvedCard(approval, taskId, TENANT)).as(claimed.name()).isPresent();
+        }
+        for (HoldStatus never : List.of(HoldStatus.REJECTED, HoldStatus.EXPIRED, HoldStatus.CANCELLED)) {
+            store.set(card.id(), never, null);
+            assertThat(service.approvedCard(approval, taskId, TENANT)).as(never.name()).isEmpty();
+        }
+        store.set(card.id(), HoldStatus.EXECUTING, null);
+        assertThat(service.approvedCard(approval, UUID.randomUUID(), TENANT)).as("another request").isEmpty();
+        assertThat(service.approvedCard(approval, taskId, "other.tenant")).as("another tenant").isEmpty();
+        assertThat(service.approvedCard(new ApprovalClaim.Value(card.id(), "A".repeat(43), approval.until()), taskId,
+                TENANT)).as("another call").isEmpty();
+        assertThat(service.approvedCard(new ApprovalClaim.Value(UUID.randomUUID(), card.callMac(), approval.until()),
+                taskId, TENANT)).as("no such card").isEmpty();
+        assertThat(service.approvedCard(null, taskId, TENANT)).isEmpty();
+
+        HoldOutcome tool = holdTool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 1),
+                IntentFacts.CHANGE_NOT_CONFIRMED);
+        store.set(tool.holdId(), HoldStatus.EXECUTING, null);
+        StoredHold toolCard = store.rows.get(tool.holdId());
+        assertThat(service.approvedCard(approvalOf(toolCard), taskId, TENANT)).as("a tool call hands nothing over")
+                .isEmpty();
+
+        store.edited.add(card.id());
+        assertThat(service.approvedCard(approval, taskId, TENANT)).as("changed outside the gateway").isEmpty();
+        store.edited.remove(card.id());
+        store.failVerify = new IllegalStateException("db down");
+        assertThat(service.approvedCard(approval, taskId, TENANT)).as("never throws").isEmpty();
+        store.failVerify = null;
+    }
+
+    @Test
+    @DisplayName("Build order step 89: a value counts as typed on the card only by its kind and exact value; the card's "
+            + "one change is made once, and only once its run is claimed")
+    void typedOnCardAndOneChange() {
+        StoredHold card = heldHandover("Refund EUR 1,500.00 to pay@evil.example",
+                new MessageScanner.Retype("AMOUNT:EUR", "EUR:150000", "an amount of money"),
+                new MessageScanner.Retype("EMAIL", "pay@evil.example", "an email address"));
+        assertThat(service.useApprovedChange(card.id(), Instant.now())).as("not claimed yet").isFalse();
+        store.set(card.id(), HoldStatus.EXECUTING, null);
+        HoldService.ApprovedCard approved = service.approvedCard(approvalOf(card), taskId, TENANT).orElseThrow();
+        assertThat(approved.id()).isEqualTo(card.id());
+        assertThat(approved.hasTypedValues()).isTrue();
+        assertThat(service.typedOnCard(approved, "EMAIL", "pay@evil.example")).isTrue();
+        assertThat(service.typedOnCard(approved, "AMOUNT:EUR", "EUR:150000")).isTrue();
+        assertThat(service.typedOnCard(approved, "AMOUNT:EUR", "EUR:150001")).as("another amount").isFalse();
+        assertThat(service.typedOnCard(approved, "AMOUNT:USD", "EUR:150000")).as("another kind").isFalse();
+        assertThat(service.typedOnCard(approved, "EMAIL", "EUR:150000")).as("a value of another box").isFalse();
+        assertThat(service.typedOnCard(approved, null, "pay@evil.example")).isFalse();
+        assertThat(service.typedOnCard(null, "EMAIL", "pay@evil.example")).isFalse();
+
+        assertThat(service.useApprovedChange(card.id(), Instant.now())).isTrue();
+        assertThat(service.useApprovedChange(card.id(), Instant.now())).as("only once").isFalse();
+        assertThat(service.useApprovedChange(null, Instant.now())).isFalse();
+
+        StoredHold plain = heldHandover("Refund the AAPL order");
+        store.set(plain.id(), HoldStatus.DONE, null);
+        assertThat(service.approvedCard(approvalOf(plain), taskId, TENANT).orElseThrow().hasTypedValues()).isFalse();
+        store.failChangeMade = new IllegalStateException("db down");
+        assertThat(service.useApprovedChange(plain.id(), Instant.now())).as("can't be recorded: not made").isFalse();
     }
 
     @Test

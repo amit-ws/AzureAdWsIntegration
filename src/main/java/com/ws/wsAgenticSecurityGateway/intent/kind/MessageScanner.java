@@ -405,6 +405,30 @@ public final class MessageScanner {
     }
 
     /**
+     * Build order step 89: the values one input of a step carries, every one as a value to type again, read as {@link
+     * #retypes} reads them within the step's inputs: a number under an input named for money is read in the currency
+     * the inputs beside it name. Never throws: an input it can't read is unchecked.
+     */
+    public Retypes inputRetypes(Map<String, Object> arguments, String input, DoorKinds kinds) {
+        if (arguments == null || input == null || !arguments.containsKey(input)) {
+            return Retypes.NONE;
+        }
+        try {
+            Map<String, Object> alone = new LinkedHashMap<>();
+            alone.put(input, arguments.get(input));
+            for (Map.Entry<String, Object> e : arguments.entrySet()) {
+                if (e.getKey() != null && !input.equals(e.getKey())
+                        && ValueShapes.hints(TextForms.normalise(e.getKey())).contains(NameHint.CURRENCY)) {
+                    alone.put(e.getKey(), e.getValue());
+                }
+            }
+            return retypes(alone, kinds, RequestValues.NONE);
+        } catch (RuntimeException e) {
+            return new Retypes(List.of(), false, true);
+        }
+    }
+
+    /**
      * Build order step 87: the key of what the person typed for one value to type again, read the way the message was
      * read, or null when it isn't exactly one value of that kind. An amount may be typed with its currency or, in the
      * value's own currency, as a plain number.

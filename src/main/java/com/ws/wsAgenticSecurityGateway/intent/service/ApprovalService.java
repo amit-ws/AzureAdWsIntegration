@@ -911,6 +911,9 @@ public class ApprovalService {
             // ended still allows.
             hop.markExactApprovedAction();
         }
+        // Build order step 89: the exact call approved on the card; once the card is claimed, the run's token carries
+        // it, with the card and the end of the run, to the steps the run causes.
+        hop.setApprovedCallMac(env.call() != null ? env.call().mac() : null);
         ApprovedCall call = new ApprovedCall(o.hold().id(), env.tenant(), new TaskRef(o.hold().taskId(),
                 env.task().s256()), env.capability().publicName(), env.capability().server(),
                 env.capability().original(), env.capability().protocol(), r.agentId(), env.actor().sessionId(),
@@ -1220,9 +1223,11 @@ public class ApprovalService {
 
     /**
      * Build order step 71: keeps the answer of an approved call that ran (or whose tool reported its own failure), so
-     * the person can finish the answer with it; since build order step 88 a prompt's and a resource read's too (work
-     * handed to another agent keeps none: its answer is the person's). Only a call a later step can find again (one
-     * with a call identity) has its answer kept; one whose call may or may not have run has none. Never throws.
+     * the person can finish the answer with it; since build order step 88 a prompt's and a resource read's too, and
+     * since build order step 89 the other agent's reply to work handed to it, which goes back once to the agent that
+     * handed it over as well as to the person on the card. A reply that stopped partway to ask the person something
+     * isn't kept: what it asked is the person's to answer. Only a call a later step can find again (one with a call
+     * identity) has its answer kept; one whose call may or may not have run has none. Never throws.
      */
     private void keepResult(Owned o, ApprovedRun run, HoldStatus status, Instant now) {
         RequestResultStore r = results;
@@ -1232,7 +1237,7 @@ public class ApprovalService {
         boolean answered = run != null && ("DONE".equals(run.code()) || "TOOL_ERROR".equals(run.code()));
         if (r == null || result == null || result.error() || !answered || o.hold().callMac() == null
                 || (status != HoldStatus.DONE && status != HoldStatus.FAILED)
-                || !HoldService.keepsAnswer(typeOf(o.env()))) {
+                || !HoldService.keepsApprovedAnswer(typeOf(o.env())) || result.interruption() != null) {
             return;
         }
         try {

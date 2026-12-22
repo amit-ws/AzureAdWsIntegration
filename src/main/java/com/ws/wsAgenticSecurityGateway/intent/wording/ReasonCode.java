@@ -79,6 +79,14 @@ public enum ReasonCode {
      * The request itself goes on.
      */
     TASK_AGENT_MOVED_ON(Group.REQUEST, "this assistant has since been given another of your requests"),
+    /**
+     * Build order step 89: the step was caused by work the person approved on a card (the other assistant's own steps,
+     * after they approved work handed to it), and that approved work's time is up: such steps are checked against it,
+     * not against the request's own lifetime.
+     */
+    APPROVED_RUN_ENDED(Group.REQUEST, "the work you approved, which this step is part of, has ended"),
+    /** Build order step 89: the approved work a step's token names doesn't check out against the gateway's records. */
+    APPROVED_RUN_UNKNOWN(Group.REQUEST, "the work you approved, which this step is part of, can't be checked"),
     /** The request was stopped when the same call was repeated too often ({because} says how often). */
     STOPPED_REPEAT_LIMIT(Group.REQUEST, "this request was stopped because {because}"),
     /** The request was stopped when too many of its steps were refused ({because} says how many). */
@@ -92,6 +100,11 @@ public enum ReasonCode {
     /** The app the request came from doesn't say what the person typed, so the whole message counts as pasted (74). */
     TYPING_NOT_MARKED(Group.REQUEST, IntentFacts.Values.TYPING_NOT_MARKED_REASON),
 
+    /**
+     * Build order step 89: a change or send caused by work the person approved on a card carries a value the request
+     * doesn't have and that wasn't typed again on that card.
+     */
+    NOT_ON_APPROVED_CARD(Group.OUTSIDE, "this step uses a value that wasn't on the card you approved"),
     /** A send in a request that didn't ask for one. */
     SEND_NOT_ASKED(Group.OUTSIDE, "your request didn't ask to send anything"),
     /** A tool nobody can rely on ({tool} says why) in a request that didn't ask to send anything. */
@@ -301,6 +314,16 @@ public enum ReasonCode {
     MORE_CALLS_WAITING(Group.HOLD, "more {calls} needed your OK"),
     /** This exact action was already handled for the request. */
     ALREADY_HANDLED(Group.HOLD, "this exact action was already handled for this request"),
+    /**
+     * Build order step 89: work the person approved on a card may cause one change or send, and an earlier step made
+     * it: this one wasn't sent.
+     */
+    APPROVED_CHANGE_MADE(Group.HOLD, "the change you approved was already made once"),
+    /**
+     * Build order step 89: a step caused by work the person approved on a card that would need a card of its own: work
+     * they approved can't ask them again, so it wasn't run.
+     */
+    APPROVED_RUN_NO_ASK(Group.HOLD, "it goes beyond the work you approved, which can't ask you again"),
     /**
      * Build order step 71: the step got the result of this exact action, which the person approved and which already
      * ran, so nothing was sent again while the answer was finished.

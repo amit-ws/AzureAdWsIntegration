@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.result;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldKeys;
@@ -78,7 +79,8 @@ public class RequestResultStore {
 
     /**
      * Keeps the answer of an approved step that just ended (DONE, or FAILED when the tool reported its own failure):
-     * a tool call's, and since build order step 88 a prompt's or a resource read's. Nothing is kept for an answer that
+     * a tool call's, since build order step 88 a prompt's or a resource read's, and since build order step 89 the other
+     * agent's reply to work handed to it. Nothing is kept for an answer that
      * isn't the answer of a step of that kind, is too large, or whose card's time is already up. Returns whether it was
      * kept. Never throws: a result that couldn't be kept only means finishing the answer goes on without it (the step
      * never runs again either way).
@@ -88,9 +90,10 @@ public class RequestResultStore {
      * @param tenant     its tenant
      * @param outcome    {@link #DONE} or {@link #FAILED}
      * @param cardExpiry the card's own expiry, from its sealed record
-     * @param kind       the step's kind: {@link KeptAnswer#TOOL}, {@link KeptAnswer#PROMPT} or
-     *                   {@link KeptAnswer#RESOURCE}, as its hold names it
-     * @param content    the answer: a tool's content blocks, a prompt's answer or a resource read's contents
+     * @param kind       the step's kind: {@link KeptAnswer#TOOL}, {@link KeptAnswer#PROMPT},
+     *                   {@link KeptAnswer#RESOURCE} or {@link KeptAnswer#SKILL}, as its hold names it
+     * @param content    the answer: a tool's content blocks, a prompt's answer, a resource read's contents or the
+     *                   other agent's reply
      * @param toolError  whether the tool marked the answer as its own failure
      * @param structured the tool's structured part, or null
      * @param now        the time it ended
@@ -264,10 +267,10 @@ public class RequestResultStore {
 
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────
 
-    /** An MCP tool's content blocks, or null for anything else. */
     /**
      * The answer as it is kept, for a step of this kind: a tool's blocks, a prompt's answer, or a resource read's
-     * contents (build order step 88); null when the answer isn't one of its kind.
+     * contents (build order step 88), or the other agent's reply as an object (build order step 89); null when the
+     * answer isn't one of its kind.
      */
     static KeptAnswer answerOf(String kind, Object content, boolean toolError, Map<String, Object> structured) {
         if (KeptAnswer.PROMPT.equals(kind)) {
@@ -277,6 +280,9 @@ public class RequestResultStore {
         if (KeptAnswer.RESOURCE.equals(kind)) {
             List<McpSchema.ResourceContents> read = readContents(content);
             return read != null ? KeptAnswer.ofResource(read) : null;
+        }
+        if (KeptAnswer.SKILL.equals(kind)) {
+            return content instanceof JsonNode reply && reply.isObject() ? KeptAnswer.ofSkill(reply) : null;
         }
         if (!KeptAnswer.TOOL.equals(kind)) {
             return null;
@@ -299,6 +305,7 @@ public class RequestResultStore {
         return out;
     }
 
+    /** An MCP tool's content blocks, or null for anything else. */
     private static List<McpSchema.Content> blocks(Object content) {
         if (!(content instanceof List<?> list)) {
             return null;

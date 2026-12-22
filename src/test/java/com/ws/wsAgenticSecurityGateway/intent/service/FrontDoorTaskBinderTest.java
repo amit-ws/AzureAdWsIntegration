@@ -33,6 +33,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestAttributeKeys;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.security.StsJwtDecoder;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
@@ -818,6 +819,60 @@ class FrontDoorTaskBinderTest {
         assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.NONE);
         verifyNoInteractions(store, capture, auth);
         assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().contains("Seal: task " + id + " carried"));
+    }
+
+    @Test
+    @DisplayName("build order step 89: the approval on the gateway's own token is carried with its task")
+    void approvalCarried() {
+        UUID id = UUID.randomUUID();
+        UUID card = UUID.randomUUID();
+        long until = 1_900_000_000L;
+        Map<String, Object> a = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(a).put("ws_approval", Map.of("ref", card.toString(), "call", SEAL_S256, "until", until));
+        Hop h = bindHop(a, "amitdev.local");
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(h.approvalCarried()).isTrue();
+        assertThat(h.approval()).isEqualTo(new ApprovalClaim.Value(card, SEAL_S256, until));
+        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().contains("Seal: approved run " + card));
+    }
+
+    @Test
+    @DisplayName("build order step 89: an approval that isn't well-formed, or with no task carried, isn't carried")
+    void approvalNotCarried() {
+        UUID id = UUID.randomUUID();
+        Map<String, Object> bad = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(bad).put("ws_approval", Map.of("ref", UUID.randomUUID().toString(), "call", "short", "until", 5L));
+        Hop h = bindHop(bad, "amitdev.local");
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.CARRIED);
+        assertThat(h.approvalCarried()).isFalse();
+        assertThat(h.approval()).isNull();
+        assertThat(logs.list).anyMatch(e -> e.getFormattedMessage().contains("isn't well-formed; not carried"));
+
+        // no task sealed: nothing is carried, the approval with it
+        Map<String, Object> noTask = agentAttrs(null);
+        raw(noTask).put("ws_approval", Map.of("ref", UUID.randomUUID().toString(), "call", SEAL_S256,
+                "until", 1_900_000_000L));
+        Hop missing = bindHop(noTask, "amitdev.local");
+        assertThat(missing.approvalCarried()).isFalse();
+
+        // another tenant's token: nothing is carried
+        Map<String, Object> other = agentAttrs(claim(id.toString(), SEAL_S256));
+        raw(other).put("ws_approval", Map.of("ref", UUID.randomUUID().toString(), "call", SEAL_S256,
+                "until", 1_900_000_000L));
+        assertThat(bindHop(other, "other.tenant").approvalCarried()).isFalse();
+    }
+
+    @Test
+    @DisplayName("build order step 89: an approval on a token the gateway didn't issue is never carried")
+    void approvalForeign() {
+        Map<String, Object> a = consoleAttrs();
+        a.remove(RequestAttributeKeys.TURN_WORDS);
+        raw(a).put("task_ref", claim(UUID.randomUUID().toString(), SEAL_S256));
+        raw(a).put("ws_approval", Map.of("ref", UUID.randomUUID().toString(), "call", SEAL_S256,
+                "until", 1_900_000_000L));
+        Hop h = bindHop(a, "amitdev.local");
+        assertThat(h.sealOutcome().outcome()).isEqualTo(SealOutcome.Outcome.FOREIGN);
+        assertThat(h.approvalCarried()).isFalse();
     }
 
     @Test

@@ -144,6 +144,29 @@ class A2aAdapterTest {
     }
 
     @Test
+    @org.junit.jupiter.api.DisplayName("Build order step 89: a kept reply handed back is read exactly as the reply was "
+            + "when it arrived: the same summary, text, kind and whether it ended badly")
+    void answerOf_readsAKeptReplyAsTheCallDid() throws Exception {
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
+        for (String state : java.util.List.of("completed", "failed")) {
+            cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\",\"id\":\"t1\","
+                    + "\"status\":{\"state\":\"" + state + "\",\"message\":{\"role\":\"agent\","
+                    + "\"parts\":[{\"kind\":\"text\",\"text\":\"refund " + state + "\"}]}}}}";
+            CapabilityResult arrived = adapter.invokeSkill(skillHop(),
+                    mapper.createObjectNode().put("input", "x"), "c", LocalDateTime.now(), 1);
+            CapabilityResult handedBack = A2aAdapter.answerOf((com.fasterxml.jackson.databind.JsonNode)
+                    arrived.payload());
+            assertThat(handedBack.payload()).as(state).isEqualTo(arrived.payload());
+            assertThat(handedBack.summary()).as(state).isEqualTo(arrived.summary()).isEqualTo("refund " + state);
+            assertThat(handedBack.fullText()).as(state).isEqualTo(arrived.fullText());
+            assertThat(handedBack.itemTypes()).as(state).isEqualTo(arrived.itemTypes());
+            assertThat(handedBack.downstreamFailed()).as(state).isEqualTo(arrived.downstreamFailed())
+                    .isEqualTo("failed".equals(state));
+            assertThat(handedBack.error()).isFalse();
+        }
+    }
+
+    @Test
     void invokeSkill_noObo_sendsWithoutAuthHeader() throws Exception {
         when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
         cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"message\","

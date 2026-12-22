@@ -24,12 +24,18 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -48,6 +54,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.RequestContext;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.support.Steps;
 import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
@@ -64,12 +71,14 @@ import org.slf4j.LoggerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -3820,6 +3829,190 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.TASK_STATUS, "VALID");
         verify(store).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(),
                 eq(TaskStore.Use.APPROVED_EXACT_ACTION), any());
+    }
+
+    // ── Steps an approved run caused (build order step 89) ────────────────────────────────────────────────
+
+    private static final String REFUND = "payments_refund";
+    private static final String REFUND_SCHEMA =
+            "{\"properties\":{\"symbol\":{},\"amount\":{},\"currency\":{},\"account\":{}}}";
+    private static final String ACCOUNT = "GB82 WEST 1234 5698 7654 32";
+    private final UUID cardId = UUID.randomUUID();
+    /** The values the person typed again on the approved card, by kind and key, as the card's store matches them. */
+    private final Set<String> typedOnCard = new HashSet<>(Set.of("AMOUNT:EUR|EUR:150000",
+            "ACCOUNT_NUMBER|GB82WEST12345698765432"));
+    private HoldService cards;
+
+    /** A request that changes something, the approved card of work its advisor handed on, and that card's run. */
+    private void givenApprovedRun(TaskSpec spec, boolean found) {
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
+                new TaskEnvelope.Owner(SUB, IDP, "agent-console", EMAIL), "turn-1", "w", spec, exp - 900, exp);
+        when(store.check(eq(taskId), eq(S256), any(), any(), any(), any(), eq(TaskStore.Use.REPLAYED_STEP), any()))
+                .thenReturn(new TaskCheck(TaskCheck.Result.VALID, new StoredTask(taskId, env, "ACTIVE", "trace")));
+        registry.register(taskId, Instant.ofEpochSecond(exp));
+        fake.put(new ToolLabel(CapabilityType.TOOL, REFUND, ToolEffect.WRITE, "symbol", false, null, "amount", null,
+                false, "n").withInputs(Map.of("account", LabelRole.DESTINATION, "currency", LabelRole.IGNORABLE),
+                Map.of()));
+        cards = org.mockito.Mockito.mock(HoldService.class);
+        service.setHoldService(cards);
+        HoldEnvelope held = new HoldEnvelope(1, cardId.toString(), TENANT,
+                new HoldEnvelope.Task(taskId.toString(), S256), new HoldEnvelope.Owner(SUB, IDP), "CALL", "HANDOVER",
+                List.of("HANDOVER"), List.of("intent-handover-ask"), "work handed to another agent",
+                new HoldEnvelope.Capability("SKILL", "fundamentals.earnings", "fundamentals", "earnings", "A2A"),
+                new HoldEnvelope.Actor("advisor", "agent-id", "session-1", false, null),
+                new HoldEnvelope.Call(S256, "args-mac", "pdp-mac"),
+                new HoldEnvelope.Flags(false, null, false, false, false, "HANDOVER"), null, null, "corr-1", null,
+                null, Instant.now().getEpochSecond(), exp, List.of(
+                        new HoldEnvelope.Retype("AMOUNT:EUR", "an amount of money", "mac-1"),
+                        new HoldEnvelope.Retype("ACCOUNT_NUMBER", "an account number", "mac-2")));
+        HoldService.ApprovedCard card = new HoldService.ApprovedCard(new HoldCheck(HoldCheck.Result.VALID,
+                new StoredHold(cardId, HoldKind.CALL, HoldCard.HANDOVER, HoldStatus.EXECUTING, taskId, S256,
+                        "fundamentals.earnings", TENANT, Instant.now().plusSeconds(600), held)));
+        when(cards.approvedCard(any(), eq(taskId), eq(TENANT))).thenReturn(found ? Optional.of(card)
+                : Optional.empty());
+        when(cards.typedOnCard(any(), any(), any())).thenAnswer(inv -> inv.getArgument(0) == card
+                && typedOnCard.contains(inv.getArgument(1) + "|" + inv.getArgument(2)));
+    }
+
+    /** "Sell 3 shares of AAPL": five minutes to run. */
+    private static TaskSpec sellThree() {
+        return spec(TaskMode.WRITE, false, "SELL", "3", false, null, CaptureMethod.MODEL, "AAPL");
+    }
+
+    /** A step the receiving agent takes on the token its approved run handed it. */
+    private Hop caused(String name, Map<String, Object> args, long secondsLeft) {
+        Hop h = tool(name, args);
+        h.setCarriedApproval(new ApprovalClaim.Value(cardId, S256, Instant.now().getEpochSecond() + secondsLeft));
+        return h;
+    }
+
+    private Map<String, Object> causedFacts(Hop h) {
+        return facts(h, "fundamentals", REFUND.equals(h.publicName()) ? REFUND_SCHEMA : schemaFor(h.publicName()));
+    }
+
+    @Test
+    @DisplayName("step 89: a step an approved run caused is checked against that run, timed by it, not the request: a "
+            + "card that doesn't check out, or a run that ended, refuses it in plain words")
+    void approvedRunChecked() {
+        givenApprovedRun(sellThree(), false);
+        assertThat(causedFacts(caused(QUOTE, args("symbol", "AAPL"), 100)))
+                .containsEntry(IntentFacts.TASK_VALID, false).containsEntry(IntentFacts.TASK_STATUS, "NONE")
+                .containsEntry(IntentFacts.REASON_CODE, "APPROVED_RUN_UNKNOWN");
+
+        givenApprovedRun(sellThree(), true);
+        assertThat(causedFacts(caused(QUOTE, args("symbol", "AAPL"), -1)))
+                .containsEntry(IntentFacts.TASK_VALID, false).containsEntry(IntentFacts.TASK_STATUS, "EXPIRED")
+                .containsEntry(IntentFacts.REASON_CODE, "APPROVED_RUN_ENDED");
+
+        Hop read = caused(QUOTE, args("symbol", "AAPL"), 100);
+        assertThat(causedFacts(read)).as("a read of the request's own company")
+                .containsEntry(IntentFacts.TASK_VALID, true).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(read.approvedChangeCard()).as("a read uses nothing of the card").isNull();
+        verify(store).check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(),
+                eq(TaskStore.Use.REPLAYED_STEP), eq(read.approval().untilInstant()));
+        assertThat(causedFacts(caused(QUOTE, args("symbol", "MSFT"), 100))).as("a company the request lacks")
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+    }
+
+    @Test
+    @DisplayName("step 89: the refund the approved handover asked for runs on the card's yes, with the amount and "
+            + "the account typed again on it, written either way an amount can be")
+    void approvedRefundRuns() {
+        givenApprovedRun(sellThree(), true);
+        for (Map<String, Object> refund : List.of(
+                args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", ACCOUNT),
+                args("symbol", "AAPL", "amount", 1500, "currency", "EUR", "account", ACCOUNT))) {
+            Hop h = caused(REFUND, refund, 100);
+            assertThat(causedFacts(h)).as(refund.toString())
+                    .containsEntry(IntentFacts.TASK_VALID, true).containsEntry(IntentFacts.OFF_TASK, false)
+                    .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, false)
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, false)
+                    .containsEntry(IntentFacts.FREE_TEXT_VALUE, false);
+            assertThat(h.approvedChangeCard()).as("the card's one change").isEqualTo(cardId);
+        }
+
+        givenApprovedRun(research("AAPL"), true);
+        Hop inRead = caused(REFUND, args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", ACCOUNT), 100);
+        assertThat(causedFacts(inRead)).as("in a request that only reads")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.CHANGE_IN_READ_ONLY, false);
+        assertThat(inRead.approvedChangeCard()).isEqualTo(cardId);
+    }
+
+    @Test
+    @DisplayName("step 89: a change carrying a value that is neither the request's nor typed on the card, going "
+            + "another way, or by another count, is refused; one with nothing of the card would need a yes no one can "
+            + "give now")
+    void approvedRunLimited() {
+        givenApprovedRun(sellThree(), true);
+        for (Map<String, Object> other : List.of(
+                args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", "DE89 3704 0044 0532 0130 00"),
+                args("symbol", "AAPL", "amount", "EUR 1,600.00", "account", ACCOUNT))) {
+            Hop h = caused(REFUND, other, 100);
+            assertThat(causedFacts(h)).as(other.toString()).containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "NOT_ON_APPROVED_CARD");
+            assertThat(h.approvedChangeCard()).isNull();
+        }
+        Hop notMoney = caused(REFUND, args("symbol", "AAPL", "amount", ACCOUNT, "account", ACCOUNT), 100);
+        assertThat(causedFacts(notMoney)).as("a value typed on the card that isn't money never stands as the amount")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE,
+                        "NOT_ON_APPROVED_CARD");
+        assertThat(notMoney.approvedChangeCard()).isNull();
+        assertThat(causedFacts(caused(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 1500), 100)))
+                .as("a count is never an amount typed on the card")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE,
+                        "NOT_ON_APPROVED_CARD");
+        Hop asCount = caused(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", "EUR 1,500.00"), 100);
+        assertThat(causedFacts(asCount)).as("the amount typed on the card never stands as how many to sell")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE,
+                        "NOT_ON_APPROVED_CARD");
+        assertThat(asCount.approvedChangeCard()).isNull();
+        assertThat(causedFacts(caused(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 3), 100)))
+                .as("another way").containsEntry(IntentFacts.REASON_CODE, "NOT_ON_APPROVED_CARD");
+        assertThat(causedFacts(caused(ORDER, args("symbol", "MSFT", "side", "SELL", "quantity", 3), 100)))
+                .as("a company neither gives").containsEntry(IntentFacts.OFF_TASK, true);
+
+        Hop asked = caused(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 3), 100);
+        assertThat(causedFacts(asked)).as("the request's own order, with nothing of the card")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
+        assertThat(asked.approvedChangeCard()).isNull();
+
+        givenApprovedRun(research("AAPL"), true);
+        assertThat(causedFacts(caused(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 3), 100)))
+                .as("a way the request never asks for").containsEntry(IntentFacts.REASON_CODE,
+                        "NOT_ON_APPROVED_CARD");
+    }
+
+    @Test
+    @DisplayName("step 89: a read an approved run caused uses only the request's values, never one typed on the card, "
+            + "and never takes the card's one change")
+    void approvedRunReadUsesRequestValuesOnly() {
+        givenApprovedRun(sellThree(), true);
+        String statement = "payments_statement";
+        fake.put(new ToolLabel(CapabilityType.TOOL, statement, ToolEffect.READ, "symbol", false, null, null, null,
+                false, "n"));
+        Hop read = caused(statement, args("symbol", "AAPL", "account", ACCOUNT), 100);
+        assertThat(facts(read, "fundamentals", "{\"properties\":{\"symbol\":{},\"account\":{}}}"))
+                .as("a read of the request's company, also carrying the account typed only on the card")
+                .containsEntry(IntentFacts.TASK_VALID, true).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+        assertThat(read.approvedChangeCard()).as("a read takes nothing of the card").isNull();
+    }
+
+    @Test
+    @DisplayName("step 89: a request a newer message ended still lets its approved run's steps finish; the steps of "
+            + "the approved run itself are not counted as caused by it")
+    void approvedRunAfterTheRequestEnded() {
+        givenApprovedRun(sellThree(), true);
+        registry.get(taskId, Instant.ofEpochSecond(exp)).markSuperseded();
+        Hop refund = caused(REFUND, args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", ACCOUNT), 100);
+        assertThat(causedFacts(refund)).containsEntry(IntentFacts.TASK_VALID, true)
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(registry.get(taskId, Instant.now()).isKnown()).isTrue();
+
+        Hop own = caused(REFUND, args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", ACCOUNT), 100);
+        PolicyEvaluationRequest request = PolicyEvaluationRequest.builder().build();
+        service.applyForApprovedRun(own, chain("advisor"), TENANT, request, REFUND_SCHEMA);
+        verify(cards, times(1)).approvedCard(any(), any(), any());
     }
 
     // ── An agent can't pick between live requests (build order step 73) ───────────────────────────────────

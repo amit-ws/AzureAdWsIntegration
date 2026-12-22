@@ -95,7 +95,17 @@ public record HoldOutcome(Result result, UUID holdId, boolean waiting, String de
          * Build order step 71: this exact call was approved and ran, and the person is finishing the answer with it:
          * the agent that asked for it gets the call's kept answer, once, and nothing is sent again.
          */
-        SERVED
+        SERVED,
+        /**
+         * Build order step 89: a change or send caused by work the person approved on a card (its {@code holdId}),
+         * which allows one such step, and an earlier one made it: this one wasn't sent.
+         */
+        APPROVED_CHANGE_MADE,
+        /**
+         * Build order step 89: a step caused by work the person approved on a card (its {@code holdId}) needed a card
+         * of its own: approved work can't ask the person again, so it wasn't run.
+         */
+        APPROVED_RUN_NO_ASK
     }
 
     /** Build order step 71: the call's kept answer was handed to the agent finishing the answer; nothing was sent. */

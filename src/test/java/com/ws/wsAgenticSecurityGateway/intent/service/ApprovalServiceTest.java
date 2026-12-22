@@ -874,6 +874,45 @@ class ApprovalServiceTest {
         });
     }
 
+    /** The values a held handover's card asks for, typed again right, in its boxes' order. */
+    @SuppressWarnings("unchecked")
+    private List<String> retypedRight() {
+        List<Map<String, Object>> boxes = (List<Map<String, Object>>) onlyCard().get("retypeValues");
+        return boxes.stream().map(b -> "an amount of money".equals(b.get("what")) ? "EUR 1500"
+                : "gb82west12345698765432").toList();
+    }
+
+    @Test
+    @DisplayName("Build order step 89: an approved handover that ran keeps the other agent's reply for the agent that "
+            + "handed it over, until the card's own end plus the extra time; a reply that stopped partway to ask the "
+            + "person something isn't kept")
+    void handoverReplyKept() {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        service.setResultStore(results);
+        UUID id = handoverHold(new HashMap<>(Map.of("input", REFUND_MESSAGE)));
+        HoldEnvelope env = store.verify(id).hold().envelope();
+        UUID task = store.verify(id).hold().taskId();
+        com.fasterxml.jackson.databind.node.ObjectNode message = new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode().put("kind", "message").put("messageId", "m-1");
+        message.putArray("parts").addObject().put("kind", "text").put("text", "Refund RF-1 accepted");
+        CapabilityResult reply = com.ws.wsAgenticSecurityGateway.orchestration.adapter.A2aAdapter.answerOf(message);
+        runsWithCode(ApprovedRun.Outcome.DONE, "DONE", reply);
+        assertThat(service.approve(person, id.toString(), null, retypedRight(), Instant.now()).status())
+                .isEqualTo(200);
+        verify(results).keep(eq(id), eq(task), eq(TENANT),
+                eq(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.DONE),
+                eq(Instant.ofEpochSecond(env.exp())), eq("SKILL"), eq(reply.payload()), anyBoolean(), any(), any());
+
+        rows.clear();
+        UUID partway = handoverHold(new HashMap<>(Map.of("input", REFUND_MESSAGE.replace("1042", "1043"))));
+        runsWithCode(ApprovedRun.Outcome.FAILED, "TOOL_ERROR", reply.withDownstreamFailed(true).withInterruption(
+                new CapabilityResult.Interruption("t-2", null, "Which order did you mean?", false)));
+        assertThat(service.approve(person, partway.toString(), null, retypedRight(), Instant.now()).status())
+                .isEqualTo(200);
+        verify(results, times(1)).keep(any(), any(), any(), any(), any(), any(), any(), anyBoolean(), any(), any());
+    }
+
     // ── Build order step 88: work another agent stopped partway ────────────────────────────────────────────
 
     /** Work handed to another agent that stopped partway and needs more from the person. */

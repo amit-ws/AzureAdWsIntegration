@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TextForms;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
@@ -52,6 +53,7 @@ import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.pdp.dto.PolicyEvaluationRequest;
 import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes;
 import com.ws.wsAgenticSecurityGateway.sts.model.ActChain;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.sts.model.Principal;
 import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
 import jakarta.annotation.PostConstruct;
@@ -486,7 +488,8 @@ public class IntentFactsService {
         if (held != null && held.result() != null) {
             return switch (held.result()) {
                 case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
-                     DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RECORD_CHANGED -> true;
+                     DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RECORD_CHANGED, APPROVED_CHANGE_MADE,
+                     APPROVED_RUN_NO_ASK -> true;
                 case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED, ADD_ASKED,
                      ADD_WAITING, ADD_RETRY, SERVED -> false;
             };
@@ -656,13 +659,38 @@ public class IntentFactsService {
         // Build order step 72: a request the person's newer message ended still allows the run of an exact action
         // they approved on one of its cards, and nothing else.
         boolean exactApproved = executingApproval && hop.exactApprovedAction();
+        // Build order step 89: a step an approved run caused (the other agent's own steps, after the person approved
+        // work handed to it) is checked against that run, which its token names: the card must check out, and the
+        // step may use the request only until the run ends, two minutes after the person's yes was claimed, whether
+        // or not the request's own lifetime is over.
+        boolean replay = !executingApproval && hop.approvalCarried();
+        HoldService.ApprovedCard card = null;
+        if (replay) {
+            ApprovalClaim.Value approval = hop.approval();
+            HoldService cards = holdService;
+            Optional<HoldService.ApprovedCard> found = cards != null
+                    ? cards.approvedCard(approval, ref.id(), tenant) : Optional.empty();
+            if (found.isEmpty()) {
+                return invalid(hop, TaskCheck.Result.NONE.name(),
+                        Wording.NEUTRAL.reason(ReasonCode.APPROVED_RUN_UNKNOWN), ref.id());
+            }
+            if (!checkedAt.isBefore(approval.untilInstant())) {
+                return invalid(hop, TaskCheck.Result.EXPIRED.name(),
+                        Wording.NEUTRAL.reason(ReasonCode.APPROVED_RUN_ENDED), ref.id());
+            }
+            card = found.get();
+        }
         TaskCheck check = exactApproved
                 ? taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
                         TaskStore.Use.APPROVED_EXACT_ACTION, null)
+                : replay
+                ? taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt,
+                        TaskStore.Use.REPLAYED_STEP, hop.approval().untilInstant())
                 : taskStore.check(ref.id(), ref.s256(), root.id(), root.idp(), tenant, checkedAt, executingApproval);
         // Build order step 71: a step of a turn that finishes this request's answer may use it until the time its
-        // approved results are kept ends, and may get those results instead of running their calls again.
-        if (finishes(hop, ref.id())) {
+        // approved results are kept ends, and may get those results instead of running their calls again. A step an
+        // approved run caused is timed by that run alone (build order step 89).
+        if (!replay && finishes(hop, ref.id())) {
             hop.markFinishes(ref.id());
             if (check != null && check.result() == TaskCheck.Result.EXPIRED) {
                 Optional<RequestResultStore.Window> window = keptWindow(ref.id(), tenant, checkedAt);
@@ -710,6 +738,9 @@ public class IntentFactsService {
         Map<String, String> named = named(spec, kinds);
 
         TaskState state = states.get(ref.id(), Instant.ofEpochSecond(envelope.exp()));
+        if (replay) {
+            state.keepUntil(hop.approval().untilInstant()); // build order step 89: kept while the run may go on
+        }
         if (hop.finishes() != null && ref.id().equals(hop.finishes())) {
             // Build order step 71: kept while the answer may be finished, and as long as a card raised meanwhile may
             // wait and run (the same margin a request's own cards get).
@@ -724,7 +755,7 @@ public class IntentFactsService {
                 ? hs.answersFor(ref.id(), state, hop.stepMode().mode() == IntentMode.WATCH) : null;
         AddAnswers answers = given != null ? given : AddAnswers.NONE;
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom());
+                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom(), card);
 
         // Reserve: the repeat count and one step. Given back if anything fails.
         if (hop.stepMode().mode().enforces() && state.firstEnforcedUse()) {
@@ -735,13 +766,13 @@ public class IntentFactsService {
             // yet: refused like a stored stop, before anything is reserved (M1).
             return invalid(hop, TaskCheck.Result.STOPPED.name(), stoppedReason(state.stopCode()), ref.id());
         }
-        if (state.isSuperseded() && !exactApproved) {
+        if (state.isSuperseded() && !exactApproved && !replay) {
             // Build order step 72: ended in this gateway by the person's newer message while the store may not show it
             // (it couldn't be written): refused like a stored end, before anything is reserved.
             return invalid(hop, TaskCheck.Result.SUPERSEDED.name(), statusReason(TaskCheck.Result.SUPERSEDED),
                     ref.id());
         }
-        if (!exactApproved && movedOn(hop, root, tenant, ref.id(), checkedAt)) {
+        if (!exactApproved && !replay && movedOn(hop, root, tenant, ref.id(), checkedAt)) {
             // Build order step 73: the agent was handed a newer live request of the same person, so it can't pick this
             // one for its step. The request itself goes on; only this agent's older token is refused.
             return invalid(hop, TaskCheck.Result.AGENT_MOVED_ON.name(), statusReason(TaskCheck.Result.AGENT_MOVED_ON),
@@ -773,10 +804,12 @@ public class IntentFactsService {
             Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, loopCount, step, allowance,
                     open, fallback, words);
             hop.setIntentReservation(reservation);
+            // Build order step 89: the one change or send the approved card allows, taken when the step is sent.
+            hop.setApprovedChangeCard(reading.byCard() ? card.id() : null);
             if (preview != null) {
                 hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
                         state, reading, loopCount, step, allowance, open, fallback, named, words, kinds, limits,
-                        answers));
+                        answers, card));
             }
             return facts;
         } catch (RuntimeException e) {
@@ -797,13 +830,13 @@ public class IntentFactsService {
                         MessageScanner.Result carried, Clause.Mood mood, boolean pastedValue,
                         List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
                         List<String> unasked, FreeText freeText, boolean handoverAsk,
-                        MessageScanner.Retypes retypes) {
+                        MessageScanner.Retypes retypes, boolean byCard) {
     }
 
     private Reading reading(Hop hop, ActChain chain, String inputSchema, ToolLabel label, boolean toolChanged,
                       boolean readByKind, TaskSpec spec, TaskEnvelope envelope, boolean fallback,
                       Map<String, String> named, BooleanSupplier marked, Wording words, DoorKinds kinds,
-                      AddAnswers answers, int addLimit) {
+                      AddAnswers answers, int addLimit, HoldService.ApprovedCard card) {
         CapabilityType type = hop.capabilityType();
         boolean broken = label != null && labelBroken(label, inputSchema);
         boolean unlabelled = label == null || broken;
@@ -850,11 +883,26 @@ public class IntentFactsService {
         // broken label's value checks can't be trusted, and a handover is otherwise refused whatever its values.
         OffTask ruled = label != null && effect != null && !broken
                 ? ruledOut(effect, label, hop.arguments(), called, spec, words, kinds) : OffTask.ON;
+        // Build order step 89: a reviewed tool's change or send caused by work the person approved on a card (the other
+        // agent's own steps, after they approved work handed to it) may use, besides the request's values, the ones
+        // they typed again on that card; a read uses only the request's. Every value it carries that the request
+        // lacks must be one of those. When it carries one of them, it is the card's change or send: the card's yes
+        // stands for the person's, it isn't asked about again, and the card allows one in all, taken when it is sent.
+        // Any other change or send would need a yes no one can give now, so it is refused.
+        boolean replayChange = card != null && type == CapabilityType.TOOL && label != null && !broken
+                && (changes || sends);
         OffTask off = ruled.off() ? ruled
                 : label != null && effect != null && !broken && !handover
-                ? offTask(effect, label, hop.arguments(), called, named, spec, envelope, fallback, words, kinds, answers,
-                addLimit)
+                ? offTask(effect, label, hop.arguments(), called, replayChange ? withCard(named, called, card, kinds)
+                : named, spec, envelope, fallback, words, kinds, answers, addLimit, replayChange ? card : null)
                 : OffTask.ON;
+        MessageScanner.Retypes own = replayChange && !off.off() ? messageScanner.retypes(hop.arguments(), kinds,
+                requestValues(spec, envelope, kinds)) : MessageScanner.Retypes.NONE;
+        if (replayChange && !off.off() && !onCard(own, card)) {
+            off = OffTask.off(words.reason(ReasonCode.NOT_ON_APPROVED_CARD));
+        }
+        boolean byCard = replayChange && !off.off() && !off.earlier()
+                && (!own.values().isEmpty() || anyInputOnCard(hop.arguments(), card, kinds));
 
         // Only an unreviewed tool's inputs are scanned, so labelled steps pay nothing. Build order step 87: what it
         // would pass on is typed again on its card, every value of it; inputs too large or too deeply encoded to check,
@@ -884,6 +932,12 @@ public class IntentFactsService {
         if (rolesApply) {
             java.util.TreeSet<String> all = new java.util.TreeSet<>(label.uncovered(hop.arguments(), scopes));
             all.addAll(unasked);
+            if (byCard) {
+                // Build order step 89: an input no check reads, holding a value the person typed again on the card
+                // (an account a refund goes to, say), is the card's.
+                all.removeIf(input -> inputOnCard(hop.arguments(), input, card, kinds, false));
+                outsideScope = outsideScope.stream().filter(all::contains).toList();
+            }
             uncovered = List.copyOf(all);
         }
         List<String> notAllowed = rolesApply ? label.notAllowed(hop.arguments()) : List.of();
@@ -893,14 +947,162 @@ public class IntentFactsService {
         // person; so does, in a request that changes something, an amount of money the request doesn't allow.
         // A send's message is left alone: every send waits for the person's yes, and who it goes to is checked against
         // the request; what a report says (its links, its amounts) is what the person asked to be sent.
-        FreeText freeText = rolesApply && !sends ? freeText(label, hop.arguments(), spec, envelope, kinds)
+        // A change the approved card covers had every input read against the request and the card already.
+        FreeText freeText = rolesApply && !sends && !byCard ? freeText(label, hop.arguments(), spec, envelope, kinds)
                 : FreeText.NONE;
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
-                sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ,
-                changes && spec.mode() == TaskMode.WRITE, sends, scan, unlabelledValue,
+                sends && !spec.sendAsked(), changes && spec.mode() == TaskMode.READ && !byCard,
+                changes && spec.mode() == TaskMode.WRITE && !byCard, sends && !byCard, scan, unlabelledValue,
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
-                notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed);
+                notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed, byCard);
+    }
+
+    /**
+     * Build order step 89: the values a request names, with each value of a step's targets the request doesn't name but
+     * the person typed again on the approved card, for a change or a send that card's run caused. A value that isn't
+     * of the door's kind for targets can't have been typed again.
+     */
+    private Map<String, String> withCard(Map<String, String> named, Map<String, String> called,
+                                         HoldService.ApprovedCard card, DoorKinds kinds) {
+        HoldService cards = holdService;
+        Optional<ValueKind> target = kinds.of(DoorKinds.TARGET);
+        if (cards == null || card == null || !card.hasTypedValues() || target.isEmpty()) {
+            return named;
+        }
+        Map<String, String> out = new LinkedHashMap<>(named);
+        for (Map.Entry<String, String> e : called.entrySet()) {
+            if (!out.containsKey(e.getKey()) && e.getValue() != null && !e.getKey().startsWith(NOT_OF_KIND)
+                    && cards.typedOnCard(card, MessageScanner.KIND_PREFIX + target.get().key(), e.getKey())) {
+                out.put(e.getKey(), e.getValue());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Build order step 89: whether every value a step carries that its request lacks, read as a handover's message is
+     * for its card, is one the person typed again on the approved card. Values that can't all be read for sure, or
+     * inputs that can't be checked, aren't.
+     */
+    private boolean onCard(MessageScanner.Retypes own, HoldService.ApprovedCard card) {
+        if (own == null || !own.typable()) {
+            return false;
+        }
+        HoldService cards = holdService;
+        for (MessageScanner.Retype v : own.values()) {
+            if (cards == null || !cards.typedOnCard(card, v.kind(), v.key())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Build order step 89: whether one input of a step holds one value the person typed again on the approved card,
+     * read as the card's message was read: an amount of money (with its currency, or a number under an input named for
+     * money, in the currency the inputs beside it name), an address, an account or a value of one of the door's own
+     * kinds. A number under any other input isn't an amount, so a count is never taken for an amount typed on the card.
+     *
+     * @param money only an amount of money counts, under an input named for money: an amount typed on the card never
+     *              stands for a count (how many of something), whichever way it is written
+     */
+    private boolean inputOnCard(Map<String, Object> args, String input, HoldService.ApprovedCard card, DoorKinds kinds,
+                                boolean money) {
+        HoldService cards = holdService;
+        Object value = args == null || input == null ? null : args.get(input);
+        if (cards == null || card == null || value == null || value instanceof Map<?, ?>
+                || value instanceof Collection<?> || value instanceof Object[]) {
+            return false;
+        }
+        MessageScanner.Retypes read = messageScanner.inputRetypes(args, input, kinds);
+        if (!read.typable() || read.values().size() != 1) {
+            return false;
+        }
+        MessageScanner.Retype v = read.values().get(0);
+        return (!money || v.kind().startsWith(MessageScanner.AMOUNT_KIND + ":") && moneyInput(input))
+                && cards.typedOnCard(card, v.kind(), v.key());
+    }
+
+    /** Build order step 89: whether an input's name says it holds an amount of money ("amount", "refund_total"). */
+    private static boolean moneyInput(String input) {
+        return ValueShapes.hints(TextForms.normalise(input)).contains(ValueShapes.NameHint.MONEY);
+    }
+
+    /** Build order step 89: whether any input of a step holds one value the person typed again on the approved card. */
+    private boolean anyInputOnCard(Map<String, Object> args, HoldService.ApprovedCard card, DoorKinds kinds) {
+        if (args != null) {
+            for (String input : args.keySet()) {
+                if (inputOnCard(args, input, card, kinds, false)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Build order step 89: whether a change an approved card's run caused uses only what the request and the card give:
+     * the way it goes is the one a part of the request holding its values asks for; its size is that part's, or an
+     * amount of money the person typed again on the card; each new value it sets is the one that part asks for, or a
+     * value typed again on the card. A way and a count are never typed on a card, so a change going another way, or by
+     * another count, than the request asks for is refused.
+     */
+    private OffTask cardFits(ToolLabel label, Map<String, Object> args, Map<String, String> mine, TaskSpec spec,
+                             Wording words, DoorKinds kinds, HoldService.ApprovedCard card, OffTask fits) {
+        List<Clause> parts = new ArrayList<>();
+        for (Clause part : doParts(spec, Clause.Effect.CHANGE)) {
+            if (holds(part, mine, kinds)) {
+                parts.add(part);
+            }
+        }
+        parts.add(null); // no part of the request: the card's values alone
+        for (Clause part : parts) {
+            if (fitsWithCard(part, label, args, mine, kinds, card)) {
+                return fits;
+            }
+        }
+        return OffTask.off(words.reason(ReasonCode.NOT_ON_APPROVED_CARD));
+    }
+
+    /** Build order step 89: whether a change fits one part of the request (null for none) together with the card. */
+    private boolean fitsWithCard(Clause part, ToolLabel label, Map<String, Object> args, Map<String, String> mine,
+                                 DoorKinds kinds, HoldService.ApprovedCard card) {
+        if (label.sideArg() != null && args.get(label.sideArg()) != null) {
+            String want = part != null && part.direction() != null ? part.direction().value() : null;
+            Optional<String> way = notOnePlainValue(args, label.sideArg()) ? Optional.empty() : label.action(args);
+            if (want == null || way.isEmpty() || !way.get().equalsIgnoreCase(want)) {
+                return false;
+            }
+        }
+        if (label.quantityArg() != null && args.get(label.quantityArg()) != null) {
+            String want = part != null && part.quantity() != null ? part.quantity().value() : null;
+            Optional<String> size = notOnePlainValue(args, label.quantityArg()) ? Optional.empty()
+                    : label.quantity(args);
+            boolean asked = want != null && size.isPresent() && kinds.same(DoorKinds.QUANTITY, size.get(), want);
+            if (!asked && !inputOnCard(args, label.quantityArg(), card, kinds, true)) {
+                return false;
+            }
+        }
+        if (!label.readsWithTarget(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.NEW_VALUE)) {
+            return true;
+        }
+        for (String input : label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.NEW_VALUE)) {
+            if (args.get(input) == null || inputOnCard(args, input, card, kinds, false)) {
+                continue;
+            }
+            Optional<String> given = ToolLabel.plainValue(args, input);
+            if (part == null || mine.isEmpty() || given.isEmpty()) {
+                return false;
+            }
+            for (String key : mine.keySet()) {
+                Clause.NewValue asked = newValueFor(part, key, kinds);
+                if (asked == null || !kinds.same(DoorKinds.NEW_VALUE, asked.value(), given.get())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
@@ -1163,12 +1365,13 @@ public class IntentFactsService {
                                       String inputSchema, UUID taskId, TaskSpec spec, TaskEnvelope envelope,
                                       TaskState state, Reading real, int loopCount, int step, long allowance,
                                       boolean open, boolean fallback, Map<String, String> named, Wording words,
-                                      DoorKinds kinds, DoorLimits limits, AddAnswers answers) {
+                                      DoorKinds kinds, DoorLimits limits, AddAnswers answers,
+                                      HoldService.ApprovedCard card) {
         try {
             TrustMarks m = marks;
             Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, fallback,
                     named, () -> m != null && m.gatewayOnly(tenant, preview.protocol(), preview.owner()), words,
-                    kinds, answers, limits.openRoom());
+                    kinds, answers, limits.openRoom(), card);
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
             return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, loops, step, allowance, open,
                     fallback, words));
@@ -1206,7 +1409,8 @@ public class IntentFactsService {
         Wording words = wordsFor(tenant, envelope);
         // A test run is the request's first step: nobody has answered anything about values to add yet.
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, AddAnswers.NONE, limits.openRoom());
+                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, AddAnswers.NONE, limits.openRoom(),
+                null);
         TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, 1, 1,
                 limits.allowance(namedCount(spec, kinds), 0), open, fallback, words);
@@ -1281,9 +1485,14 @@ public class IntentFactsService {
         return out;
     }
 
+    /**
+     * @param card the approved card whose run caused this step, for a change or a send (build order step 89); null
+     *             otherwise
+     */
     private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Map<String, String> called,
                             Map<String, String> named, TaskSpec spec, TaskEnvelope envelope, boolean fallback,
-                            Wording words, DoorKinds kinds, AddAnswers answers, int addLimit) {
+                            Wording words, DoorKinds kinds, AddAnswers answers, int addLimit,
+                            HoldService.ApprovedCard card) {
         Map<String, String> unnamed = new LinkedHashMap<>(called);
         unnamed.keySet().removeAll(named.keySet());
         // Build order step 75: values the person named only in an earlier message of the conversation. A change or a
@@ -1346,9 +1555,10 @@ public class IntentFactsService {
                     return OffTask.off(unnamedReason(effect, unnamed, named, words));
                 }
                 // Build order step 84: the change must fit one part of the request, its targets, way, size and new
-                // value all from that part.
-                return changeFits(label, args, mine(called, named), spec, words, kinds,
-                        fromEarlier ? OffTask.EARLIER : OffTask.ON);
+                // value all from that part. Build order step 89: or, caused by an approved card's run, the card.
+                OffTask fits = fromEarlier ? OffTask.EARLIER : OffTask.ON;
+                return card != null ? cardFits(label, args, mine(called, named), spec, words, kinds, card, fits)
+                        : changeFits(label, args, mine(called, named), spec, words, kinds, fits);
             }
             case SEND -> {
                 if (label.recipientArg() == null) {

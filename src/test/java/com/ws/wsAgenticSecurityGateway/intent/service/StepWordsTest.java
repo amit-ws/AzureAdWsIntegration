@@ -231,6 +231,23 @@ class StepWordsTest {
     }
 
     @Test
+    @DisplayName("build order step 89: a second change under one approved card, and a step beyond the approved work "
+            + "that can't ask, are not run, keep the card's reference, and read the same under the finance pack")
+    void approvedRunOutcomes() {
+        for (Wording w : List.of(Wording.NEUTRAL, FinanceWording.get())) {
+            StepWords.Outcome made = StepWords.held(new HoldOutcome(HoldOutcome.Result.APPROVED_CHANGE_MADE, HOLD,
+                    false, "detail"), CapabilityType.TOOL, w);
+            assertThat(made).isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.APPROVED_CHANGE_MADE,
+                    "the change you approved was already made once", HOLD));
+            StepWords.Outcome noAsk = StepWords.held(new HoldOutcome(HoldOutcome.Result.APPROVED_RUN_NO_ASK, HOLD,
+                    false, "detail"), CapabilityType.SKILL, w);
+            assertThat(noAsk).isEqualTo(outcome(TaskStep.Status.NOT_RUN, ReasonCode.APPROVED_RUN_NO_ASK,
+                    "it goes beyond the work you approved, which can't ask you again", HOLD));
+        }
+        assertThat(new HoldOutcome(HoldOutcome.Result.APPROVED_RUN_NO_ASK, HOLD, false, "d").waiting()).isFalse();
+    }
+
+    @Test
     @DisplayName("step 52: a door with the finance pack reads its hold words exactly as before")
     void financeHoldWords() {
         Wording finance = FinanceWording.get();

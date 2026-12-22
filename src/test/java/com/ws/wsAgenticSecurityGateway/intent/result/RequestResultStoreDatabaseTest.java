@@ -38,6 +38,9 @@ class RequestResultStoreDatabaseTest {
     @Autowired
     private JdbcTemplate jdbc;
 
+    @Autowired
+    private com.ws.wsAgenticSecurityGateway.intent.IntentProperties properties;
+
     private final String tenant = "throwaway-results-" + UUID.randomUUID();
 
     private static Instant now() {
@@ -94,6 +97,35 @@ class RequestResultStoreDatabaseTest {
         assertThat(store.window(task, tenant, at.plusSeconds(6)).orElseThrow().served()).isEqualTo(1);
         assertThat(jdbc.queryForObject("select served_run_id is not null from ws_agentic_security"
                 + ".intent_request_result where id = ?", Boolean.class, hold)).isTrue();
+    }
+
+    private long rowsOf(UUID hold) {
+        return jdbc.queryForObject("select count(*) from ws_agentic_security.intent_request_result where id = ?",
+                Long.class, hold);
+    }
+
+    @Test
+    @DisplayName("Build order step 89: the regular clean-up, as it runs on a gateway, deletes the results whose time is "
+            + "up and keeps the others")
+    void regularCleanUp() {
+        Instant at = now();
+        UUID task = UUID.randomUUID();
+        UUID ended = UUID.randomUUID();
+        UUID kept = UUID.randomUUID();
+        Instant expiry = at.minus(properties.getResultKeep()).minus(Duration.ofMinutes(1)); // kept until a minute ago
+        assertThat(store.keep(ended, task, tenant, RequestResultStore.DONE, expiry, answer("a"), false, null, expiry))
+                .isTrue();
+        assertThat(store.keep(kept, task, tenant, RequestResultStore.DONE, at.plusSeconds(600), answer("b"), false,
+                null, at)).isTrue();
+        boolean jobs = properties.isBackgroundJobs();
+        properties.setBackgroundJobs(true); // this test run turns the background jobs off; a gateway runs them
+        try {
+            store.sweep();
+        } finally {
+            properties.setBackgroundJobs(jobs);
+        }
+        assertThat(rowsOf(ended)).as("its time was up").isZero();
+        assertThat(rowsOf(kept)).as("still kept").isEqualTo(1L);
     }
 
     @Test

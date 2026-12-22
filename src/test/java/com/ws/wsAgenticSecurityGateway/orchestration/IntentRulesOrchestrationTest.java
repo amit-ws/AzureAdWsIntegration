@@ -609,6 +609,61 @@ class IntentRulesOrchestrationTest {
         verify(mcpClientService, never()).callToolResult(any(), any(), any(), any(), any(), any());
     }
 
+    /** Build order step 89: a card of work handed on, approved and running. */
+    private java.util.UUID runningCard(FakeHoldStore store) {
+        java.util.UUID card = java.util.UUID.randomUUID();
+        store.rows.put(card, new com.ws.wsAgenticSecurityGateway.intent.model.StoredHold(card,
+                com.ws.wsAgenticSecurityGateway.intent.model.HoldKind.CALL,
+                com.ws.wsAgenticSecurityGateway.intent.model.HoldCard.HANDOVER,
+                com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus.EXECUTING, TASK_ID, "call-mac",
+                "fundamentals.earnings", TENANT, Instant.now().plusSeconds(600), null));
+        return card;
+    }
+
+    @Test
+    @DisplayName("build order step 89: a step the approved card covers takes the card's one use as it is sent; a second "
+            + "one isn't sent, the agent and the step list say why, and the refusal is recorded")
+    void approvedChangeMadeOnce() throws Exception {
+        start(true);
+        FakeHoldStore store = holds();
+        java.util.UUID card = runningCard(store);
+        java.util.concurrent.atomic.AtomicReference<java.util.UUID> covered = new java.util.concurrent.atomic
+                .AtomicReference<>(card);
+        when(hopTokenMinter.mintForHop(any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt()))
+                .thenAnswer(inv -> {
+                    ((Hop) inv.getArgument(0)).setApprovedChangeCard(covered.get()); // as the facts mark it
+                    return null;
+                });
+        assertThat(quote("TSLA").isError()).as("the card's one change").isFalse();
+        assertThat(store.changesMade).containsExactly(card);
+
+        McpSchema.CallToolResult second = quote("TSLA");
+        assertThat(second.isError()).isTrue();
+        assertThat(text(second)).contains("The change the person approved was already made once, so this step was "
+                + "not run.").doesNotContain("intent-");
+        verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+        verify(auditService).auditOrchestrationError(any(), any(), eq(SERVER), eq(QUOTE),
+                eq(com.ws.wsAgenticSecurityGateway.audit.error.GatewayErrorCode.PDP_DENIED),
+                eq("The change the person approved was already made once, so this step was not run."), any(), any(),
+                any(), org.mockito.ArgumentMatchers.anyInt());
+        assertThat(steps()).extracting(s -> s.status().name() + ":" + s.reason()).last()
+                .isEqualTo("NOT_RUN:the change you approved was already made once");
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<java.util.Map<String, Object>> refused = org.mockito.ArgumentCaptor.forClass(
+                java.util.Map.class);
+        verify(auditService).auditIntentHold(
+                eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType.INTENT_HOLD_REFUSED), eq(TENANT),
+                any(), any(), any(), any(), eq(QUOTE), eq("TOOL"), any(), any(), any(), refused.capture(), any(),
+                any(), any(), any());
+        assertThat(refused.getValue()).as("the run's report says why, naming the card")
+                .containsEntry("outcome", "APPROVED_CHANGE_MADE").containsEntry("holdId", card.toString());
+
+        store.failChangeMade = new IllegalStateException("db down");
+        covered.set(runningCard(store));
+        assertThat(quote("TSLA").isError()).as("its use can't be recorded: not sent").isTrue();
+        verify(mcpClientService, times(1)).callToolResult(any(), eq(SERVER), any(), any(), any(), any());
+    }
+
     @Test
     @DisplayName("M1 D20: outside On the check doesn't apply: Watch only and Off send the step as before")
     void stopAfterTheDecisionOutsideOn() throws Exception {
@@ -1259,6 +1314,93 @@ class IntentRulesOrchestrationTest {
         assertThat(store.created.get(0).retypes()).isEmpty();
         assertThat(r.waitingOn()).isNotNull();
         assertThat(r.waitingMessage()).contains("Held for the person's approval").doesNotContain("intent-");
+        verify(agents, never()).invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    /**
+     * Build order step 89: work handed over that the person approved and that ran: held on its card, then DONE, the
+     * other agent's reply kept for it and handed over once, and the next turn marked as finishing the request.
+     * Returns the reply.
+     */
+    private com.fasterxml.jackson.databind.JsonNode approvedHandoverRan(FakeHoldStore store, Map<String, Object> work) {
+        unreviewedSkill("billing.refund");
+        assertThat(hopOrchestrator.handle(new Hop(CapabilityType.SKILL, "billing.refund", work, null,
+                RequestContext.empty())).summary()).startsWith("[-33020]");
+        UUID holdId = store.rows.keySet().iterator().next();
+        store.set(holdId, com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus.DONE, null); // approved, and it ran
+
+        com.fasterxml.jackson.databind.node.ObjectNode reply = new com.fasterxml.jackson.databind.ObjectMapper()
+                .createObjectNode().put("kind", "message").put("messageId", "m-1").put("role", "agent");
+        reply.putArray("parts").addObject().put("kind", "text").put("text", "Refund RF-1 accepted");
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer.ofSkill(reply);
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        when(results.serveOnce(eq(holdId), eq(TASK_ID), eq(TENANT), any(), any())).thenAnswer(i -> once.compareAndSet(
+                false, true) ? Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served(
+                holdId, "DONE", kept)) : Optional.empty());
+        holdService.setResultStore(results);
+        FrontDoorTaskBinder finishing = mock(FrontDoorTaskBinder.class);
+        org.mockito.Mockito.doAnswer(inv -> {
+            Hop h = inv.getArgument(0);
+            h.setTaskRef(new TaskRef(TASK_ID, TASK_S256));
+            h.markFinishes(TASK_ID);
+            return null;
+        }).when(finishing).bind(any(), any(), any());
+        hopOrchestrator.setFrontDoorTaskBinder(finishing);
+        return reply;
+    }
+
+    @Test
+    @DisplayName("build order step 89: finishing the answer, work the person approved handing over and that ran, handed "
+            + "over again by the same agent, gets the other agent's kept reply, once: no second card, nothing sent to "
+            + "that agent again")
+    void finishingServesTheApprovedHandover() {
+        start(true, true);
+        FakeHoldStore store = holds();
+        Map<String, Object> work = Map.of("input", "refund the last charge");
+        com.fasterxml.jackson.databind.JsonNode reply = approvedHandoverRan(store, work);
+
+        CapabilityResult served = hopOrchestrator.handle(new Hop(CapabilityType.SKILL, "billing.refund", work, null,
+                RequestContext.empty()));
+        assertThat(served.error()).isFalse();
+        assertThat(served.downstreamFailed()).isFalse();
+        assertThat(served.payload()).isEqualTo(reply);
+        assertThat(served.fullText()).contains("Refund RF-1 accepted");
+        assertThat(store.created).as("no second card").hasSize(1);
+        verify(agents, never()).invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(auditService).auditIntentHold(eq(com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType
+                .INTENT_HOLD_SERVED), eq(TENANT), any(), any(), any(), any(), eq("billing.refund"), any(), any(),
+                any(), eq(null), any(), any(), any(), any(), any());
+
+        CapabilityResult again = hopOrchestrator.handle(new Hop(CapabilityType.SKILL, "billing.refund", work, null,
+                RequestContext.empty()));
+        assertThat(again.summary()).as("only once").startsWith("[-33003]");
+        verify(agents, never()).invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    @DisplayName("build order step 89: the same when the handover would now be allowed without asking (its skill was "
+            + "reviewed since): it goes only through the card it already had, so the agent gets the kept reply once "
+            + "and nothing is sent")
+    void finishingServesTheApprovedHandoverOnceAllowed() {
+        start(true, true);
+        FakeHoldStore store = holds();
+        Map<String, Object> work = Map.of("input", "refund the last charge");
+        com.fasterxml.jackson.databind.JsonNode reply = approvedHandoverRan(store, work);
+        labelStore.put("billing", "refund", new ToolLabel(CapabilityType.SKILL, "billing.refund", ToolEffect.READ,
+                null, false, null, null, null, true, "t")); // reviewed since: it only reads
+
+        CapabilityResult served = hopOrchestrator.handle(new Hop(CapabilityType.SKILL, "billing.refund", work, null,
+                RequestContext.empty()));
+        assertThat(served.error()).isFalse();
+        assertThat(served.payload()).isEqualTo(reply);
+        assertThat(store.created).as("no second card").hasSize(1);
+        CapabilityResult again = hopOrchestrator.handle(new Hop(CapabilityType.SKILL, "billing.refund", work, null,
+                RequestContext.empty()));
+        assertThat(again.error()).as("only once").isTrue();
+        assertThat(again.summary()).startsWith("[-33003]");
         verify(agents, never()).invokeSkill(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyInt());
     }
 

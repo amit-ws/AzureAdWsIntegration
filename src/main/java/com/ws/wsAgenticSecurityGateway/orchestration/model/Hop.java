@@ -10,6 +10,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -308,6 +309,53 @@ public final class Hop {
     public boolean exactApprovedAction() { return exactApprovedAction; }
 
     public void markExactApprovedAction() { this.exactApprovedAction = true; }
+
+    /**
+     * Build order step 89: the fingerprint of the exact call the person approved on this run's card, set by the
+     * approval that runs it; with the claim it becomes the approval this run's token carries.
+     */
+    private volatile String approvedCallMac;
+
+    /**
+     * Build order step 89: the approval this hop's tokens seal (the card, the approved call's fingerprint and when the
+     * approved run ends). Set on an approved run once its card is claimed, or carried in on the caller's token when
+     * this step was caused by one; every token minted for the hop carries it, and ends no later than the run does.
+     */
+    private volatile ApprovalClaim.Value approval;
+
+    /** Whether {@link #approval()} came in on the caller's token: this step was caused by an approved run. */
+    private volatile boolean approvalCarried;
+
+    public String approvedCallMac() { return approvedCallMac; }
+
+    public void setApprovedCallMac(String approvedCallMac) { this.approvedCallMac = approvedCallMac; }
+
+    public ApprovalClaim.Value approval() { return approval; }
+
+    /** Whether this step was caused by an approved run, whose approval its caller's token carried. */
+    public boolean approvalCarried() { return approvalCarried && approval != null; }
+
+    /** Set on an approved run once its card is claimed. */
+    public void setApproval(ApprovalClaim.Value approval) {
+        this.approval = approval;
+        this.approvalCarried = false;
+    }
+
+    /** Set when the caller's token, one the gateway issued, carried an approval. */
+    public void setCarriedApproval(ApprovalClaim.Value approval) {
+        this.approval = approval;
+        this.approvalCarried = approval != null;
+    }
+
+    /**
+     * Build order step 89: the approved card whose one change or send this step makes, when its checks found it covered
+     * by that card; taken as the step is sent. Null for every other step.
+     */
+    private volatile UUID approvedChangeCard;
+
+    public UUID approvedChangeCard() { return approvedChangeCard; }
+
+    public void setApprovedChangeCard(UUID approvedChangeCard) { this.approvedChangeCard = approvedChangeCard; }
 
     /** Whether the call failed before anything left the gateway, although it was handed on (piece 13). */
     public boolean notSentAfterAll() { return notSentAfterAll; }

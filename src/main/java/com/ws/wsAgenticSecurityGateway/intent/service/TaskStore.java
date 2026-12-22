@@ -340,11 +340,18 @@ public class TaskStore implements TaskKeyIds {
     public enum Use {
         STEP,
         APPROVED_RUN,
-        APPROVED_EXACT_ACTION;
+        APPROVED_EXACT_ACTION,
+        /**
+         * Build order step 89: a step an approved run caused (the other agent's own steps, after the person
+         * approved work handed to it). It may use the request until that run ends, the {@code usableUntil} it is
+         * checked with, whether or not the request's own lifetime has passed, and never after; a request the
+         * person's newer message ended still allows it, as it allows the approved run itself.
+         */
+        REPLAYED_STEP;
 
-        /** Whether the person approved this use on a card. */
+        /** Whether the person approved this use on a card: its own expiry is then checked by the card. */
         public boolean approved() {
-            return this != STEP;
+            return this == APPROVED_RUN || this == APPROVED_EXACT_ACTION;
         }
     }
 
@@ -453,17 +460,28 @@ public class TaskStore implements TaskKeyIds {
         if (tenant == null || !tenant.equals(env.tenant())) {
             return new TaskCheck(TaskCheck.Result.WRONG_TENANT, task);
         }
-        if (SUPERSEDED.equals(row.getStatus())) {
+        boolean superseded = SUPERSEDED.equals(row.getStatus());
+        if (superseded) {
             // Build order step 72: a newer message ended it. Only an exact action the person approves on one of its
-            // cards still runs (bounded by that card's own sealed expiry, as for any approved run).
-            if (u != Use.APPROVED_EXACT_ACTION) {
+            // cards still runs (bounded by that card's own sealed expiry, as for any approved run), and since build
+            // order step 89 the steps that run causes, within its window (below).
+            if (u == Use.APPROVED_EXACT_ACTION) {
+                return new TaskCheck(TaskCheck.Result.VALID, task);
+            }
+            if (u != Use.REPLAYED_STEP) {
                 return new TaskCheck(TaskCheck.Result.SUPERSEDED, task);
             }
-            return new TaskCheck(TaskCheck.Result.VALID, task);
-        }
-        if (!ACTIVE.equals(row.getStatus())) {
+        } else if (!ACTIVE.equals(row.getStatus())) {
             return new TaskCheck(REVOKED.equals(row.getStatus())
                     ? TaskCheck.Result.REVOKED : TaskCheck.Result.STOPPED, task);
+        }
+        if (u == Use.REPLAYED_STEP) {
+            // Build order step 89: checked against the approved run's window, not the request's own lifetime. With no
+            // window there is nothing it may use.
+            if (usableUntil == null || now.getEpochSecond() >= usableUntil.getEpochSecond()) {
+                return new TaskCheck(TaskCheck.Result.EXPIRED, task);
+            }
+            return new TaskCheck(TaskCheck.Result.VALID, task);
         }
         long until = usableUntil != null ? Math.max(env.exp(), usableUntil.getEpochSecond()) : env.exp();
         if (!u.approved() && now.getEpochSecond() >= until) {

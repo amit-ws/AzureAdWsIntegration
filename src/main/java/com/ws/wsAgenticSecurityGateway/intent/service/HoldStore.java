@@ -539,6 +539,24 @@ public class HoldStore {
         }
     }
 
+    /**
+     * Build order step 89: the one change or send work the person approved on a card may cause, made by a step its run
+     * caused. True for the one step that may make it; false once it was made, for a card whose run wasn't claimed, or
+     * when it can't be recorded (then no step may make it). Never throws.
+     */
+    public boolean useCardValues(UUID holdId, Instant now) {
+        if (holdId == null || now == null) {
+            return false;
+        }
+        try {
+            return repository.markCardValuesUsed(holdId, utc(now.getEpochSecond())) == 1;
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: the change approved on hold {} couldn't be recorded as made ({}); not made", holdId,
+                    e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
     /** The held call's exact arguments (canonical JSON), only for a verified hold and only if intact. */
     public Optional<String> argsJson(HoldCheck check) {
         return decrypted(check, true);

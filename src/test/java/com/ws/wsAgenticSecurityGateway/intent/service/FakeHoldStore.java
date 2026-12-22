@@ -87,7 +87,38 @@ public class FakeHoldStore extends HoldStore {
         } else if (h.hasCall() && h.argsJson() != null) {
             callArgs.put(id, h.argsJson()); // the exact call, as the real store keeps it encrypted (step 72 reads it)
         }
+        // The values to type again, as the real store keeps only a keyed fingerprint of each (build order step 87).
+        typedKeys.put(id, h.retypes().stream().map(t -> t.key()).toList());
         return new Created(s, true);
+    }
+
+    /** Each hold's values to type again, in their places: the real store keeps a keyed fingerprint of each. */
+    private final Map<UUID, List<String>> typedKeys = new ConcurrentHashMap<>();
+    /** Build order step 89: the cards whose one change or send was made, as the real store records the time. */
+    public final Set<UUID> changesMade = ConcurrentHashMap.newKeySet();
+    /** Build order step 89: when set, recording that a card's change was made fails, as a lost database would. */
+    public volatile RuntimeException failChangeMade;
+
+    @Override
+    public boolean retypeMatches(HoldCheck check, int place, String key) {
+        if (check == null || !check.isValid() || check.hold() == null || key == null || key.isEmpty()) {
+            return false;
+        }
+        List<String> kept = typedKeys.getOrDefault(check.hold().id(), List.of());
+        return place >= 0 && place < kept.size() && kept.get(place).equals(key);
+    }
+
+    @Override
+    public synchronized boolean useCardValues(UUID holdId, Instant now) {
+        if (failChangeMade != null) {
+            return false; // the real store logs it and answers false: nothing may make the change
+        }
+        StoredHold r = holdId == null ? null : rows.get(holdId);
+        if (r == null || r.status() == null
+                || r.status() != HoldStatus.EXECUTING && !r.status().isRunResult()) {
+            return false;
+        }
+        return changesMade.add(holdId);
     }
 
     // ── Values to add (build order step 69): the real store's rules, without the sealing ────────────────

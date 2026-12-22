@@ -104,6 +104,18 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
     int markFinished(@Param("id") UUID id, @Param("status") String status, @Param("reason") String reason,
                      @Param("at") LocalDateTime at);
 
+    /**
+     * Build order step 89: the one change or send work the person approved on a card may cause, made by a step its run
+     * caused: only once, and only for a card whose run was claimed (running, or finished however it went). 1 for the
+     * one step that makes it.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.cardValuesUsedAt = :at, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.cardValuesUsedAt IS NULL "
+            + "AND h.status IN ('EXECUTING', 'DONE', 'FAILED', 'OUTCOME_UNKNOWN')")
+    int markCardValuesUsed(@Param("id") UUID id, @Param("at") LocalDateTime at);
+
     /** PENDING to REJECTED or CANCELLED by the person, only before the verified expiry (piece 9). */
     @Modifying
     @Transactional

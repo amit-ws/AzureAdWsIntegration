@@ -1529,6 +1529,44 @@ class TaskStoreTest {
         }
 
         @Test
+        @DisplayName("build order step 89: a step an approved run caused may use its request until that run ends, "
+                + "past the request's own lifetime and after a newer message ended it, never after; stopped is stopped")
+        void replayedStep() {
+            TaskRef write = store.create(newTask("t89-1", "buy 10 aaa", writeSpec()), NOW); // five minutes
+            Instant until = NOW.plusSeconds(540).plusSeconds(120); // approved at minute 9: two minutes from then
+            Instant minuteTen = NOW.plusSeconds(600);
+            assertThat(store.check(write.id(), write.s256(), "sub-1", IDP, "tenant-a", minuteTen, TaskStore.Use.STEP,
+                    null).result()).as("any other step of the request").isEqualTo(TaskCheck.Result.EXPIRED);
+            assertThat(store.check(write.id(), write.s256(), "sub-1", IDP, "tenant-a", minuteTen,
+                    TaskStore.Use.REPLAYED_STEP, until).result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(store.check(write.id(), write.s256(), "sub-1", IDP, "tenant-a", until,
+                    TaskStore.Use.REPLAYED_STEP, until).result()).as("the run is over").isEqualTo(
+                    TaskCheck.Result.EXPIRED);
+            assertThat(store.check(write.id(), write.s256(), "sub-1", IDP, "tenant-a", NOW,
+                    TaskStore.Use.REPLAYED_STEP, null).result()).as("no run to be timed by")
+                    .isEqualTo(TaskCheck.Result.EXPIRED);
+            // inside the request's own lifetime, the run's end still decides
+            assertThat(store.check(write.id(), write.s256(), "sub-1", IDP, "tenant-a", NOW.plusSeconds(60),
+                    TaskStore.Use.REPLAYED_STEP, NOW.plusSeconds(30)).result()).isEqualTo(TaskCheck.Result.EXPIRED);
+            assertThat(TaskStore.Use.REPLAYED_STEP.approved()).as("its own lifetime is checked").isFalse();
+
+            TaskRef ended = made("t89-2", CHAT, 1L, NOW).ref();
+            assertThat(store.supersede(ended.id(), NOW.plusSeconds(5))).isTrue();
+            assertThat(store.check(ended.id(), ended.s256(), "sub-1", IDP, "tenant-a", NOW.plusSeconds(10),
+                    TaskStore.Use.REPLAYED_STEP, NOW.plusSeconds(100)).result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(store.check(ended.id(), ended.s256(), "sub-1", IDP, "tenant-a", NOW.plusSeconds(100),
+                    TaskStore.Use.REPLAYED_STEP, NOW.plusSeconds(100)).result()).isEqualTo(TaskCheck.Result.EXPIRED);
+
+            TaskRef stopped = made("t89-3", CHAT, 1L, NOW).ref();
+            assertThat(store.stop(stopped.id(), TaskStore.STOP_PERSON, NOW)).isTrue();
+            assertThat(store.check(stopped.id(), stopped.s256(), "sub-1", IDP, "tenant-a", NOW.plusSeconds(10),
+                    TaskStore.Use.REPLAYED_STEP, NOW.plusSeconds(100)).result()).isEqualTo(TaskCheck.Result.STOPPED);
+            assertThat(store.check(write.id(), write.s256(), "sub-2", IDP, "tenant-a", minuteTen,
+                    TaskStore.Use.REPLAYED_STEP, until).result()).as("someone else's request")
+                    .isEqualTo(TaskCheck.Result.WRONG_OWNER);
+        }
+
+        @Test
         @DisplayName("only an active request ends: a stopped one stays stopped, and a status set outside the gateway "
                 + "reads as edited")
         void onlyActive() {

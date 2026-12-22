@@ -14,6 +14,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
@@ -165,6 +166,12 @@ public class HoldService {
     static final String TOO_LARGE = "This action is too large to hold for the person's approval, so it was not run.";
     static final String NOT_HELD = "This action needs a person's approval but couldn't be held for it, so it was not run.";
     static final String NOT_CHECKED = HoldOutcome.notChecked().detail();
+    /**
+     * Build order step 89: a step caused by work the person already approved (the other agent's own steps) can't raise
+     * a card of its own: the approval covered what was on that card, and nothing more.
+     */
+    static final String APPROVED_RUN_NO_ASK = "This step goes beyond the work the person approved, which can't ask "
+            + "them again, so it was not run.";
     /** On, for a call a Watch only step of the same request already sent (M0b): there is no card, so no ref. */
     static final String WATCH_SENT = "This exact action already ran for this request, so it will not run again.";
     static final String STOPPED = "This request was stopped, so this action was not run and won't be.";
@@ -606,6 +613,12 @@ public class HoldService {
         if (refusingFact(f)) {
             return refused(HoldOutcome.Result.DENY_FACT, NOT_HELD);
         }
+        if (hop.approvalCarried()) {
+            // Build order step 89: caused by an approved run; only what its card allowed may happen, so nothing new
+            // is asked.
+            return new HoldOutcome(HoldOutcome.Result.APPROVED_RUN_NO_ASK, hop.approval().ref(), false,
+                    APPROVED_RUN_NO_ASK);
+        }
 
         // Build order step 87: work handed to another agent waits for the person too, its exact message held; and since
         // build order step 88 a prompt and a resource read do, with their exact inputs or address.
@@ -912,12 +925,13 @@ public class HoldService {
      * The agent that asked for it gets its kept answer instead of a second run: only in a turn that finishes this very
      * request, only the agent named in the card's sealed record (engine plan section 12: "the same agent, once"), only
      * while the answer is kept, and only once. Every other case is refused as already handled, as before. Never sends
-     * anything.
+     * anything. Since build order step 89 work handed to another agent too: the agent that handed it over gets the
+     * other agent's reply.
      */
     private Optional<HoldOutcome> serveKept(HoldRequest q, StoredHold h, Instant now) {
         RequestResultStore r = results;
         Hop hop = q != null ? q.hop() : null;
-        if (r == null || hop == null || !keepsAnswer(hop.capabilityType()) || h.taskId() == null
+        if (r == null || hop == null || !keepsApprovedAnswer(hop.capabilityType()) || h.taskId() == null
                 || !h.taskId().equals(hop.finishes())
                 || (h.status() != HoldStatus.DONE && h.status() != HoldStatus.FAILED)) {
             return Optional.empty();
@@ -951,12 +965,21 @@ public class HoldService {
     }
 
     /**
-     * The steps whose approved answer is kept for the agent that asked (build order step 71: a tool call; since build
-     * order step 88 a prompt and a resource read too). Work handed to another agent isn't kept: its answer goes to the
-     * person.
+     * The steps whose answer goes back to the agent that asked (build order step 71: a tool call; since build order
+     * step 88 a prompt and a resource read too), so they are kept with an "Add these?" or "continue?" card and run
+     * once on the person's yes. Work handed to another agent isn't kept with those cards: it runs only from its own.
      */
     static boolean keepsAnswer(CapabilityType type) {
         return type == CapabilityType.TOOL || type == CapabilityType.PROMPT || type == CapabilityType.RESOURCE;
+    }
+
+    /**
+     * Build order step 89: the steps whose approved answer is kept for finishing the answer: those of
+     * {@link #keepsAnswer}, and work handed to another agent, whose reply goes back once to the agent that handed it
+     * over as well as to the person on the card.
+     */
+    static boolean keepsApprovedAnswer(CapabilityType type) {
+        return keepsAnswer(type) || type == CapabilityType.SKILL;
     }
 
     private static HoldOutcome budgetWaiting(StoredHold question, Wording words) {
@@ -1173,6 +1196,97 @@ public class HoldService {
 
     private static boolean isTrue(Map<String, Object> f, String fact) {
         return Boolean.TRUE.equals(f.get(fact));
+    }
+
+    // ── Steps an approved run caused (build order step 89) ─────────────────────────────────────────────────
+
+    /**
+     * Build order step 89: an approved card as the steps its run caused are checked against it (the other agent's own
+     * steps, after the person approved work handed to it).
+     */
+    public static final class ApprovedCard {
+        private final HoldCheck check;
+
+        ApprovedCard(HoldCheck check) {
+            this.check = check;
+        }
+
+        /** The card. */
+        public UUID id() {
+            return check.hold().id();
+        }
+
+        /** Whether the person typed any value again on this card. */
+        public boolean hasTypedValues() {
+            return !check.hold().envelope().retypes().isEmpty();
+        }
+    }
+
+    /**
+     * Build order step 89: the card an approved run's token names, verified: intact, of the same request and tenant,
+     * work handed to another agent, its exact call the one the token names, and claimed for its run (running, or
+     * finished). Empty when anything doesn't check out. Never throws.
+     */
+    public Optional<ApprovedCard> approvedCard(ApprovalClaim.Value approval, UUID taskId, String tenant) {
+        if (approval == null || taskId == null || tenant == null) {
+            return Optional.empty();
+        }
+        try {
+            HoldCheck check = store.verify(approval.ref());
+            StoredHold h = check != null && check.isValid() ? check.hold() : null;
+            HoldEnvelope env = h != null ? h.envelope() : null;
+            boolean claimed = h != null && h.status() != null
+                    && (h.status() == HoldStatus.EXECUTING || h.status().isRunResult());
+            if (env == null || !claimed || !taskId.equals(h.taskId()) || !tenant.equals(env.tenant())
+                    || env.capability() == null || !CapabilityType.SKILL.name().equals(env.capability().type())
+                    || env.call() == null || !HoldKeys.same(env.call().mac(), approval.call())) {
+                log.warn("Intent hold: the approved run a step's token names (hold {}) doesn't check out",
+                        approval.ref());
+                return Optional.empty();
+            }
+            return Optional.of(new ApprovedCard(check));
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: the approved run a step's token names couldn't be checked ({})",
+                    e.getClass().getSimpleName());
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Build order step 89: whether a value, read as it is compared ({@code key}) and of the door's kind {@code kind},
+     * is one the person typed again on the approved card, at any place of that kind. Its fingerprint is made again with
+     * the card's own key; the value itself was never kept. False for anything that doesn't fit. Never throws.
+     */
+    public boolean typedOnCard(ApprovedCard card, String kind, String key) {
+        if (card == null || kind == null || key == null || key.isEmpty()) {
+            return false;
+        }
+        List<HoldEnvelope.Retype> retypes = card.check.hold().envelope().retypes();
+        for (int place = 0; place < retypes.size(); place++) {
+            if (kind.equals(retypes.get(place).kind()) && store.retypeMatches(card.check, place, key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Build order step 89: the one change or send work the person approved on a card may cause, taken as the step is
+     * sent. True for the one step that may make it; false once made, or when its use can't be recorded. Never throws.
+     */
+    public boolean useApprovedChange(UUID cardId, Instant now) {
+        return cardId != null && store.useCardValues(cardId, now);
+    }
+
+    /**
+     * Build order step 89: records a change or send that wasn't sent because the card the person approved for the run
+     * that caused it allows one and it was already made, as a refused step naming that card, so the run's report says
+     * why it wasn't sent. Any other outcome is not recorded here. Never throws.
+     */
+    public void recordApprovedChangeMade(HoldRequest q, HoldOutcome o) {
+        if (q != null && o != null && o.result() == HoldOutcome.Result.APPROVED_CHANGE_MADE) {
+            safeRecord(q, o, null);
+        }
     }
 
     // ── Answers (piece 9) ────────────────────────────────────────────────────────────────────────────────

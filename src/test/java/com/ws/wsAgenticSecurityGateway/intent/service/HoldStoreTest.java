@@ -960,6 +960,23 @@ class HoldStoreTest {
                 any());
     }
 
+    @Test
+    @DisplayName("build order step 89: the change approved on a card is made once: true only when this step recorded "
+            + "it; false once made, with nothing to record, or when it can't be recorded")
+    void cardValuesUsedOnce() {
+        UUID id = UUID.randomUUID();
+        when(repository.markCardValuesUsed(eq(id), any())).thenReturn(1, 0);
+        assertThat(store.useCardValues(id, NOW)).isTrue();
+        assertThat(store.useCardValues(id, NOW)).as("already made").isFalse();
+        verify(repository, times(2)).markCardValuesUsed(eq(id),
+                eq(java.time.LocalDateTime.ofEpochSecond(NOW.getEpochSecond(), 0, java.time.ZoneOffset.UTC)));
+
+        assertThat(store.useCardValues(null, NOW)).isFalse();
+        assertThat(store.useCardValues(id, null)).isFalse();
+        when(repository.markCardValuesUsed(eq(id), any())).thenThrow(new IllegalStateException("db down"));
+        assertThat(store.useCardValues(id, NOW)).as("can't be recorded: not made").isFalse();
+    }
+
     // ── A NewHold with one field changed (records have no withers) ─────────────────────────────────────────
 
     private static NewHold with(NewHold h, String field, Object v) {
