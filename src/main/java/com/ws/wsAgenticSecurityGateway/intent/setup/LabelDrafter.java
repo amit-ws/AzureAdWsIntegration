@@ -72,9 +72,10 @@ public final class LabelDrafter {
 
     /**
      * Raised whenever drafting changes, so kept drafts are written again (2: handovers and trusted servers; 3, build
-     * order step 84: a send's audience input, and the values a scope input's schema lists).
+     * order step 84: a send's audience input, and the values a scope input's schema lists; 4, build order step 104: a
+     * "read-only: no" hint backs a send).
      */
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -263,6 +264,11 @@ public final class LabelDrafter {
         /** Two admins marked the server trusted: its own signals count as the independent one. */
         boolean trusted;
         boolean hintSaysRead;
+        /**
+         * The server's hint that the tool isn't read-only (build order step 104). A change and a send both act on the
+         * world, so the hint backs a send that nothing says also changes something, and is a change otherwise.
+         */
+        boolean hintSaysNotRead;
         /** The server's hint that the tool reaches outside systems: its answer may carry outside content. */
         boolean outside;
         /**
@@ -481,9 +487,11 @@ public final class LabelDrafter {
                     hintSaysRead = true;
                     evidence("HINT", "READ", "read-only: yes", "the server's hints (a hint can't make a tool a read "
                             + "by itself)", true);
-                } else {
-                    setEffect(Source.HINTS, ToolEffect.WRITE, "read-only: no");
+                } else if (destructive != null && destructive.isBoolean() && destructive.booleanValue()) {
+                    setEffect(Source.HINTS, ToolEffect.WRITE, "read-only: no"); // a change: it may delete
                     evidence("HINT", "WRITE", "read-only: no", "the server's hints", true);
+                } else {
+                    hintSaysNotRead = true; // what it backs is decided with the tool's words (see effect())
                 }
             }
             if (destructive != null && destructive.isBoolean() && destructive.booleanValue()) {
@@ -551,6 +559,14 @@ public final class LabelDrafter {
                             + ReviewRules.withArticle(what) + " only reads. The draft says it reads; check the label.");
                 }
                 return ToolEffect.READ;
+            }
+            if (hintSaysNotRead && !effects.containsKey(Source.HINTS)) {
+                // "read-only: no" says the tool acts on the world, as a send does too: it backs a send the tool's
+                // words say, unless they also say it changes something (then they disagree, and it stays a change).
+                ToolEffect acts = effects.containsValue(ToolEffect.SEND) && !effects.containsValue(ToolEffect.WRITE)
+                        ? ToolEffect.SEND : ToolEffect.WRITE;
+                setEffect(Source.HINTS, acts, "read-only: no");
+                evidence("HINT", acts.name(), "read-only: no", "the server's hints", true);
             }
             ToolEffect strictest = null;
             for (ToolEffect e : effects.values()) {

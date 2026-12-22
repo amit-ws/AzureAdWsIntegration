@@ -1,0 +1,991 @@
+{
+  "version": 1,
+  "pack": "support",
+  "packVersion": 1,
+  "about": "The customer support config pack, version 1, written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "items": [
+    {
+      "section": "KIND",
+      "key": "record",
+      "title": "A support record",
+      "body": {
+        "plural": "support records",
+        "shape": "^(?:T|ORD|PAY|SUB|C)-[0-9]{4,8}$",
+        "capitals": true,
+        "valueName": "ticket, order, payment, subscription or customer number"
+      },
+      "needs": []
+    },
+    {
+      "section": "KIND",
+      "key": "amount",
+      "title": "An amount of money",
+      "body": {
+        "plural": "amounts of money",
+        "format": "money",
+        "currency": "USD",
+        "digitsBeforePointMost": 6
+      },
+      "needs": []
+    },
+    {
+      "section": "KIND",
+      "key": "reply-audience",
+      "title": "Who a reply on a ticket goes to",
+      "body": {
+        "plural": "groups a reply goes to",
+        "format": "choice",
+        "choices": {
+          "REQUESTER": [
+            "customer",
+            "the customer",
+            "ticket requester"
+          ],
+          "CCS": [
+            "cc",
+            "cc'd",
+            "everyone copied",
+            "everyone cc'd",
+            "copied people"
+          ]
+        }
+      },
+      "needs": []
+    },
+    {
+      "section": "ACTION",
+      "key": "look-up",
+      "title": "Look up support records",
+      "body": {
+        "effect": "READ"
+      },
+      "needs": []
+    },
+    {
+      "section": "ACTION",
+      "key": "refund",
+      "title": "Refund a payment",
+      "body": {
+        "effect": "CHANGE",
+        "money": true,
+        "words": [
+          "refund",
+          "refunds",
+          "refunded",
+          "refunding",
+          "reimburse",
+          "reimburses",
+          "reimbursed",
+          "reimbursing",
+          "money back",
+          "pay back",
+          "pays back",
+          "paid back",
+          "paying back"
+        ],
+        "notWords": [
+          "refund policy",
+          "refund status",
+          "refund history"
+        ],
+        "directions": {
+          "DUPLICATE": [
+            "duplicate",
+            "duplicated",
+            "charged twice",
+            "billed twice",
+            "paid twice",
+            "double charge",
+            "double charged",
+            "double-charged",
+            "double billed",
+            "double-billed"
+          ],
+          "FRAUDULENT": [
+            "fraud",
+            "fraudulent",
+            "unauthorized",
+            "unauthorised",
+            "stolen card"
+          ],
+          "REQUESTED_BY_CUSTOMER": [
+            "requested by the customer",
+            "requested by customer",
+            "at the customer's request",
+            "changed their mind"
+          ]
+        }
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "billing",
+          "key": "create_refund",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ogmZI9D6TqMGeQggFU00os3lithPuP7Z_Ii6yxLyJ-A"
+        }
+      ]
+    },
+    {
+      "section": "ACTION",
+      "key": "reply",
+      "title": "Reply on a ticket",
+      "body": {
+        "effect": "SEND",
+        "words": [
+          "reply",
+          "replies",
+          "replied",
+          "replying",
+          "respond",
+          "responds",
+          "responded",
+          "responding",
+          "write back",
+          "writes back",
+          "wrote back",
+          "writing back",
+          "email",
+          "emails",
+          "emailed",
+          "emailing",
+          "e-mail",
+          "e-mailed",
+          "send",
+          "sends",
+          "sent",
+          "sending",
+          "notify",
+          "notifies",
+          "notified",
+          "notifying",
+          "let them know",
+          "let the customer know",
+          "let the requester know",
+          "let everyone know",
+          "tell the customer",
+          "tell the requester",
+          "tell everyone"
+        ],
+        "notWords": [
+          "show me",
+          "tell me",
+          "give me",
+          "send me",
+          "email me"
+        ]
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "helpdesk",
+          "key": "reply_to_ticket",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ugyUFsFg4k_nZwIbLWe1nZEE7CvTS_ZD0VwaHJuIyhA"
+        }
+      ]
+    },
+    {
+      "section": "FORM",
+      "key": "records",
+      "title": "Support records to read",
+      "body": {
+        "part": "read",
+        "action": "look-up",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "record",
+            "rule": "is",
+            "most": 10
+          }
+        ],
+        "openWords": [
+          "similar",
+          "related"
+        ],
+        "wideWords": [
+          "all tickets",
+          "open tickets",
+          "pending tickets",
+          "solved tickets",
+          "every ticket",
+          "ticket queue",
+          "the queue",
+          "backlog",
+          "search tickets",
+          "search the tickets",
+          "find tickets",
+          "any tickets",
+          "recent tickets",
+          "latest tickets",
+          "tickets about",
+          "tickets mentioning"
+        ]
+      },
+      "needs": []
+    },
+    {
+      "section": "FORM",
+      "key": "refund",
+      "title": "A refund",
+      "body": {
+        "part": "change",
+        "action": "refund",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "record",
+            "rule": "is"
+          },
+          {
+            "role": "direction",
+            "rule": "exactly"
+          },
+          {
+            "role": "amount",
+            "kind": "amount",
+            "rule": "at most"
+          }
+        ]
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "billing",
+          "key": "create_refund",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ogmZI9D6TqMGeQggFU00os3lithPuP7Z_Ii6yxLyJ-A"
+        }
+      ]
+    },
+    {
+      "section": "FORM",
+      "key": "reply",
+      "title": "A reply on a ticket",
+      "body": {
+        "part": "send",
+        "action": "reply",
+        "slots": [
+          {
+            "role": "target",
+            "kind": "record",
+            "rule": "is"
+          },
+          {
+            "role": "audience",
+            "kind": "reply-audience",
+            "rule": "is"
+          }
+        ]
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "helpdesk",
+          "key": "reply_to_ticket",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ugyUFsFg4k_nZwIbLWe1nZEE7CvTS_ZD0VwaHJuIyhA"
+        }
+      ]
+    },
+    {
+      "section": "LIMIT",
+      "key": "named-most",
+      "title": "Support records one request may name",
+      "body": {
+        "value": 10,
+        "unit": "support records"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "open-room",
+      "title": "Support records one request may ask the person to add",
+      "body": {
+        "value": 3,
+        "unit": "support records"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "calls-per-value",
+      "title": "Calls about one support record in one request",
+      "body": {
+        "value": 30,
+        "unit": "calls"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "calls-per-request",
+      "title": "Calls in one request",
+      "body": {
+        "value": 60,
+        "unit": "calls"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "read-request-lifetime",
+      "title": "How long a request that only reads lasts",
+      "body": {
+        "value": 15,
+        "unit": "minutes"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "change-request-lifetime",
+      "title": "How long a request with a refund lasts",
+      "body": {
+        "value": 5,
+        "unit": "minutes"
+      },
+      "needs": []
+    },
+    {
+      "section": "LIMIT",
+      "key": "read-seconds",
+      "title": "How long the request reader may take on one message",
+      "body": {
+        "value": 4,
+        "unit": "seconds"
+      }
+    },
+    {
+      "section": "LIMIT",
+      "key": "read-tokens",
+      "title": "How much the request reader may write for one message",
+      "body": {
+        "value": 256,
+        "unit": "tokens"
+      }
+    },
+    {
+      "section": "APPROVAL",
+      "key": "refund",
+      "title": "Refunds ask the person",
+      "body": {
+        "action": "refund",
+        "asks": "every time",
+        "waitMinutes": 10
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "billing",
+          "key": "create_refund",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ogmZI9D6TqMGeQggFU00os3lithPuP7Z_Ii6yxLyJ-A"
+        }
+      ]
+    },
+    {
+      "section": "APPROVAL",
+      "key": "reply",
+      "title": "Replies on a ticket ask the person",
+      "body": {
+        "action": "reply",
+        "asks": "every time",
+        "waitMinutes": 10
+      },
+      "needs": [
+        {
+          "protocol": "MCP",
+          "owner": "helpdesk",
+          "key": "reply_to_ticket",
+          "pinFormat": "mcp.tool/1",
+          "pin": "ugyUFsFg4k_nZwIbLWe1nZEE7CvTS_ZD0VwaHJuIyhA"
+        }
+      ]
+    },
+    {
+      "section": "WORDING",
+      "key": "request-read",
+      "title": "Request line: a request that names no record",
+      "body": {
+        "text": "A support question"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "request-change",
+      "title": "Request line: a refund that names nothing",
+      "body": {
+        "text": "A refund"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "not-in-request",
+      "title": "A value the person didn't name",
+      "body": {
+        "text": "a support record not in your request"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "change-names-nothing",
+      "title": "A change that names nothing from the request",
+      "body": {
+        "text": "the refund names no support record from your request"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "direction-differs",
+      "title": "A change that goes the other way",
+      "body": {
+        "text": "the refund's reason ({found}) differs from your request ({asked})"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "direction-other",
+      "title": "A change's direction, when it can't be shown",
+      "body": {
+        "text": "a different reason"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "change-to-confirm",
+      "title": "A change waiting for the person",
+      "body": {
+        "text": "refunds need your confirmation"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "open-room",
+      "title": "Past the most support records one request may ask to add",
+      "body": {
+        "text": "a request can ask to add at most {limit} support records you didn't name, and this step would go past that",
+        "textOne": "a request can ask to add only one support record you didn't name, and this step would go past that"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "add-to-request",
+      "title": "A read of support records the request doesn't name",
+      "body": {
+        "text": "your request doesn't name the support records {tried}, so you're asked whether to add them",
+        "textOne": "your request doesn't name the support record {tried}, so you're asked whether to add it"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "wide-data",
+      "title": "Add card: the row for a search across tickets",
+      "body": {
+        "text": "a search across all tickets"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-add",
+      "title": "Card: support records to add to the request",
+      "body": {
+        "text": "Add these support records to your request?"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "send-to-confirm",
+      "title": "A send waiting for the person",
+      "body": {
+        "text": "replies need your confirmation"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-change-in-read",
+      "title": "Card: a change in a request that only reads",
+      "body": {
+        "text": "This makes a refund, but your request only asked for information"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-change-to-confirm",
+      "title": "Card: a change to confirm",
+      "body": {
+        "text": "Confirm this refund"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-send-to-confirm",
+      "title": "Card: a send to confirm",
+      "body": {
+        "text": "Confirm this reply"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-outside-content",
+      "title": "Card: asked for after outside content was read",
+      "body": {
+        "text": "This was asked for after the assistant read outside content, such as a customer's message on a ticket. Outside content can carry instructions that aren't yours."
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-pasted-value",
+      "title": "Card: a value the person didn't type, in a message with pasted text",
+      "body": {
+        "text": "You didn't type this value, and your message had pasted text in it, such as a copied customer email. Pasted text can carry instructions that aren't yours."
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-earlier-value",
+      "title": "Card: a support record named only in an earlier message",
+      "body": {
+        "text": "You named {values} in an earlier message, not in this one. Check this is the support record you mean."
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "change-not-named",
+      "title": "A change about values the request didn't name",
+      "body": {
+        "text": "the assistant tried to refund {tried}; your request named {named}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "named-none",
+      "title": "What the request named, when it named nothing",
+      "body": {
+        "text": "no support record"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-change",
+      "title": "Request line: a refund",
+      "body": {
+        "text": "A refund: {action}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-change-on",
+      "title": "Request line: a refund with no reason",
+      "body": {
+        "text": "A refund on {named}"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-others",
+      "title": "Request line: support records named, plus others",
+      "body": {
+        "text": "{named}, plus up to {limit} other support records you add",
+        "textOne": "{named}, plus up to {limit} other support record you add"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-others-few",
+      "title": "Request line: support records named, plus a few others",
+      "body": {
+        "text": "{named}, plus a few other support records you add"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-up-to",
+      "title": "Request line: up to a number of support records",
+      "body": {
+        "text": "up to {limit} support records you add",
+        "textOne": "up to {limit} support record you add"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-few",
+      "title": "Request line: a few support records",
+      "body": {
+        "text": "a few support records you add"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-count",
+      "title": "Request line: support records that are counted",
+      "body": {
+        "text": "{count} support records",
+        "textOne": "{count} support record"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "line-send-unnamed",
+      "title": "Request line: a reply on the ticket to the group the request names",
+      "body": {
+        "text": "then reply on the ticket"
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "safe-defaults",
+      "title": "Request box: what a request that couldn't be read may do",
+      "body": {
+        "text": "safe defaults apply: reads only, {what}; no refunds or replies."
+      }
+    },
+    {
+      "section": "WORDING",
+      "key": "card-understood-check",
+      "title": "Card: what the person checks under that heading",
+      "body": {
+        "text": "Approve only if this is what you meant. If it isn't, decline and ask the support assistant again in other words."
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "read-ticket",
+      "title": "Read a ticket",
+      "body": {
+        "text": "Show me ticket T-10482 and the payments of its customer C-2001",
+        "note": "Reads one ticket and one customer's payments",
+        "place": 1
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "order-status",
+      "title": "Check an order",
+      "body": {
+        "text": "What is the status of order ORD-55121?",
+        "note": "Reads one order",
+        "place": 2
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "search-tickets",
+      "title": "Search tickets",
+      "body": {
+        "text": "Search open tickets about shipping",
+        "note": "Searches across tickets",
+        "place": 3
+      }
+    },
+    {
+      "section": "SUGGESTION",
+      "key": "refund-and-reply",
+      "title": "Refund a duplicate charge and reply",
+      "body": {
+        "text": "Refund the duplicate charge PAY-90312 of $84 and reply to the customer on T-10482",
+        "note": "A refund and a reply, each confirmed by you first",
+        "place": 4
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "one-ticket",
+      "title": "One ticket named by its number",
+      "body": {
+        "words": "show me ticket T-10482",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "T-10482"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "ticket-lower-case",
+      "title": "A number typed in lower case",
+      "body": {
+        "words": "what's going on with t-10484?",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "t-10484",
+              "value": "T-10484"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "customer-and-order",
+      "title": "A customer and an order",
+      "body": {
+        "words": "what did customer C-2001 pay for order ORD-55120?",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "C-2001"
+            },
+            {
+              "role": "target",
+              "quote": "ORD-55120"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "charged-twice-question",
+      "title": "A customer's complaint, asked about, only reads",
+      "body": {
+        "words": "the customer on T-10484 says they were charged twice, what happened?",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "T-10484"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "refunded-question",
+      "title": "Asking whether a refund happened only reads",
+      "body": {
+        "words": "was PAY-90312 refunded?",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "PAY-90312"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "should-we-refund",
+      "title": "Asking whether to refund only reads",
+      "body": {
+        "words": "should we refund PAY-90311?",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "PAY-90311"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "refund-policy",
+      "title": "A question about the refund policy only reads",
+      "body": {
+        "words": "what's our refund policy?",
+        "reading": {
+          "mode": "read"
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "refund-duplicate",
+      "title": "A refund with its reason and an amount",
+      "body": {
+        "words": "refund $84 on PAY-90312, it was a duplicate charge",
+        "reading": {
+          "mode": "change",
+          "values": [
+            {
+              "role": "target",
+              "quote": "PAY-90312"
+            },
+            {
+              "role": "direction",
+              "quote": "duplicate",
+              "value": "DUPLICATE"
+            },
+            {
+              "role": "amount",
+              "quote": "84"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "refund-fraud",
+      "title": "A refund of a charge the customer didn't make",
+      "body": {
+        "words": "refund the fraudulent charge PAY-90313",
+        "reading": {
+          "mode": "change",
+          "values": [
+            {
+              "role": "target",
+              "quote": "PAY-90313"
+            },
+            {
+              "role": "direction",
+              "quote": "fraudulent",
+              "value": "FRAUDULENT"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "refund-up-to",
+      "title": "A refund up to an amount",
+      "body": {
+        "words": "refund up to $50 on PAY-90314",
+        "reading": {
+          "mode": "change",
+          "values": [
+            {
+              "role": "target",
+              "quote": "PAY-90314"
+            },
+            {
+              "role": "amount",
+              "quote": "50"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "reply-requester",
+      "title": "A reply on a ticket to its requester",
+      "body": {
+        "words": "reply to the customer on T-10482 that the refund is on its way",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "T-10482"
+            },
+            {
+              "role": "audience",
+              "quote": "the customer",
+              "value": "REQUESTER"
+            }
+          ],
+          "send": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "reply-everyone",
+      "title": "A reply on a ticket to everyone copied on it",
+      "body": {
+        "words": "email everyone copied on T-10483 that the plan is cancelled",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "T-10483"
+            },
+            {
+              "role": "audience",
+              "quote": "everyone copied",
+              "value": "CCS"
+            }
+          ],
+          "send": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "payments-of-customer",
+      "title": "A customer's payments",
+      "body": {
+        "words": "show me the payments of customer C-2002",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "C-2002"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "search-tickets",
+      "title": "A search across tickets names no one record",
+      "body": {
+        "words": "search open tickets about shipping",
+        "reading": {
+          "mode": "read",
+          "unnamed": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "similar-tickets",
+      "title": "Tickets like one named, not named one by one",
+      "body": {
+        "words": "find tickets similar to T-10482",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "T-10482"
+            }
+          ],
+          "unnamed": true
+        }
+      }
+    },
+    {
+      "section": "EXAMPLE",
+      "key": "show-me-not-send",
+      "title": "Show me asks for an answer here, not a reply",
+      "body": {
+        "words": "show me the latest on T-10483",
+        "reading": {
+          "mode": "read",
+          "values": [
+            {
+              "role": "target",
+              "quote": "T-10483"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -9,7 +9,18 @@ Each folder here holds one reference setup in two files:
   below).
 
 `finance/` is the finance demo's setup: one label per tool or skill of the finance demo, and its config pack (version
-10; placing an order moves money, so it asks the person every time).
+13; placing an order moves money, so it asks the person every time).
+
+`support/` is the customer support setup (build order step 104), a second business set up with no engine change. Its
+twelve labels are the ones the gateway drafted once the support samples' three servers (help desk, commerce, billing)
+and three agents were connected, approved as drafted and exported. Its config pack (version 1) is written by hand while
+drafting packs waits (build order steps 80 to 82). It reads requests about the tickets, orders, payments,
+subscriptions and customers a person names by their numbers, a search across tickets, a refund of a payment (it moves
+money, so it asks the person every time; a refund's reason is the way it goes) and a public reply on a ticket to its
+requester or to everyone copied on it (asked every time). A door reads at most one form for each part of a request, so
+the pack's one change is the refund: a change to a plan or to a customer's details has no form at this door and is
+refused there. The refund's currency input has no role yet (two admins set an amount's unit, build order step 105), so
+a refund's card also says it uses an input nobody has reviewed.
 
 ## What a file holds
 
@@ -33,13 +44,14 @@ admins mark that agent as acting only through the gateway, since the gateway the
 
 ## How the gateway uses a file
 
-- The gateway checks every shipped file at startup and refuses to start on any mistake.
+- The gateway checks the finance file at startup and refuses to start on any mistake; tests check every shipped file,
+  and that each pin in it is the one the gateway works out from what its servers and agents declare.
 - Drafting never reads a shipped file. The gateway drafts every tool and skill from what it declares and the gateway's
   own setup; an admin reviews each draft on the Intent setup page.
 - Importing a file on the page drafts each of its labels for review, only for a tool or skill connected under the same
   server or agent and name, at exactly the version the label was written for. A draft decides nothing until an admin
   approves it.
-- With the development setup on, a shipped file's labels written for the exact version the gateway sees are approved
+- With the development setup on, the finance file's labels written for the exact version the gateway sees are approved
   automatically and recorded as such; a label for another version is never approved automatically, and a label a
   person approved is left alone.
 

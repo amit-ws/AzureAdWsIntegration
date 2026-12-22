@@ -1,0 +1,128 @@
+{
+  "tools": [
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Search tickets"
+      },
+      "description": "Search the help desk's tickets for words in their subject or messages, newest first. query: the words to look for. status: open, pending or solved (leave it out for all). limit: how many, 1 to 20.",
+      "inputSchema": {
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "pending",
+              "solved"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "search_tickets",
+      "outputSchema": {
+        "properties": {
+          "tickets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ticket_id": {
+                  "type": "string"
+                },
+                "subject": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "requester_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ticket_id",
+                "subject",
+                "status",
+                "requester_id"
+              ]
+            }
+          }
+        },
+        "required": [
+          "tickets"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Get a ticket.",
+      "inputSchema": {
+        "properties": {
+          "ticket_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ticket_id"
+        ],
+        "type": "object"
+      },
+      "name": "get_ticket"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Reply to the requester"
+      },
+      "description": "Post a public reply on a ticket. The help desk emails it to the group named in audience, from the ticket's own record: REQUESTER (the person who opened the ticket) or CCS (everyone copied on it). ticket_id: the ticket, such as T-10482. body: the reply's text.",
+      "inputSchema": {
+        "properties": {
+          "ticket_id": {
+            "type": "string",
+            "examples": [
+              "T-10482"
+            ]
+          },
+          "audience": {
+            "type": "string",
+            "enum": [
+              "REQUESTER",
+              "CCS"
+            ]
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "ticket_id",
+          "audience",
+          "body"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "reply_to_ticket"
+    }
+  ]
+}

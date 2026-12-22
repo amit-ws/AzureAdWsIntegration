@@ -1,0 +1,145 @@
+{
+  "tools": [
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List payments"
+      },
+      "description": "List a customer's payments, newest first. customer_id: the customer, such as C-2001. limit: how many, 1 to 20.",
+      "inputSchema": {
+        "properties": {
+          "customer_id": {
+            "type": "string",
+            "examples": [
+              "C-2001"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "required": [
+          "customer_id"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "list_payments",
+      "outputSchema": {
+        "properties": {
+          "payments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "payment_id": {
+                  "type": "string"
+                },
+                "order_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "amount": {
+                  "type": "string"
+                },
+                "currency": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "payment_id",
+                "amount",
+                "currency",
+                "status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "payments"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Refund a payment"
+      },
+      "description": "Refund all or part of a payment to the card it was paid with. payment_id: the payment, such as PAY-90311. amount: how much to refund, in the payment's currency, at most what is left of the payment. currency: the payment's currency, such as USD. reason: duplicate, requested_by_customer or fraudulent.",
+      "inputSchema": {
+        "properties": {
+          "payment_id": {
+            "type": "string",
+            "examples": [
+              "PAY-90311"
+            ]
+          },
+          "amount": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 10000.0
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "duplicate",
+              "requested_by_customer",
+              "fraudulent"
+            ]
+          }
+        },
+        "required": [
+          "payment_id",
+          "amount",
+          "currency"
+        ],
+        "type": "object",
+        "additionalProperties": false
+      },
+      "name": "create_refund"
+    },
+    {
+      "description": "Change a subscription.",
+      "inputSchema": {
+        "properties": {
+          "subscription_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "cancel",
+              "pause",
+              "resume"
+            ]
+          }
+        },
+        "required": [
+          "subscription_id",
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "update_subscription"
+    }
+  ]
+}

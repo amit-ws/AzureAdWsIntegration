@@ -106,7 +106,7 @@ class PackStoreDbTest {
     @DisplayName("The key exists, the gateway checked it at start, and it refuses a second row for one item")
     void key() {
         assertThat(items.countPackKeys()).isEqualTo(1L);
-        assertThat(bean.shipped()).extracting(PackFile::name).containsExactly("finance");
+        assertThat(bean.shipped()).extracting(PackFile::name).containsExactly("finance", "support");
         assertThat(store.install(tenant, DOOR, "finance", WHY, "sub-1", "gw-admin", "req-1"))
                 .isInstanceOf(PackStore.Done.class);
         IntentPackItemEntity order = row(tenant, "FORM", "order");

@@ -141,10 +141,11 @@ class PackFileTest {
     }
 
     @Test
-    @DisplayName("Only the packs under intent/packs ship; the folder must carry the pack's name")
+    @DisplayName("Only the packs under intent/packs ship (finance, and support since build order step 104); the "
+            + "folder must carry the pack's name")
     void shippedPacks() {
         PackFiles shipped = new PackFiles();
-        assertThat(shipped.all()).extracting(PackFile::name).containsExactly("finance");
+        assertThat(shipped.all()).extracting(PackFile::name).containsExactly("finance", "support");
         assertThat(shipped.find("support-desk")).isEmpty();
         assertThat(PackFiles.load("classpath*:intent/testpacks/*/pack.json")).extracting(PackFile::name)
                 .containsExactlyInAnyOrder("airline-desk", "support-desk", "travel-desk");

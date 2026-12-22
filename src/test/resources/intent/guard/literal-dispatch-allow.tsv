@@ -1,3 +1,12 @@
 # LiteralDispatchRatchetTest allow list: the places engine code still names a name a config pack defines.
 # Columns (tab-separated): path under the main Java root, the name, how many times, and a reason citing the plan item (M<n>) that takes it out.
 postprocessor/classifier/ValueShapes.java	refund	1	M1 item 1: a money word the built-in recognisers look for in an unreviewed tool's input names, not dispatch on a pack's action; it stays
+intent/binding/Bindings.java	record	1	M6, reviewed at build order step 104 when the support pack named it: the binding trail's member for which record of a read's answer a value came from, not the support pack's kind; it stays
+intent/controller/ApprovalController.java	reply	1	M6, reviewed at build order step 104 when the support pack named it: the approval body's member for the person's reply to an agent that stopped partway, not the support pack's action; it stays
+intent/report/RunReportController.java	records	1	M6, reviewed at build order step 104 when the support pack named it: a saved report check's member for the record chain, not the support pack's request form; it stays
+intent/report/RunReportService.java	records	1	M6, reviewed at build order step 104 when the support pack named it: a run step's member for the step as the read-out compares it, not the support pack's request form; it stays
+intent/report/RunTexts.java	DUPLICATE	1	M6, reviewed at build order step 104 when the support pack named it: the gateway's own reason a read's value isn't bound (it came back in more than one record), not the support pack's refund reason; it stays
+intent/report/SignedReportFiles.java	records	1	M6, reviewed at build order step 104 when the support pack named it: a saved report file's member for where the record chain was, not the support pack's request form; it stays
+intent/result/KeptAnswer.java	reply	3	M6, reviewed at build order step 104 when the support pack named it: a kept answer's member holding a skill's reply, not the support pack's action; it stays
+intent/service/ApprovalService.java	reply	1	M6, reviewed at build order step 104 when the support pack named it: a card's member for how long the person's reply to a stopped agent may be, not the support pack's action; it stays
+intent/service/TaskViewService.java	record	1	M6, reviewed at build order step 104 when the support pack named it: the request view's member for how the added values were recorded, not the support pack's kind; it stays

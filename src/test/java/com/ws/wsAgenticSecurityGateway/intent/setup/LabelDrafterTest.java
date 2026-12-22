@@ -196,6 +196,43 @@ class LabelDrafterTest {
     }
 
     @Test
+    @DisplayName("'read-only: no' backs a send its words say (a send acts on the world too); otherwise it's a change")
+    void notReadOnlyBacksASend() {
+        Map<String, Object> sendHints = Map.of("readOnlyHint", false, "destructiveHint", false, "openWorldHint", true);
+        Map<String, Map<String, Object>> reply = in("ticket_id", str(null), "audience",
+                Map.of("type", "string", "enum", List.of("REQUESTER", "CCS")), "body", str(null));
+        LabelDraft d = draft(tool("reply_to_ticket", "Post a public reply on a ticket and email it to its audience.",
+                sendHints, List.of("ticket_id", "audience", "body"), reply));
+        assertThat(d.effect()).isEqualTo(ToolEffect.SEND);
+        assertThat(d.questions()).as("a send's usual hints raise no question").isEmpty();
+        assertThat(d.confidence()).isEqualTo(Confidence.MEDIUM);
+        assertThat(d.evidence()).anySatisfy(e -> {
+            assertThat(e.text()).isEqualTo("read-only: no");
+            assertThat(e.says()).isEqualTo("SEND");
+        });
+        // words that say it changes something: the hint backs the change, as before
+        LabelDraft change = draft(tool("update_ticket", "Update a ticket's status.", Map.of("readOnlyHint", false),
+                null, in("ticket_id", str(null), "status", str(null))));
+        assertThat(change.effect()).isEqualTo(ToolEffect.WRITE);
+        assertThat(change.evidence()).anySatisfy(e -> assertThat(e.says()).isEqualTo("WRITE"));
+        // words that say both: they disagree, the hint stays a change and the question stays
+        LabelDraft both = draft(tool("place_order", "Places an order. Also emails a copy of it.",
+                Map.of("readOnlyHint", false), null, Map.of()));
+        assertThat(both.effect()).isEqualTo(ToolEffect.SEND);
+        assertThat(both.questions()).anyMatch(q -> q.startsWith("Its signals say it both changes something (its name "
+                + "('place') and the server's hints ('read-only: no')) and sends something"));
+        // no words at all: the hint alone makes it a change, never a read and never a question about nothing said
+        LabelDraft bare = draft(tool("zq_ix", "Zq ix.", Map.of("readOnlyHint", false), null, Map.of()));
+        assertThat(bare.effect()).isEqualTo(ToolEffect.WRITE);
+        assertThat(bare.questions()).isEmpty();
+        // words that say it only reads: still the stricter change, and the disagreement is asked about
+        LabelDraft read = draft(tool("get_ticket", "Returns a ticket.", Map.of("readOnlyHint", false), null,
+                in("ticket_id", str(null))));
+        assertThat(read.effect()).isEqualTo(ToolEffect.WRITE);
+        assertThat(read.questions()).anyMatch(q -> q.startsWith("Its signals disagree:"));
+    }
+
+    @Test
     @DisplayName("nothing to read from: no effect, high risk, a question; never a guess")
     void unknownIsAsked() {
         LabelDraft d = draft(tool("zq_ix", "Zq ix.", null, null, Map.of()));
@@ -451,9 +488,9 @@ class LabelDrafterTest {
     }
 
     @Test
-    @DisplayName("drafting changed with handovers and trusted servers, so kept drafts are written again")
+    @DisplayName("drafting changed (a 'read-only: no' hint backs a send), so kept drafts are written again")
     void version() {
-        assertThat(LabelDrafter.VERSION).isEqualTo(3);
+        assertThat(LabelDrafter.VERSION).isEqualTo(4);
     }
 
     @Test

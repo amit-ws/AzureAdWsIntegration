@@ -1,0 +1,172 @@
+{
+  "version" : 4,
+  "pack" : "support",
+  "packVersion" : 1,
+  "about" : "The support setup, version 1, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-22: 12 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
+  "labels" : [ {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "billing",
+    "key" : "create_refund",
+    "name" : "billing_create_refund",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "ogmZI9D6TqMGeQggFU00os3lithPuP7Z_Ii6yxLyJ-A",
+    "effect" : "WRITE",
+    "targetArg" : "payment_id",
+    "sideArg" : "reason",
+    "quantityArg" : "amount",
+    "outsideContent" : true,
+    "riskTier" : "HIGH"
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "billing",
+    "key" : "list_payments",
+    "name" : "billing_list_payments",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "KjlC8Bks3nFEYxRzgndnwiq8T4MWTB5XJCalZH8q5Zg",
+    "effect" : "READ",
+    "targetArg" : "customer_id",
+    "outsideContent" : false,
+    "riskTier" : "NONE",
+    "inputs" : {
+      "limit" : "PAGE_SIZE"
+    }
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "billing",
+    "key" : "update_subscription",
+    "name" : "billing_update_subscription",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "WZli4uASloVpoXZmdqwkVZMpO0V_kJLGTz92nVcntCg",
+    "effect" : "WRITE",
+    "targetArg" : "subscription_id",
+    "sideArg" : "action",
+    "outsideContent" : false,
+    "riskTier" : "MEDIUM"
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "commerce",
+    "key" : "get_customer",
+    "name" : "commerce_get_customer",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "g4R77rsl6CHqsQziz8aVhmAj2TG2tdYfC-2dqMVojro",
+    "effect" : "READ",
+    "targetArg" : "customer_id",
+    "outsideContent" : false,
+    "riskTier" : "NONE"
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "commerce",
+    "key" : "get_order",
+    "name" : "commerce_get_order",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "hSLygR5gS9aT6z8IITcCBMLFF4QCK6QJ4c5Bh91XIh4",
+    "effect" : "READ",
+    "targetArg" : "order_id",
+    "outsideContent" : false,
+    "riskTier" : "NONE"
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "commerce",
+    "key" : "update_customer",
+    "name" : "commerce_update_customer",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "GvQJSiypNT3P187JhpxIlFltAYgrUysdy7ZJshKn9dY",
+    "effect" : "WRITE",
+    "targetArg" : "customer_id",
+    "outsideContent" : false,
+    "riskTier" : "HIGH",
+    "inputs" : {
+      "email" : "NEW_VALUE",
+      "phone" : "NEW_VALUE",
+      "shipping_address" : "NEW_VALUE"
+    }
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "helpdesk",
+    "key" : "get_ticket",
+    "name" : "helpdesk_get_ticket",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "f976-SFX6F2_oaOHfgBcouidGbLmO9VmPlXTK9irpBc",
+    "effect" : "READ",
+    "targetArg" : "ticket_id",
+    "outsideContent" : true,
+    "riskTier" : "NONE"
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "helpdesk",
+    "key" : "reply_to_ticket",
+    "name" : "helpdesk_reply_to_ticket",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "ugyUFsFg4k_nZwIbLWe1nZEE7CvTS_ZD0VwaHJuIyhA",
+    "effect" : "SEND",
+    "targetArg" : "ticket_id",
+    "outsideContent" : true,
+    "riskTier" : "HIGH",
+    "inputs" : {
+      "audience" : "AUDIENCE",
+      "body" : "PAYLOAD"
+    }
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "helpdesk",
+    "key" : "search_tickets",
+    "name" : "helpdesk_search_tickets",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "m_u27bpDikvIRk_takHnLSV8SmbDaKCKtcAjOyvoJPg",
+    "effect" : "READ",
+    "outsideContent" : true,
+    "riskTier" : "NONE",
+    "inputs" : {
+      "limit" : "PAGE_SIZE",
+      "query" : "QUERY",
+      "status" : "SCOPE"
+    },
+    "scopes" : {
+      "status" : {
+        "values" : [ "open", "pending", "solved" ]
+      }
+    }
+  }, {
+    "type" : "SKILL",
+    "protocol" : "A2A",
+    "owner" : "support-accounts",
+    "key" : "accounts",
+    "name" : "support-accounts.accounts",
+    "pinFormat" : "a2a.skill/1",
+    "pin" : "eciKwvC-yEx8uFhc4PYsoSs4_rGKewrIwGZgjSGNTpo",
+    "effect" : "HANDOVER",
+    "outsideContent" : false,
+    "riskTier" : "MEDIUM"
+  }, {
+    "type" : "SKILL",
+    "protocol" : "A2A",
+    "owner" : "support-billing",
+    "key" : "billing",
+    "name" : "support-billing.billing",
+    "pinFormat" : "a2a.skill/1",
+    "pin" : "GpXgW-ilSCmZpRiEn4lM7hu24kAZxoyvHJPlpO50roo",
+    "effect" : "HANDOVER",
+    "outsideContent" : false,
+    "riskTier" : "HIGH"
+  }, {
+    "type" : "SKILL",
+    "protocol" : "A2A",
+    "owner" : "support-desk",
+    "key" : "help",
+    "name" : "support-desk.help",
+    "pinFormat" : "a2a.skill/1",
+    "pin" : "UuxIia7PGIil91CQCiq8PkH7hcPk9wToIJqpVQoZPpo",
+    "effect" : "HANDOVER",
+    "outsideContent" : true,
+    "riskTier" : "MEDIUM"
+  } ]
+}

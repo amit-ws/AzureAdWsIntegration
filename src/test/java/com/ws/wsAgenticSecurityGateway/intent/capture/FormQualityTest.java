@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
+import com.ws.wsAgenticSecurityGateway.intent.pack.PackFiles;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackSection;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import org.junit.jupiter.api.DisplayName;
@@ -101,6 +102,30 @@ class FormQualityTest {
             assertThat(a.form().examples()).hasSize(11);
             assertThat(a.form().version()).isNotEqualTo(form.version());
         }
+    }
+
+    @Test
+    @DisplayName("The support pack's examples read as written too (build order step 104): the checks keep each one")
+    void supportReadsAsWritten() {
+        String pack = "intent/packs/support/pack.json";
+        List<PackStore.FormItem> items = PackStore.formItemsOf(new PackFiles().find("support").orElseThrow());
+        DoorKinds kinds = TestKinds.of(pack);
+        PackStore.DoorForms forms = new PackStore.DoorForms(Set.of("read", "change", "send"), "support",
+                Map.of("read", "look-up", "change", "refund", "send", "reply"), null, TestCues.of(pack).stream()
+                .map(w -> new PackStore.ActionCue(w.phrase(), w.effect(), w.direction(), w.action())).toList(), items);
+        IntentCaptureService[] svc = new IntentCaptureService[1];
+        svc[0] = capture(a -> {
+            PackStore.FormItem e = items.stream().filter(i -> i.section() == PackSection.EXAMPLE
+                    && i.body().path("words").asText().equals(a.words())).findFirst().orElseThrow();
+            return new IntentCaptureService.Sample("MODEL", svc[0].check(a.words(), FormQuality.reading(
+                    e.body().path("reading")), svc[0].formFor(forms), forms, kinds, 10).spec(), 120, 40);
+        });
+        FormQuality.Result r = new FormQuality(svc[0]).measure(svc[0].formFor(forms), forms, kinds, 10);
+        assertThat(r.status()).isEqualTo(FormQuality.Status.MEASURED);
+        assertThat(r.changed()).as("the support pack's examples read as written").isEmpty();
+        assertThat(r.misses()).isEmpty();
+        assertThat(r.exact()).isEqualTo(16);
+        assertThat(r.of()).isEqualTo(16);
     }
 
     @Test
