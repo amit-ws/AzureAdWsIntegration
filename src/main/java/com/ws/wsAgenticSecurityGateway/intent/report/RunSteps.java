@@ -442,7 +442,7 @@ public final class RunSteps {
     // ── Pieces ──────────────────────────────────────────────────────────────────────────────────────────────
 
     /** On, watch, off, or unknown for a record without a state (written before states were recorded). */
-    static String state(String value) {
+    public static String state(String value) {
         return value == null ? "unknown" : STATES.getOrDefault(value.strip().toUpperCase(Locale.ROOT), "unknown");
     }
 

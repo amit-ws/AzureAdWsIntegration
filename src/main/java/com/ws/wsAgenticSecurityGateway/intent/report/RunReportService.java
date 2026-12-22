@@ -304,9 +304,21 @@ public class RunReportService {
 
     // ── One report ──────────────────────────────────────────────────────────────────────────────────────────
 
-    /** The report of one of the tenant's runs (found with {@link #find}). */
+    /** A run's records and its steps, gathered once for its report (and, alone, for a proof run's judge). */
+    private record Gathered(String tenant, List<String> notes, List<GatewayAuditLog> byRun,
+                            Map<UUID, GatewayAuditLog> gateway, List<RunSteps.Step> steps) {
+    }
+
+    /**
+     * Build order step 108: one of the tenant's runs' steps, from the gateway's own records, built exactly as
+     * its report builds them (a proof run is judged from these alone).
+     */
     @Transactional(readOnly = true, timeout = 20)
-    public Map<String, Object> report(IntentRunEntity run) {
+    public List<RunSteps.Step> steps(IntentRunEntity run) {
+        return gather(run).steps();
+    }
+
+    private Gathered gather(IntentRunEntity run) {
         String tenant = run.getWsTenantName();
         List<String> notes = new ArrayList<>();
         boolean cut = false;
@@ -376,6 +388,18 @@ public class RunReportService {
         steps.sort(Comparator.comparing((RunSteps.Step s) -> s.at(), Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(s -> s.correlation() != null ? s.correlation() : ""));
         answers(byRun, steps);
+        return new Gathered(tenant, notes, byRun, gateway, steps);
+    }
+
+    /** The report of one of the tenant's runs (found with {@link #find}). */
+    @Transactional(readOnly = true, timeout = 20)
+    public Map<String, Object> report(IntentRunEntity run) {
+        Gathered g = gather(run);
+        String tenant = g.tenant();
+        List<String> notes = g.notes();
+        List<GatewayAuditLog> byRun = g.byRun();
+        Map<UUID, GatewayAuditLog> gateway = g.gateway();
+        List<RunSteps.Step> steps = g.steps();
 
         // The request as read, from the record written when it was read; the capture time from the task.
         JsonNode request = byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_TASK_CREATED)

@@ -1,11 +1,14 @@
 package com.ws.wsAgenticSecurityGateway.audit.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Base64;
 
@@ -35,14 +38,33 @@ public class RecordValueMatcher implements RecordInputs.Matcher {
             return null;
         }
         try {
-            String keyId = crypto.activeKeyId(tenant);
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(crypto.purposeKey(keyId, PURPOSE), "HmacSHA256"));
-            byte[] full = mac.doFinal(canonicalValue);
-            return keyId + ":" + Base64.getUrlEncoder().withoutPadding()
-                    .encodeToString(Arrays.copyOf(full, MATCH_BYTES));
+            return make(crypto.activeKeyId(tenant), canonicalValue);
         } catch (GeneralSecurityException | RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * Whether a kept match is this value's: the match is made again under the key it names, so one made before a key
+     * rotation is still recognised. No when it isn't a match, or its key can't be read.
+     */
+    public boolean sameValue(String match, JsonNode value) {
+        int colon = match == null ? -1 : match.lastIndexOf(':');
+        if (colon <= 0 || colon == match.length() - 1 || value == null) {
+            return false;
+        }
+        try {
+            String made = make(match.substring(0, colon), RecordInputs.canonical(value));
+            return MessageDigest.isEqual(made.getBytes(StandardCharsets.UTF_8), match.getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private String make(String keyId, byte[] canonicalValue) throws GeneralSecurityException {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(crypto.purposeKey(keyId, PURPOSE), "HmacSHA256"));
+        byte[] full = mac.doFinal(canonicalValue);
+        return keyId + ":" + Base64.getUrlEncoder().withoutPadding().encodeToString(Arrays.copyOf(full, MATCH_BYTES));
     }
 }

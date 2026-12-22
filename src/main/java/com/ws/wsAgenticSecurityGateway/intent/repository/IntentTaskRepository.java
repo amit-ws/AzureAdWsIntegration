@@ -144,6 +144,13 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
             + "WHERE t.id = :id AND t.wsTenantName = :tenant")
     Optional<OpenView> findOpen(@Param("id") UUID id, @Param("tenant") String tenant);
 
+    /** Build order step 108: how one tenant's request was read: MODEL (the reader read it), FALLBACK, or another
+     *  way (empty when the request wasn't read). */
+    @Query(value = "SELECT CAST(t.task_json AS jsonb) -> 'task' -> 'capture' ->> 'method' "
+            + "FROM ws_agentic_security.intent_task t WHERE t.id = :id AND t.ws_tenant_name = :tenant",
+            nativeQuery = true)
+    Optional<String> captureMethod(@Param("id") UUID id, @Param("tenant") String tenant);
+
     /** Intent engine M0b step 10: the capture time and state of one tenant's task. */
     @Query("SELECT t.captureMs AS captureMs, t.captureMode AS captureMode FROM IntentTaskEntity t "
             + "WHERE t.id = :id AND t.wsTenantName = :tenant")
