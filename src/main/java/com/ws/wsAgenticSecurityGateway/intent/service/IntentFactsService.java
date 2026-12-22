@@ -22,6 +22,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
@@ -224,6 +225,18 @@ public class IntentFactsService {
     @Autowired(required = false)
     public void setResolvers(com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers resolvers) {
         this.resolvers = resolvers;
+    }
+
+    /**
+     * Build order step 101: requests' money totals. A step that moves money counts against the money its request
+     * allows, kept in the database; without them no step is counted, and a step that moves money is checked as any
+     * other.
+     */
+    private volatile MoneyTotals moneyTotals;
+
+    @Autowired(required = false)
+    public void setMoneyTotals(MoneyTotals moneyTotals) {
+        this.moneyTotals = moneyTotals;
     }
 
     /**
@@ -568,11 +581,20 @@ public class IntentFactsService {
         if (hop.dispatched()) {
             // Build order step 90: an answer carrying planted instructions, as the response scanner found them, counts
             // as outside content whatever the step's tool is.
-            if (r.commit() && !hop.notSentAfterAll()) {
-                if (hop.plantedInstructions()) {
-                    r.state().markPlantedInstructions(r.source());
-                } else if (r.marksOutsideContent()) {
-                    r.state().markOutsideContentRead(r.source());
+            if (r.commit()) {
+                // Build order step 101: money a sent step moves is spent, an answer that never came included; a step
+                // that failed before it left the gateway gives it back.
+                if (hop.notSentAfterAll()) {
+                    releaseMoney(r.money());
+                } else {
+                    spendMoney(r.money());
+                }
+                if (!hop.notSentAfterAll()) {
+                    if (hop.plantedInstructions()) {
+                        r.state().markPlantedInstructions(r.source());
+                    } else if (r.marksOutsideContent()) {
+                        r.state().markOutsideContentRead(r.source());
+                    }
                 }
             }
             return false;
@@ -581,6 +603,7 @@ public class IntentFactsService {
         if (!(refused ? r.refused() : r.release())) {
             return false; // already settled
         }
+        moneyNotSent(hop, r, refused);
         int refusals = refused ? r.state().recordRefusal() : r.state().refusals();
         if (!enforces) {
             return false;
@@ -923,8 +946,12 @@ public class IntentFactsService {
         try {
             // Values the person added count for the allowance as values the request names (build order step 69).
             long allowance = limits.allowance(namedCount(spec, kinds) + state.addedCount(), state.allowanceGrants());
+            // Build order step 101: what a step that moves money counts against the money its request allows.
+            MoneyCheck money = moneyCheck(hop, ref.id(), tenant, spec, label.orElse(null), reading, kinds, checkedAt,
+                    executingApproval, words, callFingerprint(hop, label.orElse(null), inputSchema, envelope, kinds));
+            reservation.setMoney(money.ids(), money.fromCard());
             Map<String, Object> facts = validFacts(hop, ref.id(), spec, state, reading, loopCount, step, allowance,
-                    open, fallback, words);
+                    open, fallback, words, money.why());
             hop.setIntentReservation(reservation);
             // Build order step 87: the values typed again on the step's card, from its own reading only (never from a
             // label in preview, worked out below). Build order step 90: what a handover carries of the request's
@@ -939,11 +966,13 @@ public class IntentFactsService {
             if (preview != null) {
                 hop.setPreviewFacts(previewFacts(preview, hop, chain, tenant, inputSchema, ref.id(), spec, envelope,
                         state, reading, loopCount, step, allowance, open, fallback, named, words, kinds, limits,
-                        answers, card));
+                        answers, card, money.why()));
             }
             return facts;
         } catch (RuntimeException e) {
-            reservation.release();
+            if (reservation.release() && !reservation.moneyFromCard()) {
+                releaseMoney(reservation.money());
+            }
             throw e;
         }
     }
@@ -1125,6 +1154,12 @@ public class IntentFactsService {
                 // (an account a refund goes to, say), is the card's.
                 all.removeIf(input -> inputOnCard(hop.arguments(), input, card, kinds, false));
                 outsideScope = outsideScope.stream().filter(all::contains).toList();
+            }
+            if (effect == ToolEffect.WRITE && type == CapabilityType.TOOL) {
+                // Build order step 101: an amount a change moves, in a currency the request names an amount in, is
+                // read by the request's money totals; so is the input beside it naming that amount's currency.
+                all.removeIf(input -> amountCounted(label, hop.arguments(), input, spec, kinds)
+                        || currencyCounted(label, hop.arguments(), input, spec, kinds));
             }
             uncovered = List.copyOf(all);
         }
@@ -1613,7 +1648,7 @@ public class IntentFactsService {
     /** A valid step's facts, under one label (or none), from what its check read and reserved. */
     private Map<String, Object> validFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, Reading s,
                                            int loopCount, int step, long allowance, boolean open, boolean fallback,
-                                           Wording words) {
+                                           Wording words, Reason moneyWhy) {
         boolean offTask = s.off().off();
         Reason offWhy = s.off().why();
         // Values a read reaches that the request doesn't name, which the person may add (build order step 69).
@@ -1673,11 +1708,12 @@ public class IntentFactsService {
         facts.put(IntentFacts.INPUT_NOT_ALLOWED, !s.notAllowed().isEmpty()); // build order step 83
         facts.put(IntentFacts.UNCOVERED_INPUT, !s.uncovered().isEmpty()); // build order step 83, rule 45
         facts.put(IntentFacts.FREE_TEXT_VALUE, s.freeText().asks()); // build order step 86
+        facts.put(IntentFacts.OVER_LIMIT, moneyWhy != null); // build order step 101
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
                 s.anySend(), addWhy, budgetReached, s.mood(), s.uncovered(), s.notAllowed(), s.outsideScope(),
-                s.unasked(), s.freeText(), s.handoverAsk(), s.retypes(), s.newRecipient()), words);
+                s.unasked(), s.freeText(), s.handoverAsk(), s.retypes(), s.newRecipient(), moneyWhy), words);
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
@@ -1695,7 +1731,7 @@ public class IntentFactsService {
                                       TaskState state, Reading real, int loopCount, int step, long allowance,
                                       boolean open, boolean fallback, Map<String, String> named, Wording words,
                                       DoorKinds kinds, DoorLimits limits, AddAnswers answers,
-                                      HoldService.ApprovedCard card) {
+                                      HoldService.ApprovedCard card, Reason moneyWhy) {
         try {
             TrustMarks m = marks;
             Reading s = reading(hop, chain, inputSchema, preview.label(), false, false, spec, envelope, fallback,
@@ -1703,7 +1739,7 @@ public class IntentFactsService {
                     kinds, answers, limits.openRoom(), card, state.outsideContentRead());
             int loops = s.loopKey().equals(real.loopKey()) ? loopCount : state.sentCount(s.loopKey()) + 1;
             return PreviewFacts.of(preview.id(), validFacts(hop, taskId, spec, state, s, loops, step, allowance, open,
-                    fallback, words));
+                    fallback, words, moneyWhy));
         } catch (RuntimeException e) {
             log.warn("Intent: what the label in preview for '{}' would have done couldn't be worked out ({}); "
                     + "recorded as a failed preview check", hop.publicName(), e.getClass().getSimpleName());
@@ -1741,8 +1777,13 @@ public class IntentFactsService {
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
                 fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, AddAnswers.NONE, limits.openRoom(),
                 null, state.outsideContentRead());
+        // Build order step 101: a test run is the request's first step, so nothing of its money is spent or waiting.
+        MoneyTotals.Ask ask = moneyAsk(hop, label.orElse(null), reading, kinds);
+        Map<String, Long> moneyLimits = MoneyTotals.limits(spec.ceilings());
+        Reason moneyWhy = ask == null || moneyLimits.isEmpty() ? null
+                : moneyReason(MoneyTotals.fit(moneyLimits, ask, c -> 0L), words);
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, 1, 1,
-                limits.allowance(namedCount(spec, kinds), 0), open, fallback, words);
+                limits.allowance(namedCount(spec, kinds), 0), open, fallback, words, moneyWhy);
     }
 
     /**
@@ -2473,7 +2514,7 @@ public class IntentFactsService {
                        boolean changeNotConfirmed, boolean anySend, Reason addWhy, boolean budgetReached,
                        Clause.Mood mood, List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
                        List<String> unasked, FreeText freeText, boolean handoverAsk, MessageScanner.Retypes retypes,
-                       boolean newRecipient) {
+                       boolean newRecipient, Reason moneyWhy) {
     }
 
     /**
@@ -2564,6 +2605,9 @@ public class IntentFactsService {
         if (!w.notAllowed().isEmpty()) {
             return words.reason(ReasonCode.INPUT_NOT_ALLOWED, fills("inputs", inputNames(w.notAllowed()),
                     "what", inputsOf(hop.capabilityType())));
+        }
+        if (w.moneyWhy() != null) {
+            return w.moneyWhy(); // build order step 101
         }
         if (w.unlabelled()) {
             return unreviewed;
@@ -2972,6 +3016,256 @@ public class IntentFactsService {
 
     /** An amount as compared: what it is counted in (a currency, or a kind of the door) and how much. */
     private record Amount(String unit, java.math.BigDecimal value) {
+    }
+
+    /**
+     * Build order step 101: what a step counts against the money its request allows, and why it may not go ahead.
+     *
+     * @param why      the step's reason when it would move more than the request allows, or null
+     * @param ids      the reservations the step counts: its own, or its card's, taken for the card's approved run
+     * @param fromCard whether those are its card's
+     */
+    private record MoneyCheck(Reason why, List<UUID> ids, boolean fromCard) {
+        static final MoneyCheck NONE = new MoneyCheck(null, List.of(), false);
+    }
+
+    /**
+     * Build order step 101: a step that moves money, in a request that names an amount, counts against it. In On what
+     * it moves is reserved in the database when it fits (an approved run takes what its card kept counted, and is
+     * checked again when that no longer counts), and a step another rule refuses anyway isn't counted; in Watch every
+     * step goes ahead, so what it moves is always counted. When the totals can't be read, a step in On that moves
+     * money is refused.
+     */
+    private MoneyCheck moneyCheck(Hop hop, UUID taskId, String tenant, TaskSpec spec, ToolLabel label, Reading s,
+                                  DoorKinds kinds, Instant now, boolean executingApproval, Wording words,
+                                  String fingerprint) {
+        MoneyTotals totals = moneyTotals;
+        IntentMode mode = hop.stepMode() != null ? hop.stepMode().mode() : null;
+        if (totals == null || mode == null || mode == IntentMode.OFF) {
+            return MoneyCheck.NONE;
+        }
+        boolean enforces = mode.enforces();
+        if (enforces && refusedAnyway(s)) {
+            return MoneyCheck.NONE;
+        }
+        Map<String, Long> limits = MoneyTotals.limits(spec.ceilings());
+        MoneyTotals.Ask ask = limits.isEmpty() ? null : moneyAsk(hop, label, s, kinds);
+        if (ask == null) {
+            return MoneyCheck.NONE;
+        }
+        try {
+            if (enforces && executingApproval && hop.approvedHold() != null) {
+                List<UUID> kept = totals.claimForRun(hop.approvedHold(), now);
+                if (!kept.isEmpty()) {
+                    return new MoneyCheck(null, kept, true);
+                }
+            }
+            // In Watch every step goes ahead, so what it moves is counted even past the limit.
+            MoneyTotals.Outcome o = totals.reserve(tenant, taskId, limits, ask, hop.publicName(), fingerprint, now,
+                    now.plus(MoneyTotals.STEP_WINDOW), !enforces);
+            return new MoneyCheck(moneyReason(o, words), o.ids(), false);
+        } catch (RuntimeException e) {
+            log.warn("Intent: the money request {} moved couldn't be read ({}); a step that moves money is {}", taskId,
+                    e.getClass().getSimpleName(), enforces ? "refused" : "not counted");
+            return enforces ? new MoneyCheck(words.reason(ReasonCode.MONEY_UNCHECKED), List.of(), false)
+                    : MoneyCheck.NONE;
+        }
+    }
+
+    /**
+     * Build order step 101: whether the request's money totals read this input of a change: the label says it is an
+     * amount, and its value reads as money in currencies the request names an amount in, each counted against it.
+     */
+    private boolean amountCounted(ToolLabel label, Map<String, Object> args, String input, TaskSpec spec,
+                                  DoorKinds kinds) {
+        return moneyTotals != null && label.role(input) == LabelRole.AMOUNT && args != null && args.get(input) != null
+                && readAsMoney(args, input, spec, kinds);
+    }
+
+    /** Build order step 101: whether an input's value reads as money, all of it in currencies the request names. */
+    private boolean readAsMoney(Map<String, Object> args, String input, TaskSpec spec, DoorKinds kinds) {
+        Map<String, Long> limits = MoneyTotals.limits(spec.ceilings());
+        MessageScanner.Retypes read = messageScanner.inputRetypes(args, input, kinds);
+        List<MessageScanner.Retype> money = read.values().stream()
+                .filter(v -> v.kind().startsWith(MessageScanner.AMOUNT_KIND + ":")).toList();
+        return !limits.isEmpty() && !read.unchecked() && !money.isEmpty() && money.stream()
+                .allMatch(v -> limits.containsKey(v.kind().substring(MessageScanner.AMOUNT_KIND.length() + 1)));
+    }
+
+    /**
+     * Build order step 101: whether an input named for a currency ("currency": "USD") is the unit of an amount the
+     * request's money totals count beside it: its value is a currency the request names an amount in, and an input the
+     * totals read for money reads as money in such currencies. The totals read that amount in this currency and refuse
+     * one the request names no amount in, so the input needs no role of its own (an order's drafted label gives it
+     * none).
+     */
+    private boolean currencyCounted(ToolLabel label, Map<String, Object> args, String input, TaskSpec spec,
+                                    DoorKinds kinds) {
+        if (moneyTotals == null || args == null || !(args.get(input) instanceof String value)
+                || !ValueShapes.hints(TextForms.normalise(input)).contains(ValueShapes.NameHint.CURRENCY)) {
+            return false;
+        }
+        String code = TextForms.normalise(value).strip().toUpperCase(Locale.ROOT);
+        if (!MoneyTotals.limits(spec.ceilings()).containsKey(code)) {
+            return false;
+        }
+        for (String amount : moneyInputs(label, args)) {
+            if (!amount.equals(input) && args.get(amount) != null && readAsMoney(args, amount, spec, kinds)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Build order step 101: the inputs the money totals read for what a change moves: those its label marks as an
+     * amount, and those named for money that it gives no other role than a quantity.
+     */
+    private static List<String> moneyInputs(ToolLabel label, Map<String, Object> args) {
+        List<String> inputs = new ArrayList<>(label.inputsWith(LabelRole.AMOUNT));
+        if (args != null) {
+            for (String input : args.keySet()) {
+                LabelRole role = label.role(input);
+                if (!inputs.contains(input) && (role == null || role == LabelRole.QUANTITY) && moneyInput(input)) {
+                    inputs.add(input);
+                }
+            }
+        }
+        return inputs;
+    }
+
+    /** Build order step 101: a step one of the earlier rules refuses whatever money it moves. */
+    private static boolean refusedAnyway(Reading s) {
+        return s.off().off() || s.sendNotAsked() || s.handover() || s.unlabelledValue() || !s.notAllowed().isEmpty();
+    }
+
+    /**
+     * Build order step 101: what a step moves in money, or null when it moves none: a reviewed change whose label
+     * marks an input as an amount (or has an input named for money and given no other role), or a change through a
+     * tool the door's config pack says moves money. Each amount it gives is read as its card would read it, in its
+     * currency; a value that can't be read as an amount of money, or a step that gives none, counts as the whole limit.
+     */
+    private MoneyTotals.Ask moneyAsk(Hop hop, ToolLabel label, Reading s, DoorKinds kinds) {
+        if (hop.capabilityType() != CapabilityType.TOOL || label == null || s.broken()
+                || s.effect() != ToolEffect.WRITE) {
+            return null;
+        }
+        Map<String, Object> args = hop.arguments();
+        List<String> inputs = moneyInputs(label, args);
+        if (inputs.isEmpty() && !kinds.movesMoney(hop.publicName())) {
+            return null;
+        }
+        Map<String, Long> moved = new TreeMap<>();
+        for (String input : inputs) {
+            if (args == null || args.get(input) == null) {
+                continue;
+            }
+            MessageScanner.Retypes read = messageScanner.inputRetypes(args, input, kinds);
+            List<MessageScanner.Retype> money = read.values().stream()
+                    .filter(v -> v.kind().startsWith(MessageScanner.AMOUNT_KIND + ":")).toList();
+            if (read.unchecked() || money.isEmpty()) {
+                return MoneyTotals.Ask.whole();
+            }
+            for (MessageScanner.Retype v : money) {
+                try {
+                    moved.merge(v.kind().substring(MessageScanner.AMOUNT_KIND.length() + 1),
+                            Long.parseLong(v.key().substring(v.key().indexOf(':') + 1)), MoneyTotals::add);
+                } catch (RuntimeException e) {
+                    return MoneyTotals.Ask.whole(); // not a whole number of the currency's smallest unit
+                }
+            }
+        }
+        return moved.isEmpty() ? MoneyTotals.Ask.whole() : MoneyTotals.Ask.of(moved);
+    }
+
+    /** Build order step 101: why a step may not go ahead for the money its request allows; null when it may. */
+    private static Reason moneyReason(MoneyTotals.Outcome o, Wording words) {
+        if (o == null || !o.refused()) {
+            return null;
+        }
+        if (o.kind() == MoneyTotals.Outcome.Kind.NOT_ALLOWED) {
+            return words.reason(ReasonCode.MONEY_CURRENCY, fills("currency", o.currency()));
+        }
+        String limit = MoneyTotals.shown(o.currency(), o.limit());
+        String counted = MoneyTotals.shown(o.currency(), o.counted());
+        if (o.wholeLimit()) {
+            return words.reason(ReasonCode.MONEY_WHOLE_LIMIT, fills("limit", limit, "counted", counted));
+        }
+        String asked = MoneyTotals.shown(o.currency(), o.asked());
+        return o.counted() == 0 ? words.reason(ReasonCode.MONEY_PAST_LIMIT, fills("asked", asked, "limit", limit))
+                : words.reason(ReasonCode.MONEY_OVER_LIMIT, fills("asked", asked, "limit", limit, "counted", counted));
+    }
+
+    /**
+     * Build order step 101: the step's call as its card would know it: its tool and its inputs compared the way a card
+     * compares them ({@link #holdIdentityArgs}), so a repeat of a call that waits on a card, which can only become that
+     * card, matches it. One that can't be read matches no card.
+     */
+    private static String callFingerprint(Hop hop, ToolLabel label, String inputSchema, TaskEnvelope task,
+                                          DoorKinds kinds) {
+        try {
+            String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
+            Map<String, Object> identity = new LinkedHashMap<>();
+            identity.put("type", hop.capabilityType() != null ? hop.capabilityType().name() : null);
+            identity.put("publicName", hop.publicName());
+            identity.put("server", hop.serverName());
+            identity.put("original", hop.originalName());
+            identity.put("args", holdIdentityArgs(hop.arguments(), label, schemaInputNames(inputSchema), ownerEmail,
+                    kinds));
+            return CanonicalJson.s256(CanonicalJson.bytes(identity));
+        } catch (RuntimeException e) {
+            return UUID.randomUUID().toString();
+        }
+    }
+
+    /**
+     * Build order step 101: the money of a step that wasn't sent. A card's money (an approved run that didn't happen)
+     * stays the card's: it counts while the card may still run, and goes back when the card ends. A step now waiting
+     * on a new card keeps its money counted while the card waits and through its run; any other gives it back.
+     */
+    private void moneyNotSent(Hop hop, IntentReservation r, boolean refused) {
+        if (r.money().isEmpty() || r.moneyFromCard()) {
+            return;
+        }
+        HoldOutcome held = hop.holdOutcome();
+        MoneyTotals totals = moneyTotals;
+        if (!refused && held != null && held.result() == HoldOutcome.Result.HELD && held.holdId() != null
+                && totals != null) {
+            try {
+                totals.keepFor(r.money(), held.holdId(), Instant.now().plus(properties.getApprovalTtl())
+                        .plusSeconds(StsService.TOKEN_SECONDS).plus(MoneyTotals.RUN_WINDOW));
+                return;
+            } catch (RuntimeException e) {
+                log.warn("Intent: the money of a step waiting on its card couldn't be kept counted ({}); it counts "
+                        + "until its own time ends, and its run is checked again", e.getClass().getSimpleName());
+                return;
+            }
+        }
+        releaseMoney(r.money());
+    }
+
+    private void spendMoney(List<UUID> ids) {
+        MoneyTotals totals = moneyTotals;
+        if (totals != null && ids != null && !ids.isEmpty()) {
+            try {
+                totals.spend(ids, Instant.now());
+            } catch (RuntimeException e) {
+                log.warn("Intent: money a sent step moved couldn't be marked spent ({}); it counts until its time "
+                        + "ends", e.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private void releaseMoney(List<UUID> ids) {
+        MoneyTotals totals = moneyTotals;
+        if (totals != null && ids != null && !ids.isEmpty()) {
+            try {
+                totals.release(ids, Instant.now());
+            } catch (RuntimeException e) {
+                log.warn("Intent: money a step didn't move couldn't be given back ({}); it counts until its time ends",
+                        e.getClass().getSimpleName());
+            }
+        }
     }
 
     /**

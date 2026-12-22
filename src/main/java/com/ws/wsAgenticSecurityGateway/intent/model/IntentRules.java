@@ -53,6 +53,8 @@ public final class IntentRules {
     public static final String UNLABELLED_VALUE = "intent-unlabelled-value";
     /** A value a reviewed tool's label doesn't allow for one of its inputs (build order step 83). */
     public static final String INPUT_NOT_ALLOWED = "intent-input-not-allowed";
+    /** Build order step 101: a step that would move more money than its request allows. */
+    public static final String OVER_LIMIT = "intent-over-limit";
     /** An input of a reviewed tool its label gives no role (build order step 83, rule 45): asks the person. */
     public static final String UNCOVERED_INPUT = "intent-uncovered-input";
     public static final String UNLABELLED = "intent-unlabelled";
@@ -236,6 +238,15 @@ public final class IntentRules {
                             + "input the review says is never used, or a fixed input with any other value." + APPLIES,
                     "This tool's review doesn't allow a value this step gives one of its inputs, so it was not run.",
                     "A value the tool's review doesn't allow"),
+            new Rule(OVER_LIMIT, 28, Kind.DENY, IntentFacts.OVER_LIMIT,
+                    "Blocks a step that would move more money than its request allows. In each currency, what the "
+                            + "request's steps spent, what waits for the person and this step together can't go past "
+                            + "the lowest \"up to\" amount the request names (or its exact amounts added up); a step "
+                            + "in a currency the request names no amount in is blocked too, and a step that moves "
+                            + "money without saying how much counts as the whole amount. Totals are kept by the "
+                            + "gateway, so they hold through the person's approvals and restarts." + APPLIES,
+                    "This step would move more money than the request allows, so it was not run.",
+                    "Money past what the request allows"),
             new Rule(UNLABELLED, 40, Kind.ASK, IntentFacts.UNLABELLED,
                     "Asks the person before a tool the gateway has no label for is used." + APPLIES, null,
                     "A tool with no label",

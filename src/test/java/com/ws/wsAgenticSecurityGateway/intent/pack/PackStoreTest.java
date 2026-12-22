@@ -1296,6 +1296,27 @@ class PackStoreTest {
     }
 
     @Test
+    @DisplayName("Build order step 101: a door's tools that move money are those its pack's actions in force that move "
+            + "money rely on; drafts, a removed pack, another door and another tenant give none")
+    void moneyToolsInForceOnly() {
+        assertThat(store.kinds(TENANT, CONSOLE).moneyTools()).isEmpty();
+        install(CONSOLE, "finance");
+        assertThat(store.kinds(TENANT, CONSOLE).moneyTools()).as("drafts").isEmpty();
+        approveFinance();
+        com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds k = store.kinds(TENANT, CONSOLE);
+        assertThat(k.moneyTools()).containsExactly("broker_place_order");
+        assertThat(k.movesMoney("broker_place_order")).isTrue();
+        assertThat(k.movesMoney("broker_market_data")).as("a read the pack names").isFalse();
+        assertThat(k.movesMoney(null)).isFalse();
+        assertThat(k.withAliases(k.aliases()).moneyTools()).as("kept with other aliases")
+                .containsExactly("broker_place_order");
+        assertThat(store.kinds(TENANT, "helpdesk-app").moneyTools()).as("another door").isEmpty();
+        assertThat(store.kinds("another-tenant", CONSOLE).moneyTools()).as("another tenant").isEmpty();
+        store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r");
+        assertThat(store.kinds(TENANT, CONSOLE).moneyTools()).as("removed").isEmpty();
+    }
+
+    @Test
     @DisplayName("Reading a door's words never fails a step: when the store can't be read, the neutral words")
     void wordingNeverFails() {
         approveFinance();

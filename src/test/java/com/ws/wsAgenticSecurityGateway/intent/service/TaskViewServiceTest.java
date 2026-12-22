@@ -17,6 +17,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
+import com.ws.wsAgenticSecurityGateway.intent.money.InMemoryMoneyTotals;
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunKey;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import org.junit.jupiter.api.BeforeEach;
@@ -189,6 +191,36 @@ class TaskViewServiceTest {
     // ── The request ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
+    @DisplayName("money (build order step 101): each currency the request names an amount in, with its limit, what was "
+            + "spent and what waits, as people read them; none until a step that moves money is checked, and none "
+            + "when the totals can't be read")
+    void money() {
+        given(research("TSLA").build());
+        known();
+        assertThat(reply(DURING).body().get("money")).as("no totals").isEqualTo(List.of());
+        InMemoryMoneyTotals.Tables tables = new InMemoryMoneyTotals.Tables();
+        MoneyTotals totals = InMemoryMoneyTotals.over(tables);
+        view.setMoneyTotals(totals);
+        assertThat(reply(DURING).body().get("money")).as("nothing checked yet").isEqualTo(List.of());
+
+        Map<String, Long> limits = Map.of("USD", 10_000L);
+        Instant until = DURING.plusSeconds(600);
+        totals.spend(totals.reserve(TENANT, taskId, limits, MoneyTotals.Ask.of(Map.of("USD", 4_000L)), "order", "a",
+                DURING, until, false).ids(), DURING);
+        List<Map<String, Object>> money = list(reply(DURING).body().get("money"));
+        assertThat(money).singleElement().satisfies(m -> assertThat(m).containsEntry("currency", "USD")
+                .containsEntry("limit", "USD 100.00").containsEntry("spent", "USD 40.00")
+                .containsEntry("waiting", null).containsEntry("over", null));
+        totals.reserve(TENANT, taskId, limits, MoneyTotals.Ask.of(Map.of("USD", 2_500L)), "order", "b", DURING, until,
+                false);
+        assertThat(list(reply(DURING).body().get("money"))).singleElement()
+                .satisfies(m -> assertThat(m).containsEntry("waiting", "USD 25.00"));
+
+        tables.down = true;
+        assertThat(reply(DURING).body().get("money")).as("can't be read").isEqualTo(List.of());
+    }
+
+    @Test
     @DisplayName("body: task, steps, stepsDropped, approvals, in that order; the task has the summary plus status, "
             + "why it fell back or stopped (step 19), the stop's limit, steps, and what the person can do next "
             + "(step 23)")
@@ -199,7 +231,7 @@ class TaskViewServiceTest {
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values", "bound",
-                "found", "finish");
+                "money", "found", "finish");
         Map<String, Object> values = map(r.body().get("values"));
         assertThat(values.keySet()).containsExactly("added", "notAdded", "record", "note");
         assertThat(values).containsEntry("added", List.of()).containsEntry("notAdded", List.of())

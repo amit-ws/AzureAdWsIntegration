@@ -1982,6 +1982,7 @@ public class HopOrchestrator {
         hop.setTraceId(traceId);
         hop.setTaskRef(call.taskRef());
         hop.markApprovedRun(); // its hold shows how it went; it isn't a new step in the person's list (piece 13)
+        hop.setApprovedHold(call.holdId()); // build order step 101: the run takes the money its card kept counted
         // The run is the held step's request (M0b), from the verified hold. A request that ran a step while task
         // checks were off since then can't go on: the run of its card is refused like any of its steps.
         if (call.runId() != null) {

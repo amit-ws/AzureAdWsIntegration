@@ -499,6 +499,74 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 101: the request's money against what it allows: each currency's limit, spent and "
+            + "waiting in plain words, and each step's money with where it stands; none without totals or a money "
+            + "step; a turn that finishes the request shows its money too")
+    void moneyTrail() throws IOException {
+        assertThat(service.moneyTrail(TENANT, TASK)).as("no totals on this gateway").isNull();
+        com.ws.wsAgenticSecurityGateway.intent.money.InMemoryMoneyTotals.Tables tables =
+                new com.ws.wsAgenticSecurityGateway.intent.money.InMemoryMoneyTotals.Tables();
+        com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals money =
+                com.ws.wsAgenticSecurityGateway.intent.money.InMemoryMoneyTotals.over(tables);
+        service.setMoneyTotals(money);
+        assertThat(service.moneyTrail(TENANT, TASK)).as("no money step").isNull();
+        assertThat(service.moneyTrail(TENANT, null)).isNull();
+
+        java.time.Instant now = java.time.Instant.now();
+        Map<String, Long> limits = Map.of("USD", 10_000L);
+        money.spend(money.reserve(TENANT, TASK, limits,
+                com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals.Ask.of(Map.of("USD", 4_000L)),
+                "broker_place_amount_order", "a", now, now.plusSeconds(600), false).ids(), now);
+        List<UUID> waiting = money.reserve(TENANT, TASK, limits,
+                com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals.Ask.whole(), "broker_place_order", "b", now,
+                now.plusSeconds(600), true).ids();
+        money.keepFor(waiting, UUID.randomUUID(), now.plusSeconds(1_800));
+
+        Map<String, Object> trail = service.moneyTrail(TENANT, TASK);
+        assertThat(list(trail.get("totals"))).singleElement().satisfies(t -> assertThat(t)
+                .containsEntry("currency", "USD").containsEntry("limit", "USD 100.00")
+                .containsEntry("spent", "USD 40.00").containsEntry("waiting", "USD 100.00")
+                .containsEntry("text", "Spent USD 40.00 of up to USD 100.00; USD 100.00 waiting.")
+                .containsEntry("over", null));
+        List<Map<String, Object>> rows = list(trail.get("rows"));
+        assertThat(rows).extracting(r -> r.get("state")).containsExactly("spent", "waiting");
+        assertThat(rows.get(0)).containsEntry("tool", "broker_place_amount_order").containsEntry("amount",
+                "USD 40.00").containsEntry("wholeLimit", false).containsEntry("line", "Spent: the step was sent.");
+        assertThat(rows.get(1)).containsEntry("wholeLimit", true).containsEntry("line", "Counted while the step waits "
+                + "for the person's OK. The step didn't say how much it moves, so it counted as the whole limit.");
+        assertThat(service.moneyTrail("another-tenant", TASK)).isNull();
+
+        IntentRunEntity finishing = run("ON");
+        finishing.setTaskId(null);
+        finishing.setFinishTaskId(TASK);
+        given(finishing, stored("finish-order-answered-from-approved-result"));
+        when(runs.findFinishing(TENANT, RUN)).thenReturn(List.of());
+        assertThat(service.report(finishing).get("money")).as("a turn that finishes the request shows its money")
+                .isEqualTo(trail);
+        finishing.setFinishTaskId(null);
+        assertThat(service.report(finishing).get("money")).as("a run with no request").isNull();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> list(Object o) {
+        return (List<Map<String, Object>>) o;
+    }
+
+    @Test
+    @DisplayName("Build order step 101: where a step's money stands, in plain words")
+    void moneyLines() {
+        assertThat(RunTexts.moneyTotal("USD 40.00", "USD 100.00", null)).isEqualTo("Spent USD 40.00 of up to "
+                + "USD 100.00.");
+        assertThat(RunTexts.moneyLine("sending", false, false)).isEqualTo("Counted while the step is being sent.");
+        assertThat(RunTexts.moneyLine("released", false, true)).isEqualTo("Given back: the step wasn't sent.");
+        assertThat(RunTexts.moneyLine("lapsed", false, true)).isEqualTo("No longer counted: the card's time ran out "
+                + "before its step was settled.");
+        assertThat(RunTexts.moneyLine("lapsed", false, false)).isEqualTo("No longer counted: the step never "
+                + "reported back in time.");
+        assertThat(RunTexts.moneyLine(null, false, false)).isEqualTo("Counted.");
+    }
+
+    @Test
     @DisplayName("each step's reason shows its code beside it (build order step 52): the code decides whether the reason "
             + "is the step's own; anything but a code, and records from before codes, go by the words and show none")
     void reasonCodes() throws IOException {

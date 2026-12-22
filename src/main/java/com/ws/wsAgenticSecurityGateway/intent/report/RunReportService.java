@@ -441,6 +441,8 @@ public class RunReportService {
         out.put("grants", grants); // values the person added, or chose not to (build order step 69)
         out.put("grantRecord", grantRecord(run.getTaskId(), byRun, grants)); // build order step 70
         out.put("bindings", bindingTrail(tenant, run.getTaskId())); // build order step 97
+        // Build order step 101: the money of the request the run uses: its own, or the one its turn finishes (step 71).
+        out.put("money", moneyTrail(tenant, run.getTaskId() != null ? run.getTaskId() : run.getFinishTaskId()));
 
         Set<String> processed = processed(tenant, steps);
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
@@ -1155,6 +1157,56 @@ public class RunReportService {
         out.put("seen", rows.size() - bound);
         out.put("text", t.cut() == 0 ? RunTexts.bindingsIntact(bound, rows.size() - bound)
                 : RunTexts.bindingsChanged(t.cut()));
+        out.put("rows", rows);
+        return out;
+    }
+
+    private volatile com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals moneyTotals;
+
+    @Autowired(required = false)
+    void setMoneyTotals(com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals moneyTotals) {
+        this.moneyTotals = moneyTotals;
+    }
+
+    /**
+     * Build order step 101: the request's money against what it allows: in each currency it names an amount in, the
+     * limit, what its steps spent and what waits, and each step's reservation as it stands, oldest first (the newest
+     * kept when there are many). Null for a request no step that moves money was checked in.
+     */
+    Map<String, Object> moneyTrail(String tenant, UUID taskId) {
+        com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals m = moneyTotals;
+        if (m == null || taskId == null) {
+            return null;
+        }
+        com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals.View v = m.view(tenant, taskId, Instant.now());
+        if (v.isEmpty()) {
+            return null;
+        }
+        List<Map<String, Object>> totals = new ArrayList<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals.Total t : v.totals()) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("currency", t.currency());
+            one.put("limit", t.limitShown());
+            one.put("spent", t.spentShown());
+            one.put("waiting", t.waitingShown());
+            one.put("text", RunTexts.moneyTotal(t.spentShown(), t.limitShown(), t.waiting() > 0 ? t.waitingShown()
+                    : null));
+            one.put("over", t.spent() > t.limit() ? Boolean.TRUE : null); // only in Watch, where every step goes ahead
+            totals.add(one);
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals.Line l : v.lines()) {
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("tool", l.tool());
+            one.put("amount", l.amountShown());
+            one.put("wholeLimit", l.wholeLimit());
+            one.put("state", l.state());
+            one.put("at", l.at() == null ? null : l.at().toString());
+            one.put("line", RunTexts.moneyLine(l.state(), l.wholeLimit(), l.onCard()));
+            rows.add(one);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("totals", totals);
         out.put("rows", rows);
         return out;
     }

@@ -316,6 +316,16 @@ public final class Hop {
     public void markExactApprovedAction() { this.exactApprovedAction = true; }
 
     /**
+     * Build order step 101: the card this approved run runs, set by the spine before it runs an approved call, so the
+     * run takes the money its step kept counted while the card waited.
+     */
+    private volatile UUID approvedHold;
+
+    public UUID approvedHold() { return approvedHold; }
+
+    public void setApprovedHold(UUID holdId) { this.approvedHold = holdId; }
+
+    /**
      * Build order step 89: the fingerprint of the exact call the person approved on this run's card, set by the
      * approval that runs it; with the claim it becomes the approval this run's token carries.
      */

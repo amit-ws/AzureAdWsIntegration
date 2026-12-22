@@ -159,6 +159,10 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.ANSWER_HELD, "The step reads something that came back in an earlier answer of the "
                 + "request, not from the person's words. It runs, and its answer waits for the person unless what the "
                 + "system wrote in it names them or someone the request is about."));
+        e.add(yesNo(IntentFacts.OVER_LIMIT, "The step would move more money than the request allows: what its steps "
+                + "spent, what waits for the person and this step together go past the amount the request names in "
+                + "that currency, or the request names no amount in it. A step that doesn't say how much it moves "
+                + "counts as the whole amount."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));
         e.add(new Entry(IntentFacts.LOOP_COUNT, NUMBER, List.of(),
                 "How many times this assistant has tried this exact call, this time included."));

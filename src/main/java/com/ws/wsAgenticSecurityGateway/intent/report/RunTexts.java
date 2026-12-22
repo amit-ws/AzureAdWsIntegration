@@ -760,4 +760,26 @@ final class RunTexts {
         String t = text.strip();
         return t.isEmpty() ? t : Character.toUpperCase(t.charAt(0)) + t.substring(1);
     }
+
+    /**
+     * Build order step 101: a request's money in one currency, in plain words: what was spent of what it allows, and
+     * what waits, if anything.
+     */
+    static String moneyTotal(String spent, String limit, String waiting) {
+        return "Spent " + spent + " of up to " + limit + (waiting == null ? "." : "; " + waiting + " waiting.");
+    }
+
+    /** Build order step 101: where a step's money stands, in plain words. */
+    static String moneyLine(String state, boolean wholeLimit, boolean onCard) {
+        String how = switch (state == null ? "" : state) {
+            case "spent" -> "Spent: the step was sent.";
+            case "waiting" -> "Counted while the step waits for the person's OK.";
+            case "sending" -> "Counted while the step is being sent.";
+            case "released" -> "Given back: the step wasn't sent.";
+            case "lapsed" -> onCard ? "No longer counted: the card's time ran out before its step was settled."
+                    : "No longer counted: the step never reported back in time.";
+            default -> "Counted.";
+        };
+        return wholeLimit ? how + " The step didn't say how much it moves, so it counted as the whole limit." : how;
+    }
 }

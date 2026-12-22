@@ -1016,6 +1016,40 @@ class ApprovalServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 101: a declined card, and an approved one whose call wasn't sent, give back the "
+            + "money their step kept counted; one whose call was sent leaves it spent")
+    void cardMoney() {
+        com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals money =
+                mock(com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals.class);
+        service.setMoneyTotals(money);
+        UUID declined = quoteHold("A");
+        assertThat(service.decline(person, declined.toString(), Instant.now()).status()).isEqualTo(200);
+        verify(money).releaseHold(eq(declined), any());
+
+        UUID notSent = quoteHold("B");
+        doAnswer(inv -> {
+            BooleanSupplier claim = inv.getArgument(2);
+            if (!claim.getAsBoolean()) {
+                return ApprovedRun.notClaimed("corr-run", "trace-held");
+            }
+            return new ApprovedRun(ApprovedRun.Outcome.FAILED, "NOT_SENT", "not sent", false, null, "corr-run",
+                    "trace-held");
+        }).when(orchestrator).runApproved(any(), any(), any());
+        assertThat(approve(notSent).status()).isEqualTo(200);
+        verify(money).releaseHold(eq(notSent), any());
+
+        UUID ran = quoteHold("C");
+        runsWithCode(ApprovedRun.Outcome.DONE, "DONE", ok());
+        assertThat(approve(ran).status()).isEqualTo(200);
+        verify(money, never()).releaseHold(eq(ran), any());
+
+        doThrow(new IllegalStateException("database down")).when(money).releaseHold(any(), any());
+        UUID down = quoteHold("D");
+        assertThat(service.decline(person, down.toString(), Instant.now()).status())
+                .as("the money not given back doesn't fail the answer").isEqualTo(200);
+    }
+
+    @Test
     @DisplayName("Build order step 98: declining a held answer says the assistant won't get it (the read already ran), "
             + "and the card reads as not released; nothing is released")
     void answerDeclined() {

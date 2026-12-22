@@ -19,3 +19,4 @@ intent-input-not-allowed
 intent-uncovered-input
 intent-free-text-value
 intent-handover-ask
+intent-over-limit

@@ -34,7 +34,8 @@ class IntentRulesSettingsTest {
             List<IntentRules.Rule> blocking = IntentRules.ALL.stream()
                     .filter(r -> r.kind() == IntentRules.Kind.DENY).toList();
             assertThat(blocking).extracting(IntentRules.Rule::blockCode).containsExactly("WORDS_WRONG_PLACE",
-                    "SEND_NOT_ASKED", "OFF_TASK", "LOOP", "HANDOVER", "UNLABELLED_VALUE", "INPUT_NOT_ALLOWED");
+                    "SEND_NOT_ASKED", "OFF_TASK", "LOOP", "HANDOVER", "UNLABELLED_VALUE", "INPUT_NOT_ALLOWED",
+                    "OVER_LIMIT");
             for (IntentRules.Rule r : blocking) {
                 assertThat(IntentRules.refusing(facts(r.fact(), true))).contains(r);
                 assertThat(IntentRules.refusing(facts(r.fact(), false))).isEmpty();

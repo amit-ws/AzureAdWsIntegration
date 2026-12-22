@@ -746,7 +746,32 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
         }
         return PackKinds.doorKinds(byKey, forms, p.pack()).withAliases(PackKinds.aliases(byKey, aliases))
-                .withDirections(directionsInForce(p));
+                .withDirections(directionsInForce(p)).withMoneyTools(moneyToolsInForce(p));
+    }
+
+    /**
+     * Build order step 101: the tools a door's actions in force that move money rely on, by the name agents see. An
+     * action whose body or tools can't be read names none.
+     */
+    static Set<String> moneyToolsInForce(DoorPack p) {
+        Set<String> out = new TreeSet<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.ACTION || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                if (MAPPER.readTree(i.row().getBody()).path(PackCatalog.MONEY).asBoolean(false)) {
+                    for (PackFile.Need n : needsOf(i.row())) {
+                        if (n != null && n.protocol() != null && n.owner() != null && n.key() != null) {
+                            out.add(publicName(n.protocol(), n.owner(), n.key()));
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                // Left out: an action that can't be read names no tool.
+            }
+        }
+        return out;
     }
 
     /** The ways a change may go at a door (build order step 79), from its pack's actions in force. */

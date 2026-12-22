@@ -169,6 +169,25 @@ public enum ReasonCode {
     /** A change on a value bound to the request whose amount can't be checked against its record (step 97). */
     BOUND_AMOUNT_UNCHECKED(Group.OUTSIDE, "the assistant tried to move an amount on {target} that can't be checked "
             + "against its record: it isn't one amount, or it's in another currency"),
+    /**
+     * A step that would take its request past the money it allows (build order step 101): {asked} on top of
+     * {counted} already spent or waiting, against {limit}.
+     */
+    MONEY_OVER_LIMIT(Group.OUTSIDE, "this would move {asked}, but your request allows up to {limit} and {counted} of "
+            + "that is already spent or waiting for your OK"),
+    /** A step that alone would move more money ({asked}) than its request allows ({limit}; build order step 101). */
+    MONEY_PAST_LIMIT(Group.OUTSIDE, "this would move {asked}, but your request allows up to {limit}"),
+    /**
+     * A step that moves money without saying how much, so it counts as the request's whole limit ({limit}), when part
+     * of it ({counted}) is already spent or waiting (build order step 101).
+     */
+    MONEY_WHOLE_LIMIT(Group.OUTSIDE, "this doesn't say how much money it moves, so it counts as your whole limit of "
+            + "{limit}, and {counted} of that is already spent or waiting for your OK"),
+    /** A step that moves money in a currency ({currency}) the request names no amount in (build order step 101). */
+    MONEY_CURRENCY(Group.OUTSIDE, "this would move money in {currency}, and your request names no amount in "
+            + "{currency}"),
+    /** The money a request has moved couldn't be read, so a step that moves money can't be checked (step 101). */
+    MONEY_UNCHECKED(Group.OUTSIDE, "the money your request has already moved couldn't be checked just now"),
     /** A step doing what a part of the request asked not to be done (build order step 67). */
     ASKED_NOT_TO(Group.OUTSIDE, "your request asked for this not to be done"),
     /**

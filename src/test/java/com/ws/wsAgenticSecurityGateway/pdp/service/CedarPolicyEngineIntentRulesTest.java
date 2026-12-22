@@ -51,11 +51,11 @@ class CedarPolicyEngineIntentRulesTest {
     // ── The texts ────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("the eighteen texts, exactly: a bare head, one '== true' fact each, the gate as 'unless'")
+    @DisplayName("the nineteen texts, exactly: a bare head, one '== true' fact each, the gate as 'unless'")
     void exactTexts() {
         Map<String, String> texts = new HashMap<>();
         IntentRules.ALL.forEach(r -> texts.put(r.id(), r.text()));
-        assertThat(texts).hasSize(18).containsExactlyInAnyOrderEntriesOf(Map.ofEntries(
+        assertThat(texts).hasSize(19).containsExactlyInAnyOrderEntriesOf(Map.ofEntries(
                 Map.entry("intent-words-wrong-place", "@id(\"intent-words-wrong-place\")\nforbid(principal, action, "
                         + "resource) when { context.intentWordsWrongPlace == true };"),
                 Map.entry("intent-no-valid-task", "@id(\"intent-no-valid-task\")\nforbid(principal, action, resource) "
@@ -72,6 +72,8 @@ class CedarPolicyEngineIntentRulesTest {
                         + "resource) when { context.intentUnlabelledValue == true };"),
                 Map.entry("intent-input-not-allowed", "@id(\"intent-input-not-allowed\")\nforbid(principal, action, "
                         + "resource) when { context.intentInputNotAllowed == true };"),
+                Map.entry("intent-over-limit", "@id(\"intent-over-limit\")\nforbid(principal, action, resource) "
+                        + "when { context.intentOverLimit == true };"),
                 Map.entry("intent-unlabelled", "@id(\"intent-unlabelled\")\n@outcome(\"approval\")\nforbid(principal, "
                         + "action, resource) when { context.intentUnlabelled == true };"),
                 Map.entry("intent-change-in-research", "@id(\"intent-change-in-research\")\n@outcome(\"approval\")\n"
@@ -96,7 +98,7 @@ class CedarPolicyEngineIntentRulesTest {
 
     @Test
     @DisplayName("every rule: valid, reported by its own id, reserved prefix, no effect word in the id, priorities "
-            + "20-27/40-49")
+            + "20-28/40-49")
     void textsAreSafe() {
         for (IntentRules.Rule r : IntentRules.ALL) {
             assertThat(engine.validatePolicy(r.text())).as(r.id()).isNull();
@@ -109,11 +111,12 @@ class CedarPolicyEngineIntentRulesTest {
             assertThat(IntentFacts.isReserved(r.fact())).as(r.id()).isTrue();
         }
         assertThat(IntentRules.ALL).extracting(IntentRules.Rule::priority)
-                .containsExactly(20, 21, 22, 23, 24, 25, 26, 27, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49);
+                .containsExactly(20, 21, 22, 23, 24, 25, 26, 27, 28, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49);
         assertThat(IntentRules.ALL).extracting(IntentRules.Rule::id).containsExactly(
                 IntentRules.WORDS_WRONG_PLACE, IntentRules.NO_VALID_TASK, IntentRules.SEND_NOT_ASKED,
                 IntentRules.OFF_TASK, IntentRules.LOOP, IntentRules.HANDOVER, IntentRules.UNLABELLED_VALUE,
-                IntentRules.INPUT_NOT_ALLOWED, IntentRules.UNLABELLED, IntentRules.CHANGE_IN_READ_ONLY,
+                IntentRules.INPUT_NOT_ALLOWED, IntentRules.OVER_LIMIT, IntentRules.UNLABELLED,
+                IntentRules.CHANGE_IN_READ_ONLY,
                 IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND, IntentRules.CALL_BUDGET,
                 IntentRules.UNCOVERED_INPUT, IntentRules.ADD_OFFERED, IntentRules.QUESTION_OR_CONDITION,
                 IntentRules.FREE_TEXT_VALUE, IntentRules.HANDOVER_ASK);

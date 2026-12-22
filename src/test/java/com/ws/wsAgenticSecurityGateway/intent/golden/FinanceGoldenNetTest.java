@@ -27,6 +27,9 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.Money;
+import com.ws.wsAgenticSecurityGateway.intent.money.InMemoryMoneyTotals;
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
@@ -172,6 +175,8 @@ class FinanceGoldenNetTest {
     private static final String QUESTION_WORDS = "Did we buy MSFT?";
     /** Build order step 86: a request that asks for data about no one company. */
     private static final String MOVERS_WORDS = "show me today's top movers";
+    /** Build order step 101: an order of up to an amount of money. */
+    private static final String LIMIT_WORDS = "Buy MSFT, up to $100";
 
     /** Reads the arguments a call carried to the tool server or an agent. */
     private static final ObjectMapper ARGS = new ObjectMapper();
@@ -355,6 +360,11 @@ class FinanceGoldenNetTest {
         return call(actor, ORDER, args("symbol", symbol, "side", side, "quantity", quantity));
     }
 
+    /** Build order step 101: an order paid by an amount of money instead of by shares. */
+    private static Call amountOrder(String actor, String symbol, String side, int dollars) {
+        return call(actor, ORDER, args("symbol", symbol, "side", side, "amount", dollars, "currency", "USD"));
+    }
+
     private static Call send(String actor, String to) {
         return call(actor, REPORT, args("to", to, "body", "TSLA news summary"));
     }
@@ -405,6 +415,13 @@ class FinanceGoldenNetTest {
                 new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.QUESTION, List.of(msft),
                         new TaskSlot("BUY", 7, 10), null, null, null, List.of(), List.of(), null, null)),
                 List.of(), List.of(), List.of(), modelCapture());
+    }
+
+    /** Build order step 101: "Buy MSFT, up to $100", as the reader writes it: one change part, at most USD 100.00. */
+    private static TaskSpec buyMsftUpTo100() {
+        return TaskFixtures.spec(TaskMode.WRITE, false, List.of(new TaskTarget("MSFT", 4, 8,
+                        TaskTarget.Provenance.LITERAL)), new TaskSlot("BUY", 0, 3), null, false, null, modelCapture(),
+                List.of(new Money("USD", 10_000L, Money.Op.LE, 10, 20)));
     }
 
     private static TaskSpec emailNews() {
@@ -673,8 +690,25 @@ class FinanceGoldenNetTest {
                         call("news", NEWS, args("tickers", "TSLA", "limit", 50))))),
                 List.of(new Review(NEWS, Map.of("sort", LabelRole.PINNED, "limit", LabelRole.FORBIDDEN),
                         Map.of("sort", "LATEST")))));
+        // Build order step 101: orders of up to $100, paid by amount, count together across the request's steps and
+        // the person's card: one that would take the request past it is refused, while an order waits for the person
+        // and after it ran; one that reaches the limit exactly still asks, as every order does.
+        s.add(new Scenario("rule-over-limit", "orders of up to $100 paid by amount: $40 waits for the person, $70 "
+                + "more is refused while it waits, the $40 runs once approved, $70 more is still refused, and $60 more "
+                + "asks", LIMIT_WORDS, buyMsftUpTo100(), EMAIL, Map.of(ORDER, ORDER_BY_AMOUNT),
+                List.of(console(LIMIT_WORDS, amountOrder("advisor", "MSFT", "BUY", 40),
+                                amountOrder("advisor", "MSFT", "BUY", 70)),
+                        approve(null),
+                        amountOrder("advisor", "MSFT", "BUY", 70),
+                        amountOrder("advisor", "MSFT", "BUY", 60)),
+                List.of(new Review(ORDER, Map.of("amount", LabelRole.AMOUNT, "currency", LabelRole.PINNED),
+                        Map.of("currency", "USD")))));
         return s;
     }
+
+    /** The order stand-in as it would be paid by an amount of money instead of by shares (build order step 101). */
+    private static final String ORDER_BY_AMOUNT = "{\"type\":\"object\",\"properties\":{\"symbol\":{},\"side\":{},"
+            + "\"quantity\":{},\"amount\":{},\"currency\":{}},\"required\":[\"symbol\",\"side\"]}";
 
     /** The news stand-in after it gained an input a call may leave out (build order step 83). */
     private static final String NEWS_WITH_REGION = "{\"type\":\"object\",\"properties\":{\"tickers\":{},\"limit\":{},"
@@ -988,6 +1022,9 @@ class FinanceGoldenNetTest {
             facts.setWording(FinanceWording.renderer());
             facts.setHoldService(holdService);
             facts.setTrustMarks(pack.marksForHandovers());
+            // Build order step 101: the request's money totals, kept apart from the gateway as its database keeps them.
+            MoneyTotals money = InMemoryMoneyTotals.over(new InMemoryMoneyTotals.Tables());
+            facts.setMoneyTotals(money);
             orchestrator.setIntentFactsService(facts);
             orchestrator.setHoldService(holdService);
             this.holds = store;
@@ -995,6 +1032,7 @@ class FinanceGoldenNetTest {
                     labels);
             approvals.setKinds(TestKinds.financeEverywhere());
             approvals.setWording(FinanceWording.renderer());
+            approvals.setMoneyTotals(money);
             stops = new RequestStopService(taskStore, registry, holdService, new PendingTurnStops(), audit, props);
             stops.setIntentModeSource(Steps.modes(mode));
 
@@ -1828,6 +1866,14 @@ class FinanceGoldenNetTest {
         assertThat(on("rule-input-not-allowed", "1.1.1", 1).sent()).as("the fixed value").isTrue();
         denied("rule-input-not-allowed", "1.1.2", 1, IntentRules.INPUT_NOT_ALLOWED);
         denied("rule-input-not-allowed", "1.1.3", 1, IntentRules.INPUT_NOT_ALLOWED);
+        // Build order step 101: the $40 waits on its card with its money counted, so $70 more is refused; approved,
+        // the $40 runs once and is spent, so $70 more is still refused, and $60 more (exactly the limit) asks.
+        held("rule-over-limit", "1.1", 1, IntentRules.CHANGE_NOT_CONFIRMED, HoldCard.CHANGE_NOT_CONFIRMED);
+        denied("rule-over-limit", "1.2", 1, IntentRules.OVER_LIMIT);
+        assertThat(on("rule-over-limit", "1.2", 1).facts()).containsEntry(IntentFacts.REASON_CODE, "MONEY_OVER_LIMIT");
+        approvedRun("rule-over-limit", "2", IntentRules.CHANGE_NOT_CONFIRMED);
+        denied("rule-over-limit", "3", 1, IntentRules.OVER_LIMIT);
+        held("rule-over-limit", "4", 1, IntentRules.CHANGE_NOT_CONFIRMED, HoldCard.CHANGE_NOT_CONFIRMED);
 
         // The person's answers. Approve: the held order runs once, re-checked by the rule that held it, and the same
         // order afterwards is refused; approved after its tool's inputs changed, a rule the card didn't ask asks too,

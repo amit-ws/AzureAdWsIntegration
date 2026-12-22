@@ -25,9 +25,12 @@ import java.util.Set;
  * @param aliases    the names the door's approved aliases read as values (build order step 78)
  * @param directions the ways a change may go at the door, as its config pack's actions in force name them, in the
  *                   pack's order (build order step 79)
+ * @param moneyTools the tools the door's config pack has an action in force that moves money rely on, by the name
+ *                   agents see (build order step 101): a step through one of them moves money even when it doesn't
+ *                   say how much
  */
 public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
-                        ValueAliases aliases, Set<String> directions) {
+                        ValueAliases aliases, Set<String> directions, Set<String> moneyTools) {
 
     /** What a request names: the values a step must be about. */
     public static final String TARGET = "target";
@@ -56,6 +59,12 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
         this(byRole, byKey, zone, pack, aliases, Set.of());
     }
 
+    /** A door's kinds with no tools that move money named (every door before build order step 101). */
+    public DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
+                     ValueAliases aliases, Set<String> directions) {
+        this(byRole, byKey, zone, pack, aliases, directions, Set.of());
+    }
+
     public DoorKinds {
         byRole = byRole == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byRole));
         byKey = byKey == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(byKey));
@@ -70,16 +79,27 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
             }
         }
         directions = Collections.unmodifiableSet(ways);
+        moneyTools = moneyTools == null ? Set.of() : Set.copyOf(moneyTools);
     }
 
     /** The same kinds with these approved aliases (build order step 78). */
     public DoorKinds withAliases(ValueAliases other) {
-        return new DoorKinds(byRole, byKey, zone, pack, other, directions);
+        return new DoorKinds(byRole, byKey, zone, pack, other, directions, moneyTools);
     }
 
     /** The same kinds with these ways a change may go (build order step 79). */
     public DoorKinds withDirections(Set<String> ways) {
-        return new DoorKinds(byRole, byKey, zone, pack, aliases, ways);
+        return new DoorKinds(byRole, byKey, zone, pack, aliases, ways, moneyTools);
+    }
+
+    /** The same kinds with these tools that move money (build order step 101). */
+    public DoorKinds withMoneyTools(Set<String> tools) {
+        return new DoorKinds(byRole, byKey, zone, pack, aliases, directions, tools);
+    }
+
+    /** Whether the door's config pack has an action in force that moves money through this tool (step 101). */
+    public boolean movesMoney(String publicName) {
+        return publicName != null && moneyTools.contains(publicName);
     }
 
     /**
@@ -106,7 +126,7 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
     /** The same kinds read in another time zone. */
     public DoorKinds inZone(ZoneId other) {
         ZoneId z = other == null ? ZoneOffset.UTC : other;
-        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack, aliases, directions);
+        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack, aliases, directions, moneyTools);
     }
 
     /** The kind a part of a request is read as. */

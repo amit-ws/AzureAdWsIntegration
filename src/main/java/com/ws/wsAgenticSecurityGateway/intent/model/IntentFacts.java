@@ -188,6 +188,14 @@ public final class IntentFacts {
      */
     public static final String ANSWER_HELD = "intentAnswerHeld";
     /**
+     * Whether the step would move more money than its request allows (build order step 101): what the request's steps
+     * spent, what waits for the person and what this step moves, added up in each currency, goes past the lowest "up
+     * to" amount the request names in that currency (or its exact amounts together), or the step moves money in a
+     * currency the request names no amount in. A step that moves money without saying how much counts as the whole
+     * limit. False for a step that moves no money, and in a request that names no amount.
+     */
+    public static final String OVER_LIMIT = "intentOverLimit";
+    /**
      * The step that first brought outside content into the request, by its capability's name (build order step 90), or
      * {@link Values#NO_SOURCE} when the request hasn't read any, or has but the gateway can't tell which step did (its
      * state of the request was lost, so it counts as read). Once set, a change or a send has every value it passes on

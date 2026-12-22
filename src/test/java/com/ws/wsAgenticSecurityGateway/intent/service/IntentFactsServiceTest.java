@@ -48,6 +48,10 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolEffect;
+import com.ws.wsAgenticSecurityGateway.intent.money.InMemoryMoneyTotals;
+import com.ws.wsAgenticSecurityGateway.intent.money.IntentMoneyLimitEntity;
+import com.ws.wsAgenticSecurityGateway.intent.money.IntentMoneyReservationEntity;
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
@@ -64,6 +68,7 @@ import com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -4974,5 +4979,238 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
         assertThat(refundFacts("three hundred", "EUR")).containsEntry(IntentFacts.OFF_TASK, true)
                 .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+    }
+
+    // ── Build order step 101: money totals that hold ─────────────────────────────────────────────────────
+
+    /** An order paid by an amount of money instead of by shares. */
+    private static final String AMOUNT_ORDER = "broker_place_amount_order";
+    private static final String AMOUNT_ORDER_SCHEMA =
+            "{\"properties\":{\"symbol\":{},\"side\":{},\"amount\":{},\"currency\":{}}}";
+
+    private InMemoryMoneyTotals.Tables givenMoney() {
+        InMemoryMoneyTotals.Tables tables = new InMemoryMoneyTotals.Tables();
+        service.setMoneyTotals(InMemoryMoneyTotals.over(tables));
+        fake.put(new ToolLabel(CapabilityType.TOOL, AMOUNT_ORDER, ToolEffect.WRITE, "symbol", false, "side", null,
+                null, false, "n").withInputs(Map.of("amount", LabelRole.AMOUNT, "currency", LabelRole.IGNORABLE),
+                Map.of()));
+        return tables;
+    }
+
+    /** "Buy MSFT, up to" the amount: one change part, and the request's limit. */
+    private static TaskSpec buyUpTo(com.ws.wsAgenticSecurityGateway.intent.model.Money... amounts) {
+        return TaskFixtures.spec(TaskMode.WRITE, false, List.of(new TaskTarget("MSFT", 4, 8,
+                        TaskTarget.Provenance.LITERAL)), new TaskSlot("BUY", 0, 3), null, false, null,
+                capture(CaptureMethod.MODEL), List.of(amounts));
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.Money upTo(String currency, long minor) {
+        return new com.ws.wsAgenticSecurityGateway.intent.model.Money(currency, minor,
+                com.ws.wsAgenticSecurityGateway.intent.model.Money.Op.LE, 10, 20);
+    }
+
+    private Hop amountOrder(Object amount, String currency) {
+        return tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", amount, "currency", currency));
+    }
+
+    private Map<String, Object> decided(Hop hop) {
+        return facts(hop, "advisor", AMOUNT_ORDER_SCHEMA);
+    }
+
+    /** The step is decided, sent, and comes back fine. */
+    private Map<String, Object> sentOrder(Hop hop) {
+        Map<String, Object> f = decided(hop);
+        hop.markDispatched();
+        hop.markResultOk(true);
+        service.finish(hop);
+        return f;
+    }
+
+    @Nested
+    @DisplayName("Build order step 101: a request's money totals")
+    class MoneyTotalsHold {
+
+        @Test
+        @DisplayName("orders count together against \"up to $100\": spent money counts, the order past the limit is "
+                + "refused with what counts, and one up to the limit exactly fits; the amount input is read, so it "
+                + "doesn't ask")
+        void countTogether() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            assertThat(sentOrder(amountOrder(40, "USD"))).containsEntry(IntentFacts.OVER_LIMIT, false)
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+            assertThat(tables.inState(IntentMoneyReservationEntity.SPENT)).singleElement()
+                    .satisfies(r -> assertThat(r.getAmountMinor()).isEqualTo(4_000L));
+            Map<String, Object> over = decided(amountOrder(70, "USD"));
+            assertThat(over).containsEntry(IntentFacts.OVER_LIMIT, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_OVER_LIMIT");
+            assertThat((String) over.get(IntentFacts.REASON)).isEqualTo("this would move USD 70.00, but your "
+                    + "request allows up to USD 100.00 and USD 40.00 of that is already spent or waiting for your OK");
+            assertThat(tables.reservations).as("nothing reserved for the refused order").hasSize(1);
+            assertThat(decided(amountOrder(60, "USD"))).containsEntry(IntentFacts.OVER_LIMIT, false);
+        }
+
+        @Test
+        @DisplayName("one order alone past the limit is refused with the limit; a step not sent gives its money back")
+        void aloneAndNotSent() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            Map<String, Object> alone = decided(amountOrder("150.00", "USD"));
+            assertThat(alone).containsEntry(IntentFacts.REASON_CODE, "MONEY_PAST_LIMIT");
+            assertThat((String) alone.get(IntentFacts.REASON))
+                    .isEqualTo("this would move USD 150.00, but your request allows up to USD 100.00");
+            Hop notSent = amountOrder(90, "USD");
+            assertThat(decided(notSent)).containsEntry(IntentFacts.OVER_LIMIT, false);
+            assertThat(tables.inState(IntentMoneyReservationEntity.RESERVED)).hasSize(1);
+            service.finish(notSent);
+            assertThat(tables.inState(IntentMoneyReservationEntity.RELEASED)).hasSize(1);
+            Hop failed = amountOrder(90, "USD");
+            decided(failed);
+            failed.markDispatched();
+            failed.markNotSentAfterAll();
+            service.finish(failed);
+            assertThat(tables.inState(IntentMoneyReservationEntity.RELEASED)).as("failed before it left").hasSize(2);
+            assertThat(decided(amountOrder(100, "USD"))).containsEntry(IntentFacts.OVER_LIMIT, false);
+        }
+
+        @Test
+        @DisplayName("money in a currency the request names no amount in is refused; amounts never add across "
+                + "currencies")
+        void currencies() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000), upTo("EUR", 5_000)));
+            sentOrder(amountOrder(90, "USD"));
+            assertThat(decided(amountOrder(50, "EUR"))).containsEntry(IntentFacts.OVER_LIMIT, false);
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            Map<String, Object> gbp = decided(amountOrder(5, "GBP"));
+            assertThat(gbp).containsEntry(IntentFacts.REASON_CODE, "MONEY_CURRENCY")
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            assertThat((String) gbp.get(IntentFacts.REASON)).isEqualTo("this would move money in GBP, and your "
+                    + "request names no amount in GBP");
+            assertThat(tables.limits).extracting(IntentMoneyLimitEntity::getCurrency).containsExactly("USD", "EUR");
+        }
+
+        @Test
+        @DisplayName("an order that doesn't say how much counts as the whole limit: it fits only before anything "
+                + "counts")
+        void wholeLimit() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            assertThat(decided(amountOrder("as much as possible", "USD"))).containsEntry(IntentFacts.OVER_LIMIT, false)
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            assertThat(tables.reservations).singleElement().satisfies(r -> {
+                assertThat(r.isWholeLimit()).isTrue();
+                assertThat(r.getAmountMinor()).isEqualTo(10_000L);
+            });
+            Map<String, Object> second = decided(amountOrder("all of it", "USD"));
+            assertThat(second).containsEntry(IntentFacts.REASON_CODE, "MONEY_WHOLE_LIMIT");
+            assertThat((String) second.get(IntentFacts.REASON)).contains("doesn't say how much money it moves")
+                    .contains("USD 100.00");
+        }
+
+        @Test
+        @DisplayName("a request that names no amount counts nothing, and its amount input still asks")
+        void noAmountNamed() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo());
+            assertThat(decided(amountOrder(5_000, "USD"))).containsEntry(IntentFacts.OVER_LIMIT, false)
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            assertThat(tables.limits).isEmpty();
+            assertThat(tables.reservations).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a step another rule refuses isn't counted; when the totals can't be read a money step is "
+                + "refused in On and only not counted in Watch")
+        void refusedAndDown() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            Map<String, Object> other = decided(tool(AMOUNT_ORDER, args("symbol", "AAPL", "side", "BUY", "amount", 10,
+                    "currency", "USD")));
+            assertThat(other).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.OVER_LIMIT, false);
+            assertThat(tables.reservations).isEmpty();
+            tables.down = true;
+            assertThat(decided(amountOrder(10, "USD"))).containsEntry(IntentFacts.OVER_LIMIT, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_UNCHECKED");
+            assertThat(decided(Steps.stamp(amountOrder(10, "USD"), IntentMode.WATCH)))
+                    .containsEntry(IntentFacts.OVER_LIMIT, false);
+        }
+
+        @Test
+        @DisplayName("in Watch every order goes ahead, so each is counted, and one past the limit is flagged")
+        void watch() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            sentOrder(Steps.stamp(amountOrder(40, "USD"), IntentMode.WATCH));
+            assertThat(sentOrder(Steps.stamp(amountOrder(70, "USD"), IntentMode.WATCH)))
+                    .containsEntry(IntentFacts.OVER_LIMIT, true);
+            assertThat(tables.inState(IntentMoneyReservationEntity.SPENT)).hasSize(2);
+            assertThat(decided(Steps.stamp(amountOrder(1, "USD"), IntentMode.WATCH)))
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_OVER_LIMIT");
+        }
+
+        @Test
+        @DisplayName("a repeat of an order that waits on a card, which can only become that card, isn't counted twice, "
+                + "even with its numbers written another way; a different order is")
+        void repeatOfAWaitingCard() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            Hop first = amountOrder(60, "USD");
+            decided(first);
+            List<UUID> ids = first.intentReservation().money();
+            InMemoryMoneyTotals.over(tables).keepFor(ids, UUID.randomUUID(), Instant.now().plusSeconds(1_800));
+            assertThat(decided(amountOrder(60.0, "USD"))).as("the same order").containsEntry(IntentFacts.OVER_LIMIT,
+                    false);
+            assertThat(decided(amountOrder(50, "USD"))).as("another order").containsEntry(IntentFacts.REASON_CODE,
+                    "MONEY_OVER_LIMIT");
+        }
+
+        @Test
+        @DisplayName("a policy test run checks a money step alone against the request's limit, and counts nothing")
+        void testRun() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP,
+                    "agent-console", EMAIL), "turn-1", "w", buyUpTo(upTo("USD", 10_000)), exp - 900, exp);
+            assertThat(service.sampleFacts(amountOrder(100, "USD"), chain("advisor"), TENANT, env,
+                    AMOUNT_ORDER_SCHEMA)).containsEntry(IntentFacts.OVER_LIMIT, false);
+            assertThat(service.sampleFacts(amountOrder(101, "USD"), chain("advisor"), TENANT, env,
+                    AMOUNT_ORDER_SCHEMA)).containsEntry(IntentFacts.OVER_LIMIT, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_PAST_LIMIT");
+            assertThat(tables.limits).isEmpty();
+            assertThat(tables.reservations).isEmpty();
+        }
+
+        @Test
+        @DisplayName("a currency input beside an amount the totals count is that amount's unit, as an order's drafted "
+                + "label leaves it with no role: understood in a currency the request names an amount in, asked about "
+                + "otherwise, and with no money totals")
+        void currencyBesideTheAmount() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            fake.put(new ToolLabel(CapabilityType.TOOL, AMOUNT_ORDER, ToolEffect.WRITE, "symbol", false, "side",
+                    "amount", null, false, "n").withInputs(Map.of("amount", LabelRole.AMOUNT, "side",
+                    LabelRole.ACTION), Map.of()));
+            givenTask(buyUpTo(upTo("USD", 10_000), upTo("EUR", 5_000)));
+            assertThat(decided(amountOrder(40, "USD"))).containsEntry(IntentFacts.UNCOVERED_INPUT, false)
+                    .containsEntry(IntentFacts.OVER_LIMIT, false);
+            assertThat(decided(amountOrder(20, "eur"))).containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+            assertThat(tables.inState(IntentMoneyReservationEntity.RESERVED)).extracting(
+                    IntentMoneyReservationEntity::getCurrency).containsExactlyInAnyOrder("USD", "EUR");
+            assertThat(decided(amountOrder(5, "GBP"))).containsEntry(IntentFacts.UNCOVERED_INPUT, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_CURRENCY");
+            assertThat(decided(amountOrder("$40", "GBP"))).as("an amount written in dollars beside a currency the "
+                    + "request names no amount in: that currency input is still asked about")
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            assertThat(decided(amountOrder("lots", "USD"))).as("an amount not read: its currency isn't either")
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            assertThat(decided(tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", 10, "currency",
+                    "USD", "ccy", "USD")))).as("another currency input is understood the same way")
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+            assertThat(decided(tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", 10, "currency",
+                    "USD", "note", "USD")))).as("an input not named for a currency still asks")
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            service.setMoneyTotals(null);
+            assertThat(decided(amountOrder(40, "USD"))).as("no money totals read it").containsEntry(
+                    IntentFacts.UNCOVERED_INPUT, true);
+        }
     }
 }

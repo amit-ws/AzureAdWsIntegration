@@ -74,6 +74,7 @@
       "intent-handover": "Work handed to another agent",
       "intent-unlabelled-value": "An unreviewed tool passing on values that can't be confirmed",
       "intent-input-not-allowed": "A value the tool's review doesn't allow",
+      "intent-over-limit": "Money past what the request allows",
       "intent-unlabelled": "A tool with no label",
       "intent-change-in-research": "A change in a request for information",
       "intent-change-not-confirmed": "A change to confirm",

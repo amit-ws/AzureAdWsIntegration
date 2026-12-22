@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -28,6 +29,10 @@ public final class IntentReservation {
     private final String source;
     private final TaskEnvelope envelope;
     private final AtomicBoolean settled = new AtomicBoolean();
+    // Build order step 101: what the step counts against its request's money limits, and whether those are its card's
+    // (taken for the card's approved run) rather than its own.
+    private volatile List<UUID> money = List.of();
+    private volatile boolean moneyFromCard;
 
     /**
      * @param taskId              the task
@@ -102,6 +107,25 @@ public final class IntentReservation {
 
     public String source() {
         return source;
+    }
+
+    /**
+     * Build order step 101: the money this step counts against its request's limits, as reserved when it was checked,
+     * or as its card kept it for this approved run ({@code fromCard}).
+     */
+    public void setMoney(List<UUID> ids, boolean fromCard) {
+        this.money = ids == null ? List.of() : List.copyOf(ids);
+        this.moneyFromCard = fromCard;
+    }
+
+    /** The money reservations this step counts (build order step 101); empty when it moves none. */
+    public List<UUID> money() {
+        return money;
+    }
+
+    /** Whether this step's money reservations are its card's, taken for the card's approved run (step 101). */
+    public boolean moneyFromCard() {
+        return moneyFromCard;
     }
 
     /** The step was sent: keep its counts. False if settled. */

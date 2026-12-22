@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
@@ -201,6 +202,7 @@ public class TaskViewService {
         body.put("approvals", approvals);
         body.put("values", values(p, t));
         body.put("bound", bound(p, t)); // build order step 97
+        body.put("money", money(t, now)); // build order step 101
         // Build order step 98: the recipients a directory tool found for names the person wrote, so they see them
         // before any send.
         body.put("found", t.envelope() != null && t.envelope().task() != null
@@ -283,6 +285,43 @@ public class TaskViewService {
             return b.boundForPerson(p.tenant(), t.id());
         } catch (RuntimeException e) {
             log.warn("Task view: couldn't read the values bound to the request ({})", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    private volatile MoneyTotals moneyTotals;
+
+    /** Build order step 101: requests' money totals. Without them the box shows none. */
+    @Autowired(required = false)
+    public void setMoneyTotals(MoneyTotals moneyTotals) {
+        this.moneyTotals = moneyTotals;
+    }
+
+    /**
+     * Build order step 101: the money the request allows and has moved, for the person's own box: in each currency
+     * its request names an amount in, the limit, what its steps spent and what waits (on a card, or a step being
+     * sent), each in the currency's own form. Empty when the request names no amount, until a step that moves money
+     * is checked, and when anything can't be read.
+     */
+    private List<Map<String, Object>> money(StoredTask t, Instant now) {
+        MoneyTotals m = moneyTotals;
+        if (m == null || t == null || t.id() == null || t.envelope() == null) {
+            return List.of();
+        }
+        try {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (MoneyTotals.Total total : m.view(t.envelope().tenant(), t.id(), now).totals()) {
+                Map<String, Object> row = new LinkedHashMap<>();
+                row.put("currency", total.currency());
+                row.put("limit", total.limitShown());
+                row.put("spent", total.spentShown());
+                row.put("waiting", total.waiting() > 0 ? total.waitingShown() : null);
+                row.put("over", total.spent() > total.limit() ? Boolean.TRUE : null);
+                out.add(row);
+            }
+            return out;
+        } catch (RuntimeException e) {
+            log.warn("Task view: couldn't read the request's money ({})", e.getClass().getSimpleName());
             return List.of();
         }
     }

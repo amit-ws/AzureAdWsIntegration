@@ -229,6 +229,31 @@ public class ApprovalService {
     public void setDoorRegistry(DoorRegistry doors) {
         this.doors = doors;
     }
+
+    /**
+     * Build order step 101: requests' money totals. A card's step keeps its money counted while the card waits; when
+     * the card ends without the step being sent (declined, or approved but not sent), the money goes back.
+     */
+    private volatile com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals moneyTotals;
+
+    @Autowired(required = false)
+    public void setMoneyTotals(com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals moneyTotals) {
+        this.moneyTotals = moneyTotals;
+    }
+
+    /** Build order step 101: gives back the money a card's step kept counted. Never throws. */
+    private void releaseCardMoney(UUID holdId, Instant now) {
+        com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals totals = moneyTotals;
+        if (totals == null || holdId == null) {
+            return;
+        }
+        try {
+            totals.releaseHold(holdId, now);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: the money card {} kept counted couldn't be given back ({}); it counts until "
+                    + "its time ends", holdId, e.getClass().getSimpleName());
+        }
+    }
     private volatile RunStore runs;
 
     @Autowired(required = false)
@@ -655,6 +680,7 @@ public class ApprovalService {
         if (!closed) {
             return afterLost(p, o, answer, now);
         }
+        releaseCardMoney(o.hold().id(), now); // build order step 101
         answeredAnyway(p, o, answer, Map.of());
         logAnswer(null, answer, add ? "NOT_ADDED" : "DECLINED", o);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -1267,6 +1293,9 @@ public class ApprovalService {
         }
         Instant now = Instant.now();
         finishQuietly(o.hold().id(), status, reason, now);
+        if (!dispatched) {
+            releaseCardMoney(o.hold().id(), now); // build order step 101: approved, but nothing was sent
+        }
         keepResult(o, run, status, now);
         ranRecord(o, status.name(), run);
         return status;
@@ -1531,6 +1560,7 @@ public class ApprovalService {
             String reason = StopCause.NEWER_MESSAGE.cardReason(null);
             try {
                 store.close(o.check(), HoldStatus.CANCELLED, reason, now);
+                releaseCardMoney(o.hold().id(), now); // build order step 101
             } catch (RuntimeException e) {
                 log.warn("Intent approval: couldn't close hold {} of a request a newer message ended ({})",
                         o.hold().id(), e.getClass().getSimpleName());
@@ -1549,6 +1579,7 @@ public class ApprovalService {
                     : cause != null ? cause.cardReason(cause.limit(properties)) : "the request was stopped";
             try {
                 store.close(o.check(), HoldStatus.CANCELLED, reason, now);
+                releaseCardMoney(o.hold().id(), now); // build order step 101
             } catch (RuntimeException e) {
                 log.warn("Intent approval: couldn't withdraw hold {} of a stopped request ({})", o.hold().id(),
                         e.getClass().getSimpleName());
