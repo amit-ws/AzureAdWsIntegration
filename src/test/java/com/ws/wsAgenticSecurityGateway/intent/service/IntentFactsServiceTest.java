@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
@@ -41,6 +42,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
+import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
@@ -4785,5 +4787,110 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.UNLABELLED, true);
         assertThat(h.takePreviewFacts()).isNotNull();
         assertThat(h.retypes()).extracting(MessageScanner.Retype::kind).containsExactly("EMAIL");
+    }
+
+    // ── Values a read bound to the request (build order step 97) ───────────────────────────────────────
+
+    private static final String BOUND_REFUND = "payments_refund";
+    private static final String BOUND_REFUND_SCHEMA = "{\"properties\":{\"symbol\":{},\"amount\":{},\"currency\":{}}}";
+    private Bindings.View bound;
+
+    /** The request's chain, as the bindings read it: nothing in it unless a test says so. */
+    private void givenBindings() {
+        bound = mock(Bindings.View.class);
+        when(bound.seen(any(), any())).thenReturn(Optional.empty());
+        when(bound.record(any(), any())).thenReturn(Map.of());
+        Bindings b = mock(Bindings.class);
+        when(b.view(TENANT, taskId)).thenReturn(bound);
+        service.setBindings(b);
+    }
+
+    /** A request that looks up TSLA, then changes what that points to: a read part, a change part naming no value. */
+    private static TaskSpec lookUpThen(String side, String quantity) {
+        List<Clause> parts = new ArrayList<>(research("TSLA").clauses());
+        parts.addAll(spec(TaskMode.WRITE, false, side, quantity, false, null, CaptureMethod.MODEL).clauses());
+        return new TaskSpec(parts, List.of(), List.of(), List.of(), capture(CaptureMethod.MODEL));
+    }
+
+    private Map<String, Object> refundFacts(String amount, String currency) {
+        return facts(tool(BOUND_REFUND, args("symbol", "MSFT", "amount", amount, "currency", currency)), "advisor",
+                BOUND_REFUND_SCHEMA);
+    }
+
+    @Test
+    @DisplayName("Build order step 97: a change on a value a read bound to the request counts as named, for a part "
+            + "naming no value; without it the change is refused as before, and a part naming its own value keeps "
+            + "to it")
+    void boundValueCountsAsNamed() {
+        givenBindings();
+        givenTask(lookUpThen("SELL", "3"));
+        Map<String, Object> sell = args("symbol", "MSFT", "side", "SELL", "quantity", "3");
+        assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED").containsEntry(IntentFacts.BOUND_VALUES, 0L);
+        when(bound.bound(DoorKinds.TARGET, "MSFT")).thenReturn(true);
+        assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.BOUND_VALUES, 1L);
+        assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", "3"))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "DIRECTION_DIFFERS")
+                .containsEntry(IntentFacts.BOUND_VALUES, 0L);
+        givenTask(spec(TaskMode.WRITE, false, "SELL", "3", false, null, CaptureMethod.MODEL, "AAPL"));
+        assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "PARTS_DIFFER");
+    }
+
+    @Test
+    @DisplayName("Build order step 97: a read of a bound value reaches it as the request's own, with no card to add it")
+    void boundValueRead() {
+        givenBindings();
+        givenTask(lookUpThen("SELL", "3"));
+        when(bound.bound(DoorKinds.TARGET, "MSFT")).thenReturn(true);
+        assertThat(facts(tool(QUOTE, args("symbol", "MSFT")))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, false).containsEntry(IntentFacts.BOUND_VALUES, 1L);
+    }
+
+    @Test
+    @DisplayName("Build order step 97: a change on a value that came back only in a part of an answer the system "
+            + "doesn't write is refused, saying so; one a lookup couldn't tie to the request says that; a read of such "
+            + "a value still asks the person to add it")
+    void seenValueRefused() {
+        givenBindings();
+        givenTask(lookUpThen("SELL", "3"));
+        when(bound.seen(DoorKinds.TARGET, "GM")).thenReturn(Optional.of(Bindings.NotBound.CUSTOMER_WRITTEN));
+        when(bound.seen(DoorKinds.TARGET, "F")).thenReturn(Optional.of(Bindings.NotBound.NOT_FIXED));
+        Map<String, Object> gm = facts(tool(ORDER, args("symbol", "GM", "side", "SELL", "quantity", "3")));
+        assertThat(gm).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "VALUE_FROM_CUSTOMER_FIELD");
+        assertThat((String) gm.get(IntentFacts.REASON)).contains("GM")
+                .contains("part of a tool's answer that the system doesn't write");
+        assertThat(facts(tool(ORDER, args("symbol", "F", "side", "SELL", "quantity", "3"))))
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "VALUE_NOT_TIED");
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).containsEntry(IntentFacts.ADD_OFFERED, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 97: a change moving money on a bound value moves at most its record's amount, "
+            + "in its currency; more, another currency or an amount that can't be read is refused; a record with no "
+            + "amount "
+            + "limits nothing")
+    void boundRecordAmount() {
+        givenBindings();
+        givenTask(lookUpThen(null, null));
+        fake.put(new ToolLabel(CapabilityType.TOOL, BOUND_REFUND, ToolEffect.WRITE, "symbol", false, null, "amount",
+                null, false, "n").withInputs(Map.of("currency", LabelRole.IGNORABLE), Map.of()));
+        when(bound.bound(DoorKinds.TARGET, "MSFT")).thenReturn(true);
+        assertThat(refundFacts("EUR 500.00", "EUR")).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.BOUND_VALUES, 1L);
+        when(bound.record(DoorKinds.TARGET, "MSFT")).thenReturn(Map.of("amount", "400.00", "currency", "EUR"));
+        assertThat(refundFacts("EUR 300.00", "EUR")).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.BOUND_VALUES, 1L);
+        assertThat(refundFacts("EUR 400.00", "EUR")).containsEntry(IntentFacts.OFF_TASK, false);
+        Map<String, Object> over = refundFacts("EUR 400.01", "EUR");
+        assertThat(over).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_OVER");
+        assertThat((String) over.get(IntentFacts.REASON)).contains("MSFT").contains("more");
+        assertThat(refundFacts("USD 300.00", "USD")).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+        assertThat(refundFacts("three hundred", "EUR")).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
     }
 }

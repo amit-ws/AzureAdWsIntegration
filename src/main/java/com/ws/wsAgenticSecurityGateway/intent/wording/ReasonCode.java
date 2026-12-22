@@ -151,6 +151,24 @@ public enum ReasonCode {
     OPEN_ROOM_USED(Group.OUTSIDE, WordingKey.OPEN_ROOM),
     /** A step carrying a value the request left out ({tried}; build order step 67). */
     EXCLUDED_VALUE(Group.OUTSIDE, "the assistant tried to use {tried}, which your request left out"),
+    /**
+     * A change or a send on a value that came back only in a part of a tool's answer the system doesn't write ({tried};
+     * build order step 97): such a part never decides what a step acts on.
+     */
+    VALUE_FROM_CUSTOMER_FIELD(Group.OUTSIDE, "the assistant tried to use {tried}, which came from a part of a tool's "
+            + "answer that the system doesn't write, so it can't decide what a step acts on; "
+            + "your request named {named}"),
+    /**
+     * A change or a send on a value a lookup brought back that couldn't be tied to the request ({tried}; build order
+     * step 97): the lookup could have been steered, its record belongs to something else, or the value is in several.
+     */
+    VALUE_NOT_TIED(Group.OUTSIDE, "the assistant tried to use {tried}, which came back from a read that couldn't tie "
+            + "it to your request; your request named {named}"),
+    /** A change moving more on a value bound to the request than its record shows (build order step 97). */
+    BOUND_AMOUNT_OVER(Group.OUTSIDE, "the assistant tried to move more on {target} than its record shows"),
+    /** A change on a value bound to the request whose amount can't be checked against its record (step 97). */
+    BOUND_AMOUNT_UNCHECKED(Group.OUTSIDE, "the assistant tried to move an amount on {target} that can't be checked "
+            + "against its record: it isn't one amount, or it's in another currency"),
     /** A step doing what a part of the request asked not to be done (build order step 67). */
     ASKED_NOT_TO(Group.OUTSIDE, "your request asked for this not to be done"),
     /**

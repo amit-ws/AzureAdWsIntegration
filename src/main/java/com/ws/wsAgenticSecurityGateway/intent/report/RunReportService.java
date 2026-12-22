@@ -11,6 +11,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditEventType;
 import com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson;
 import com.ws.wsAgenticSecurityGateway.intent.service.DoorRefusalSteps;
+import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.service.GrantChain;
 import com.ws.wsAgenticSecurityGateway.intent.service.GrantChainStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
@@ -439,6 +440,7 @@ public class RunReportService {
         List<Map<String, Object>> grants = grants(byRun);
         out.put("grants", grants); // values the person added, or chose not to (build order step 69)
         out.put("grantRecord", grantRecord(run.getTaskId(), byRun, grants)); // build order step 70
+        out.put("bindings", bindingTrail(tenant, run.getTaskId())); // build order step 97
 
         Set<String> processed = processed(tenant, steps);
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
@@ -1117,6 +1119,45 @@ public class RunReportService {
 
     /** The request chains of build order step 70; none until it is set (then Runs shows no record line). */
     private volatile GrantChainStore grantChains;
+    private volatile Bindings bindings;
+
+    @Autowired(required = false)
+    void setBindings(Bindings bindings) {
+        this.bindings = bindings;
+    }
+
+    /**
+     * Build order step 97: the request's binding trail: each value its reads brought back, in the order it joined the
+     * request's chain, bound or only seen, with why and where it came from in plain words; never the value. {@code
+     * state} is intact, or changed when part of the chain doesn't check out (that part is left out, so binds nothing).
+     * Null for a request whose reads brought back nothing of the door's kinds.
+     */
+    Map<String, Object> bindingTrail(String tenant, UUID taskId) {
+        Bindings b = bindings;
+        if (b == null || taskId == null) {
+            return null;
+        }
+        Bindings.Trail t = b.trail(tenant, taskId);
+        if (t.rows().isEmpty() && t.cut() == 0) {
+            return null;
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        int bound = 0;
+        for (Map<String, Object> r : t.rows()) {
+            Map<String, Object> one = new LinkedHashMap<>(r);
+            one.put("line", RunTexts.bindingLine(r));
+            bound += Boolean.TRUE.equals(r.get("bound")) ? 1 : 0;
+            rows.add(one);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("state", t.cut() == 0 ? "intact" : "changed");
+        out.put("bound", bound);
+        out.put("seen", rows.size() - bound);
+        out.put("text", t.cut() == 0 ? RunTexts.bindingsIntact(bound, rows.size() - bound)
+                : RunTexts.bindingsChanged(t.cut()));
+        out.put("rows", rows);
+        return out;
+    }
 
     @Autowired(required = false)
     void setGrantChains(GrantChainStore grantChains) {

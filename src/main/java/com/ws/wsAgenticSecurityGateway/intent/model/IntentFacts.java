@@ -176,6 +176,12 @@ public final class IntentFacts {
      */
     public static final String EARLIER_VALUE = "intentEarlierValue";
     /**
+     * How many of the step's values a read of the request bound to it from fields the system writes (build order step
+     * 97): values the person never typed that the step acts on as the request's own. 0 for none, and for a step off
+     * task.
+     */
+    public static final String BOUND_VALUES = "intentBoundValues";
+    /**
      * The step that first brought outside content into the request, by its capability's name (build order step 90), or
      * {@link Values#NO_SOURCE} when the request hasn't read any, or has but the gateway can't tell which step did (its
      * state of the request was lost, so it counts as read). Once set, a change or a send has every value it passes on

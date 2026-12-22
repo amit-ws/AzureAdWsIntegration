@@ -82,7 +82,8 @@ class IntentFactContractTest {
             Map.entry(21, "de265ad4939f3e27e7c8ee76109b37243abbe27574a2f85a2f3077e425a7b4eb"),
             Map.entry(22, "9371048967782231f8c025032184924d049b570891b3be2a13c486b94fac4b54"),
             Map.entry(23, "e2f71d64255bf0a96d27d26d67107436927adb34f618776cf4825ce204504e13"),
-            Map.entry(24, "838fddf1af39d2743f2ecf6b911c1bd14128c3ce197ed2ef2b176451f000cfc8"));
+            Map.entry(24, "838fddf1af39d2743f2ecf6b911c1bd14128c3ce197ed2ef2b176451f000cfc8"),
+            Map.entry(25, "df72f52df98fb91cf709eacbd90439d590304188b9636ad0e6c94aec046e5173"));
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")
@@ -636,6 +637,7 @@ class IntentFactContractTest {
             f.put("intentEffect", "READ");
             f.put("intentStepMood", "PLAIN");
             f.put("intentLoopCount", 1L);
+            f.put("intentBoundValues", 0L);
             f.put("intentStepsUsed", 1L);
             f.put("intentStepAllowance", 30L);
             f.put("intentOpenTargetsUsed", 0L);

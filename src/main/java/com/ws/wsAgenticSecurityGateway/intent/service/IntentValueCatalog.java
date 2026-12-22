@@ -152,6 +152,10 @@ public final class IntentValueCatalog {
                 + "was typed. The person types it on the card to confirm it."));
         e.add(yesNo(IntentFacts.EARLIER_VALUE, "The step uses something the person named only in an earlier message of "
                 + "the same chat, not in this request. Their card says so before it runs."));
+        e.add(new Entry(IntentFacts.BOUND_VALUES, NUMBER, List.of(),
+                "How many of the values the step acts on came back in an earlier read of the request, in a field the "
+                        + "system writes, instead of from the person's words (0 when it uses only what the request "
+                        + "names)."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));
         e.add(new Entry(IntentFacts.LOOP_COUNT, NUMBER, List.of(),
                 "How many times this assistant has tried this exact call, this time included."));

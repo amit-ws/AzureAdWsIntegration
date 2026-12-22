@@ -170,19 +170,54 @@ public class FieldMarks {
      * declares now. False when it isn't, and when anything can't be read. Never throws.
      */
     public boolean systemWritten(String tenant, String owner, String tool, String path) {
-        if (tenant == null || owner == null || tool == null || path == null) {
-            return false;
+        return path != null && systemWrittenFields(tenant, owner, tool, null).contains(path);
+    }
+
+    /**
+     * Build order step 97: the digest of an answer shape as the marks keep it, from the shape's JSON text; null for
+     * text that isn't one JSON object.
+     */
+    public static String shapeS256(String schemaJson) {
+        if (schemaJson == null || schemaJson.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode node = JSON.readTree(schemaJson);
+            return node != null && node.isObject() ? PinScopedSchemaValidator.digest(JSON.convertValue(node, MAP))
+                    : null;
+        } catch (JsonProcessingException | IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Build order step 97: the fields of one tool's answer that two admins marked as written by the system, for the
+     * shape the tool declares now, read once for a whole answer. Empty when there are none, when anything can't be
+     * read, and when the shape an answer was checked against isn't that one. Never throws.
+     *
+     * @param checkedS256 the digest of the shape the answer was checked against, or null to take the shape kept now
+     */
+    public java.util.Set<String> systemWrittenFields(String tenant, String owner, String tool, String checkedS256) {
+        if (tenant == null || owner == null || tool == null) {
+            return java.util.Set.of();
         }
         try {
             Optional<Shape> shape = shapeNow(tenant, owner, tool);
-            return shape.isPresent() && marks.findByWsTenantNameAndStatus(tenant, IntentFieldMarkEntity.ACTIVE)
-                    .stream().anyMatch(m -> MCP.equals(m.getProtocol()) && owner.equals(m.getOwnerName())
-                            && tool.equals(m.getToolKey()) && path.equals(m.getFieldPath())
-                            && shape.get().s256().equals(m.getShapeS256()));
+            if (shape.isEmpty() || (checkedS256 != null && !checkedS256.equals(shape.get().s256()))) {
+                return java.util.Set.of();
+            }
+            java.util.Set<String> out = new java.util.LinkedHashSet<>();
+            for (IntentFieldMarkEntity m : marks.findByWsTenantNameAndStatus(tenant, IntentFieldMarkEntity.ACTIVE)) {
+                if (MCP.equals(m.getProtocol()) && owner.equals(m.getOwnerName()) && tool.equals(m.getToolKey())
+                        && m.getFieldPath() != null && shape.get().s256().equals(m.getShapeS256())) {
+                    out.add(m.getFieldPath());
+                }
+            }
+            return java.util.Set.copyOf(out);
         } catch (RuntimeException e) {
             log.warn("Field marks of tenant '{}' couldn't be read ({}); no field counts as written by the system",
                     tenant, e.getClass().getSimpleName());
-            return false;
+            return java.util.Set.of();
         }
     }
 

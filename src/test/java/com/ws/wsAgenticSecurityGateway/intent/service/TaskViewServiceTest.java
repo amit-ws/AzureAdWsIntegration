@@ -198,7 +198,7 @@ class TaskViewServiceTest {
         ApprovalService.Reply r = reply(DURING);
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
-        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values",
+        assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values", "bound",
                 "finish");
         Map<String, Object> values = map(r.body().get("values"));
         assertThat(values.keySet()).containsExactly("added", "notAdded", "record", "note");

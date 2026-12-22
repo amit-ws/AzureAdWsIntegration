@@ -1,5 +1,6 @@
 package com.ws.wsAgenticSecurityGateway.intent.service;
 
+import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
@@ -195,6 +196,7 @@ public class TaskViewService {
         task.put("nextStep", nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available"))));
         body.put("approvals", approvals);
         body.put("values", values(p, t));
+        body.put("bound", bound(p, t)); // build order step 97
         body.put("finish", finish);
         return new ApprovalService.Reply(200, body, null);
     }
@@ -229,6 +231,32 @@ public class TaskViewService {
             + "start a new request.";
     static final String VALUES_UNCHECKED = "The record of the values you added or chose not to add for this request "
             + "couldn't be checked right now.";
+
+    private volatile Bindings bindings;
+
+    /** Build order step 97: the values a request's reads bound to it. Without it the box lists none. */
+    @Autowired(required = false)
+    public void setBindings(Bindings bindings) {
+        this.bindings = bindings;
+    }
+
+    /**
+     * Build order step 97: the values the request's reads bound to it from fields the system writes, for the person's
+     * own box: each as its kind shows it, with the read that brought it back. A part of the record changed outside
+     * the gateway lists nothing, as it binds nothing; empty when there are none and when anything can't be read.
+     */
+    private List<Map<String, Object>> bound(ApprovalGuard.Person p, StoredTask t) {
+        Bindings b = bindings;
+        if (b == null || p == null || t == null || t.id() == null) {
+            return List.of();
+        }
+        try {
+            return b.boundForPerson(p.tenant(), t.id());
+        } catch (RuntimeException e) {
+            log.warn("Task view: couldn't read the values bound to the request ({})", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
 
     /**
      * The values the person added to the request and the ones they chose not to add, each in the order they answered

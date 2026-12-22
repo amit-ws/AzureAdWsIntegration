@@ -330,6 +330,29 @@ public class HopOrchestrator {
     }
 
     /**
+     * Build order step 97: a step's tool answer that matched the shape its tool declares, in a request, goes to the
+     * request's binding chain (see {@link IntentFactsService#observeAnswer}). Never throws and changes nothing the
+     * agent gets.
+     */
+    private void observeAnswer(Hop hop, String outputSchema, CapabilityResult result, String correlationId) {
+        ResultConformanceChecker shapes = answerShapes;
+        IntentFactsService facts = intentFactsService;
+        if (shapes == null || facts == null || result == null || result.error() || result.structured() == null
+                || outputSchema == null || outputSchema.isBlank() || hop.intentReservation() == null) {
+            return;
+        }
+        try {
+            if (shapes.verdict(outputSchema, result.downstreamFailed(), result.structured())
+                    == ResultConformanceChecker.Outcome.CONFORMING) {
+                facts.observeAnswer(hop, outputSchema, result.structured(), correlationId);
+            }
+        } catch (RuntimeException e) {
+            log.warn("[{}] The answer couldn't be offered to its request's binding chain ({})", correlationId,
+                    e.getClass().getSimpleName());
+        }
+    }
+
+    /**
      * Build order step 96: whether this step's tool answer is withheld from the agent. On withholds an answer with a
      * problem; Watch only lets it through and marks the step, so its record says On would have withheld it; Off
      * checks nothing here. Marks the step either way.
@@ -1749,6 +1772,8 @@ public class HopOrchestrator {
                 return answerWithheld(hop, correlationId, sessionId, serverName, publicName, requestId, clientName,
                         ++seq);
             }
+            // Build order step 97: a read's answer that matched its declared shape binds what the system wrote in it.
+            observeAnswer(hop, descriptor.getOutputSchema(), result, correlationId);
 
             inFlightRegistry.complete(correlationId);
 
@@ -2227,6 +2252,9 @@ public class HopOrchestrator {
                         null, correlationId, traceId);
             }
             if (ok) {
+                if (!skill && !prompt && !resource) {
+                    observeAnswer(hop, descriptor.getOutputSchema(), result, correlationId); // build order step 97
+                }
                 inFlightRegistry.complete(correlationId);
             } else {
                 inFlightRegistry.fail(correlationId, "the tool reported an error");

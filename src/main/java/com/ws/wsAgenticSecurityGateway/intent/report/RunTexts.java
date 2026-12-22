@@ -721,6 +721,41 @@ final class RunTexts {
         return "Watch only added " + duration(captureMs * 1_000L) + " to read the request and " + checks + ".";
     }
 
+    // ── Build order step 97: the request's binding trail ───────────────────────────────────────────────────────
+
+    /** Why a value a read brought back isn't bound, by the gateway's word for it. */
+    private static final java.util.Map<String, String> NOT_BOUND = java.util.Map.of(
+            "CUSTOMER_WRITTEN", "the system doesn't write that field",
+            "NO_TRACE", "the read acted on no value of the request",
+            "NOT_FIXED", "the read's other inputs weren't fixed, so it could have been steered",
+            "OWNER", "its record names other record numbers, none of them the one looked up",
+            "DUPLICATE", "it came back in more than one record");
+
+    /** One value of the trail: bound or only seen, what it is, where it came from and, when not bound, why. */
+    static String bindingLine(java.util.Map<String, Object> row) {
+        boolean bound = Boolean.TRUE.equals(row.get("bound"));
+        String what = "recipient".equals(row.get("role")) ? "a recipient" : "a value to act on";
+        String from = what + " from " + row.get("server") + " " + row.get("tool") + ", field " + row.get("field");
+        if (bound) {
+            return "Bound: " + from + ", written by the system";
+        }
+        String why = NOT_BOUND.get(String.valueOf(row.get("why")));
+        return "Seen, not bound: " + from + (why != null ? "; " + why : "");
+    }
+
+    /** The trail checks out. */
+    static String bindingsIntact(int bound, int seen) {
+        return "The request's reads bound " + bound + (bound == 1 ? " value" : " values") + " from fields the system "
+                + "writes" + (seen > 0 ? " and saw " + seen + " more that can't decide what a step acts on" : "")
+                + ". The record of them checks out.";
+    }
+
+    /** Part of the trail doesn't check out: it was changed outside the gateway, and that part binds nothing. */
+    static String bindingsChanged(int cut) {
+        return "Part of the record of values bound to this request was changed outside the gateway: " + cut
+                + (cut == 1 ? " value is" : " values are") + " left out and bind nothing.";
+    }
+
     private static String capital(String text) {
         String t = text.strip();
         return t.isEmpty() ? t : Character.toUpperCase(t.charAt(0)) + t.substring(1);
