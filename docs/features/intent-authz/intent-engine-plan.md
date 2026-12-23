@@ -2977,7 +2977,7 @@ Several money steps are approved on one card listing every item, payee and the t
 - **Console:** Follow-up and pick cards.
 - **Shown live when:** 'Buy 10 of it' works; 'that order' gives a pick card.
 
-**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+**Status (2026-12-24): next; moved from later by the owner on 2026-12-24.** Built from Sunday 2026-12-27, once the weekly usage limit resets, first of the three next steps (113, then 114, then 115), with its plan shown before its code. Built without Step 112: batch cards stay later, as Step 112 needs the money sign-in of Step 93, which this build leaves out, so each money step keeps its own card, as today.
 
 #### Step 114. The plan card
 
@@ -2990,7 +2990,7 @@ For a big goal like 'prepare my board summary', the person confirms and fills in
 - **Console:** The plan card.
 - **Shown live when:** A multi-step request shows a plan card the person fills and confirms, and only its steps run.
 
-**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+**Status (2026-12-24): next; moved from later by the owner on 2026-12-24.** Built from Sunday 2026-12-27, once the weekly usage limit resets, second of the three next steps (after Step 113, before Step 115), with its plan shown before its code.
 
 #### Step 115. Ask load measured and cut
 
@@ -3003,7 +3003,7 @@ About one card per request that matters, cut only where the proof stays at zero 
 - **Console:** None needed
 - **Shown live when:** At most 1 card per consequential request on the benign set.
 
-**Status (2026-12-22): later (section 19.5).** Later (owner, 2026-12-22): not needed to prove intent authZ or show it enforcing; kept for after.
+**Status (2026-12-24): next; moved from later by the owner on 2026-12-24.** Built from Sunday 2026-12-27, once the weekly usage limit resets, last of the three next steps (after Steps 113 and 114), with its plan shown before its code.
 
 #### Step 116. The card-free rule and its switch
 
@@ -3056,7 +3056,7 @@ The person sees which confirmed steps will run without another card.
 | M18 | Steps 99 to 103 (Step 99 adds each request's step list; Step 100, added, makes revocations reach every gateway copy); Step 101 stays, Steps 99, 100 and 102 not needed here, Step 103 later (section 19.5) | Nothing. |
 | M19 | Steps 104 to 107; Steps 104 (with a config pack written by hand) and 106 stay, Steps 105 and 107 later (section 19.5) | Nothing. |
 | M20 | Steps 108 to 111; Step 108 stays, Step 109 later, Steps 110 and 111 not needed here (section 19.5) | Nothing. The proof run on the cloud setup stays outside the plan, unchanged. |
-| M21 | Steps 112 to 115; all later (section 19.5) | Nothing. |
+| M21 | Steps 112 to 115; Steps 113, 114 and 115 next (moved from later by the owner on 2026-12-24, built from Sunday 2026-12-27 in that order, each plan shown before its code), Step 112 later (section 19.5) | Nothing. Step 113 is built without Step 112, so each money step keeps its own card, as today. |
 | M22 | Steps 116, 117; both later (section 19.5) | Nothing. |
 
 ### 19.5 Parked, and outside the plan
@@ -3064,7 +3064,7 @@ The person sees which confirmed steps will run without another card.
 - **The gateway's own admin sign-in (Steps 5, 6, 10 and 11).** Parked by the owner on 2026-12-19. The WS backend already signs in the admin on the gateway and the person on the console, and this code moves into the WS backend, so the gateway doesn't need a sign-in of its own. What is built stays: Steps 1 to 4 (the person's trail from their own sign-in, the demo tools' machine sign-in, and the admin sign-in on the policy, server, agent and identity pages). Step 5 was built, tested and shown live on a copy of the gateway, but not committed; its changes are kept as patch files outside the repositories. Intent needs no stronger sign-in: its records already name the admin behind every intent change (labels, drafts and the intent setting), and the two-admin rule for loosening stays in the plan as Step 38, which builds its own second-admin inbox. **When this code moves into the WS backend:** keep the backend's sign-ins in place of the gateway's admin sign-in (the `security/admin` package: the admin chain and its routes list, first-setup rule, token decoder, refused-call records and the demo tools' machine sign-in), and have `AdminActor`, which the intent, policy, agent and identity routes read to name the admin, come from the backend's signed-in user.
 - **Steps that aren't a core part of intent authZ (Steps 59, 60, 100 and 110).** Set aside by the owner on 2026-12-21: the build keeps to the intent engine itself. Step 59 (a feed to the customer's SIEM) was taken out before any commit and its code is kept outside the repositories for later; Step 60 (intent controls in the SOC 2 and SOX packs) needs it. Step 100 (revokes reaching every gateway copy) is about passes and sessions, and Step 110 (the pilot kit) is pilot tooling; Step 108's proof run stays. Each later step is checked the same way before it is built.
 - **Gateway work rather than intent authZ (Steps 93, 94, 95, 99, 102 and 111).** Not needed here, set aside by the owner on 2026-12-22: a sign-in tied to each money card, a second approver, approver notices, requests kept in the database across restarts and copies, spending caps per period, and capacity and speed. They count neither as done nor as left.
-- **Intent features kept for after the proof (Steps 80, 81, 82, 92, 103, 105, 107, 109 and 112 to 117).** Later, set aside by the owner on 2026-12-22: not needed to prove intent authZ or show it enforcing. Drafting config packs automatically and the Go live check (80 to 82), how strong a yes must be (92), a request's lifetime from its riskiest action (103), the support setup's two-admin approval and setup numbers (105, 107), the customer pilot (109), and fewer cards (112 to 117: batch cards, follow-up pick cards, the plan card, measuring cards, steps with no card). Step 104 sets up support with a config pack written by hand instead of a drafted one. What stays is the intent core that proves intent authZ and shows it enforcing: Steps 78, 79, 83 to 91, 96 to 98, 101, 104, 106 and 108.
+- **Intent features kept for after the proof (Steps 80, 81, 82, 92, 103, 105, 107, 109, 112, 116 and 117).** Later, set aside by the owner on 2026-12-22: not needed to prove intent authZ or show it enforcing. Drafting config packs automatically and the Go live check (80 to 82), how strong a yes must be (92), a request's lifetime from its riskiest action (103), the support setup's two-admin approval and setup numbers (105, 107), the customer pilot (109), batch cards (112, which needs the money sign-in of Step 93, left out of this build) and the steps with no card (116 and 117, which wait for a pilot's numbers). Step 104 sets up support with a config pack written by hand instead of a drafted one. On 2026-12-24 the owner moved Steps 113, 114 and 115 (follow-ups and pick cards, the plan card, counting cards) from later to next: they are built from Sunday 2026-12-27, once the weekly usage limit resets, in that order, each plan shown before its code, and Step 113 without Step 112, so each money step keeps its own card. What stays is the intent core that proves intent authZ and shows it enforcing, Steps 78, 79, 83 to 91, 96 to 98, 101, 104, 106 and 108, all built and shown live by 2026-12-23, plus the three next steps: this build now needs 92 steps (89 done, 3 next), with 11 later and 14 not needed here.
 - **The stateless tool door (`/stateless/mcp`).** Parked by the owner on 2026-12-13. What is built stays: its own pass, the agent's credential check, person and service-identity checks in every state, and lists of the agent's own tools. No more work: it gets no titles or output schemas (M5), no published templates (M14) and no new checks beyond shared code (M6); it keeps today's lists, the safer side, and its tests stay as regression checks. Its list records also keep lacking the caller's address (features doc: "A few records can miss a detail").
 - **Other front doors (ChatGPT, Copilot, Claude).** Outside the plan, unchanged: needs its own design after the plan, most likely through Netskope's proxy plus vendor hooks (section 15).
 - **Automated jobs (no person typing).** Outside the plan, unchanged: a separate track with standing mandates an admin approves; M9 reserves the source, and runs with no person stay blocked while intent is on.
