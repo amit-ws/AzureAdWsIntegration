@@ -163,6 +163,12 @@ public final class ValueShapes {
     /** A first or last name part that makes the name a destination ("send_to", "to_email"). */
     private static final Set<String> DESTINATION_ENDS = Set.of("to", "cc", "bcc");
     private static final Set<String> CURRENCY_NAMES = Set.of("currency", "ccy");
+    /**
+     * Build order step 106: a last name part that makes the name an identifier ("payment_id", "refundRef"). The parts
+     * before it say what it identifies, not that it holds an amount, so such a name has no money hint. An identifier
+     * of an account can still say where money goes, so its destination hint stays.
+     */
+    private static final Set<String> IDENTIFIER_ENDS = Set.of("id", "uuid", "guid", "ref", "reference");
 
     /** Splits a name at underscores, hyphens, dots, spaces, case changes and letter-digit changes. */
     private static final Pattern NAME_SPLIT = Pattern.compile(
@@ -257,6 +263,9 @@ public final class ValueShapes {
             if (anyMatch(p, CURRENCY_NAMES)) {
                 out.add(NameHint.CURRENCY);
             }
+        }
+        if (anyMatch(parts.get(parts.size() - 1), IDENTIFIER_ENDS)) {
+            out.remove(NameHint.MONEY); // build order step 106: the id of a payment isn't an amount
         }
         return out;
     }

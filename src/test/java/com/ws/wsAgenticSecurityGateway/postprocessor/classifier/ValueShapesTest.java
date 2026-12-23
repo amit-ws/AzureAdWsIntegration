@@ -186,6 +186,23 @@ class ValueShapesTest {
     }
 
     @Test
+    @DisplayName("step 106: a name that ends in an id word names a record, not an amount; the last part decides, and "
+            + "an account's id still says where money goes")
+    void identifiersAreNotAmounts() {
+        for (String name : List.of("payment_id", "refundId", "charge_ids", "paymentID", "price_ref", "paymentReference",
+                "payout_uuid", "credit_guid")) {
+            assertThat(ValueShapes.hints(name)).as(name).doesNotContain(NameHint.MONEY);
+        }
+        assertThat(ValueShapes.underHints(ValueShapes.hints("payment_id"), "PAY-90312", false)).isEmpty();
+        assertThat(ValueShapes.underHints(ValueShapes.hints("payment_id"), "90312", true)).isEmpty();
+        for (String name : List.of("payment_amount", "reference_price", "refund_total", "id_fee")) {
+            assertThat(ValueShapes.hints(name)).as(name).contains(NameHint.MONEY);
+        }
+        assertThat(ValueShapes.hints("account_id")).contains(NameHint.DESTINATION);
+        assertThat(ValueShapes.hints("payee_ref")).contains(NameHint.DESTINATION);
+    }
+
+    @Test
     @DisplayName("bounded time: 64 KiB of letters, digits or near-misses is searched in well under a second each")
     void boundedTime() {
         int n = 64 * 1024;

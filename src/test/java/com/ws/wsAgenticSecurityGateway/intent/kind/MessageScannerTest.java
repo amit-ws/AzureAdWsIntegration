@@ -612,6 +612,24 @@ class MessageScannerTest {
         }
 
         @Test
+        @DisplayName("step 106: a refund's payment id holds the payment it names, not an amount: the one the request "
+                + "names isn't asked, another is asked as a record")
+        void idNamedForMoney() {
+            DoorKinds support = TestKinds.of("intent/packs/support/pack.json");
+            RequestValues request = new RequestValues(List.of("PAY-90312", "T-10482"), null, OWN,
+                    List.of(new Money("USD", 8_400L, Money.Op.EQ, 0, 1)), true);
+            MessageScanner.Retypes named = GATEWAY.retypes(inputs("payment_id", "PAY-90312", "currency", "USD",
+                    "reason", "duplicate"), support, request);
+            assertThat(named.typable()).isTrue();
+            assertThat(named.values()).isEmpty();
+            MessageScanner.Retypes other = GATEWAY.retypes(inputs("payment_id", "PAY-90311"), support, request);
+            assertThat(other.typable()).isTrue();
+            assertThat(other.values()).hasSize(1);
+            assertThat(other.values().get(0).kind()).isEqualTo("kind:record");
+            assertThat(GATEWAY.scan(inputs("payment_id", "PAY-90312"), support, request).amounts()).isZero();
+        }
+
+        @Test
         @DisplayName("more values than a card asks, or inputs too large to check, can't wait for the person")
         void notTypable() {
             StringBuilder many = new StringBuilder();
