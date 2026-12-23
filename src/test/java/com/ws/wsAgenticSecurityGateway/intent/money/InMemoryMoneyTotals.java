@@ -99,6 +99,22 @@ public final class InMemoryMoneyTotals {
                         .mapToLong(IntentMoneyReservationEntity::getAmountMinor).sum();
             }
         });
+        when(repository.countedFinishing(any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            synchronized (t) {
+                up(t);
+                LocalDateTime now = inv.getArgument(3);
+                String fingerprint = inv.getArgument(4);
+                return t.reservations.stream().filter(r -> Objects.equals(r.getWsTenantName(), inv.getArgument(0))
+                                && r.getTaskId().equals(inv.getArgument(1))
+                                && r.getCurrency().equals(inv.getArgument(2)))
+                        .filter(r -> IntentMoneyReservationEntity.SPENT.equals(r.getState())
+                                || (IntentMoneyReservationEntity.RESERVED.equals(r.getState())
+                                && r.getExpiresAt().isAfter(now)))
+                        .filter(r -> r.getHoldId() == null || !Objects.equals(
+                                r.getCallFingerprint() == null ? "" : r.getCallFingerprint(), fingerprint))
+                        .mapToLong(IntentMoneyReservationEntity::getAmountMinor).sum();
+            }
+        });
         when(repository.save(any())).thenAnswer(inv -> {
             synchronized (t) {
                 up(t);

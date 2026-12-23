@@ -106,6 +106,23 @@ class MoneyTotalsDbTest {
     }
 
     @Test
+    @DisplayName("step 106: from the tables, in a turn that finishes the request a card's spent money doesn't count "
+            + "against the call it ran, asked again; another call still counts it, and so does a turn that doesn't")
+    void finishingSameCall() {
+        UUID card = UUID.randomUUID();
+        money.keepFor(order(8_400, "refund-84").ids(), card, now.plusSeconds(600));
+        money.spend(money.claimForRun(card, now), now);
+        assertThat(order(8_400, "refund-84").kind()).as("not finishing").isEqualTo(MoneyTotals.Outcome.Kind.OVER);
+        MoneyTotals.Outcome again = money.reserve(tenant, taskId, UP_TO_100, MoneyTotals.Ask.of(Map.of("USD", 8_400L)),
+                "place_order", "refund-84", now, now.plusSeconds(600), false, true);
+        assertThat(again.kind()).isEqualTo(MoneyTotals.Outcome.Kind.RESERVED);
+        money.release(again.ids(), now);
+        assertThat(money.reserve(tenant, taskId, UP_TO_100, MoneyTotals.Ask.of(Map.of("USD", 8_400L)), "place_order",
+                "another-84", now, now.plusSeconds(600), false, true).kind()).as("another call")
+                .isEqualTo(MoneyTotals.Outcome.Kind.OVER);
+    }
+
+    @Test
     @DisplayName("two orders of one request checked at the same moment are counted one after the other: of two that "
             + "only fit alone, exactly one is kept")
     void sameMoment() throws Exception {

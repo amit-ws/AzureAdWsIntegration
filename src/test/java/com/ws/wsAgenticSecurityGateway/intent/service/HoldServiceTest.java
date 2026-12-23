@@ -108,6 +108,7 @@ class HoldServiceTest {
     private static final String ORDER = "broker_place_order";
     private static final String SEND = "outbox_send_report";
     private static final String SEARCH = "github_search";
+    private static final String REPLY = "helpdesk_reply_to_ticket";
 
     private IntentProperties props;
     private FakeHoldStore store;
@@ -133,6 +134,10 @@ class HoldServiceTest {
                         ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
                 .put("server", SEND, new ToolLabel(CapabilityType.TOOL, SEND,
                         ToolEffect.SEND, null, false, null, null, "to", false, "n"))
+                .put("server", REPLY, new ToolLabel(CapabilityType.TOOL, REPLY,
+                        ToolEffect.SEND, "ticket_id", false, null, null, null, false, "n").withInputs(Map.of(
+                        "audience", com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.AUDIENCE,
+                        "body", com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.PAYLOAD), Map.of()))
                 .catalog();
         keys = TestHoldKeys.of(TestCrypto.crypto(), TENANT);
         audit = mock(GatewayAuditService.class);
@@ -535,6 +540,41 @@ class HoldServiceTest {
         HoldOutcome o3 = service.hold(request(third, facts(IntentFacts.CHANGE_IN_READ_ONLY)));
         assertThat(o3.result()).as("only once").isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
         assertThat(third.keptAnswer()).isNull();
+    }
+
+    @Test
+    @DisplayName("step 106: finishing the answer, a reply the agent wrote again in other words is the reply that ran: "
+            + "its kept answer, once, as a held or an allowed step; another ticket or group is a new card, and "
+            + "outside a finishing turn the reworded reply is a new card as before")
+    void finishingRewordedReplyServed() {
+        HoldOutcome first = holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body",
+                "Hi Dana, we refunded the duplicate charge."), IntentFacts.CHANGE_IN_READ_ONLY);
+        store.set(first.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer kept =
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                        List.of(new io.modelcontextprotocol.spec.McpSchema.TextContent("Reply posted")), false, null);
+        service.setResultStore(keptOnce(first.holdId(), kept));
+        int created = store.created.size();
+
+        Hop reworded = finishing(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body",
+                "Hello Dana, your refund for the second charge is on its way."));
+        HoldOutcome o = service.hold(request(reworded, facts(IntentFacts.CHANGE_IN_READ_ONLY)));
+        assertThat(o.result()).isEqualTo(HoldOutcome.Result.SERVED);
+        assertThat(o.holdId()).isEqualTo(first.holdId());
+        assertThat(reworded.keptAnswer()).isSameAs(kept);
+        assertThat(store.created).as("no new card").hasSize(created);
+        assertThat(service.priorHold(allowed(finishing(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER",
+                "body", "A third wording"))))).map(HoldOutcome::result)
+                .as("allowed, asked again: only once").contains(HoldOutcome.Result.ALREADY_HANDLED);
+
+        assertThat(service.hold(request(finishing(REPLY, args("ticket_id", "T-10483", "audience", "REQUESTER",
+                "body", "Hi")), facts(IntentFacts.CHANGE_IN_READ_ONLY))).result()).as("another ticket")
+                .isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(service.hold(request(finishing(REPLY, args("ticket_id", "T-10482", "audience", "ALL",
+                "body", "Hi")), facts(IntentFacts.CHANGE_IN_READ_ONLY))).result()).as("another group")
+                .isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body", "Other words"),
+                IntentFacts.CHANGE_IN_READ_ONLY).result()).as("not finishing").isEqualTo(HoldOutcome.Result.HELD);
     }
 
     private Hop finishingHandover(String message) {

@@ -5051,6 +5051,26 @@ class IntentFactsServiceTest {
         }
 
         @Test
+        @DisplayName("step 106: in a turn that finishes the request, the order a card ran, asked again, isn't refused "
+                + "for the money it spent itself; another order still is, and so is the same order in any other turn")
+        void finishingSameOrder() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            assertThat(decided(amountOrder(84, "USD"))).containsEntry(IntentFacts.OVER_LIMIT, false);
+            UUID card = UUID.randomUUID();
+            tables.reservations.forEach(r -> { // the order waited on a card, which ran
+                r.setHoldId(card);
+                r.setState(IntentMoneyReservationEntity.SPENT);
+            });
+            assertThat(decided(amountOrder(84, "USD"))).as("not finishing").containsEntry(IntentFacts.OVER_LIMIT, true);
+            Hop again = finishing(amountOrder(84, "USD"));
+            assertThat(decided(again)).containsEntry(IntentFacts.OVER_LIMIT, false);
+            service.finish(again); // not sent: its own reservation goes back
+            assertThat(decided(finishing(amountOrder(85, "USD")))).as("another order")
+                    .containsEntry(IntentFacts.OVER_LIMIT, true);
+        }
+
+        @Test
         @DisplayName("one order alone past the limit is refused with the limit; a step not sent gives its money back")
         void aloneAndNotSent() {
             InMemoryMoneyTotals.Tables tables = givenMoney();

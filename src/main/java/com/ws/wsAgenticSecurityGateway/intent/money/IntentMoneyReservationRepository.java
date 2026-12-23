@@ -27,6 +27,19 @@ public interface IntentMoneyReservationRepository extends JpaRepository<IntentMo
     long counted(@Param("tenant") String tenant, @Param("taskId") UUID taskId, @Param("currency") String currency,
                  @Param("now") LocalDateTime now, @Param("fingerprint") String fingerprint);
 
+    /**
+     * Build order step 106: what counts in a turn that finishes the request: as {@link #counted}, and a card's spent
+     * money doesn't count against the very call it ran either. That call can only become the same card again, which
+     * never runs twice: its kept answer is handed back once, else it is refused as already handled.
+     */
+    @Query(value = "select coalesce(sum(amount_minor), 0) from ws_agentic_security.intent_money_reservation where "
+            + "task_id = :taskId and currency = :currency and ws_tenant_name = :tenant and (state = 'SPENT' or "
+            + "(state = 'RESERVED' and expires_at > :now)) and (hold_id is null or "
+            + "coalesce(call_fingerprint, '') <> :fingerprint)", nativeQuery = true)
+    long countedFinishing(@Param("tenant") String tenant, @Param("taskId") UUID taskId,
+                          @Param("currency") String currency, @Param("now") LocalDateTime now,
+                          @Param("fingerprint") String fingerprint);
+
     /** A request's reservations, oldest first, in its tenant. */
     List<IntentMoneyReservationEntity> findByTaskIdAndWsTenantNameOrderByCreatedAtAsc(UUID taskId,
                                                                                       String wsTenantName);

@@ -166,6 +166,19 @@ public class MoneyTotals {
     @Transactional(timeout = 2)
     public Outcome reserve(String tenant, UUID taskId, Map<String, Long> requestLimits, Ask ask, String tool,
                            String fingerprint, Instant now, Instant until, boolean evenIfOver) {
+        return reserve(tenant, taskId, requestLimits, ask, tool, fingerprint, now, until, evenIfOver, false);
+    }
+
+    /**
+     * As {@link #reserve(String, UUID, Map, Ask, String, String, Instant, Instant, boolean)}, for a step that may be in
+     * a turn that finishes its request (build order step 106). There a card's spent money doesn't count against the
+     * very call it ran: that call, asked again, can only become the same card, which never runs twice.
+     *
+     * @param finishing whether the step is in a turn that finishes its request
+     */
+    @Transactional(timeout = 2)
+    public Outcome reserve(String tenant, UUID taskId, Map<String, Long> requestLimits, Ask ask, String tool,
+                           String fingerprint, Instant now, Instant until, boolean evenIfOver, boolean finishing) {
         Map<String, Long> asked = new TreeMap<>(ask.against(requestLimits));
         LocalDateTime at = utc(now);
         for (String currency : asked.keySet()) {
@@ -177,7 +190,9 @@ public class MoneyTotals {
             limits.insertIfAbsent(UUID.randomUUID(), tenant, taskId, currency, requestLimits.get(currency), at);
             limits.lockLimit(tenant, taskId, currency);
         }
-        Outcome fit = fit(requestLimits, ask, c -> reservations.counted(tenant, taskId, c, at, fingerprint));
+        Outcome fit = fit(requestLimits, ask, c -> finishing
+                ? reservations.countedFinishing(tenant, taskId, c, at, fingerprint)
+                : reservations.counted(tenant, taskId, c, at, fingerprint));
         if (fit.refused() && !evenIfOver) {
             return fit;
         }

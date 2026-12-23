@@ -217,6 +217,27 @@ class MoneyTotalsTest {
         }
 
         @Test
+        @DisplayName("step 106: in a turn that finishes the request, a card's spent money doesn't count against the "
+                + "call it ran, asked again; another call still counts it, and so does a turn that doesn't finish it")
+        void finishingSameCall() {
+            UUID hold = UUID.randomUUID();
+            totals.keepFor(reserve(usd(8_400), "refund-84").ids(), hold, NOW.plusSeconds(1_800));
+            totals.spend(totals.claimForRun(hold, NOW), NOW);
+            assertThat(reserve(usd(8_400), "refund-84").kind()).as("not finishing")
+                    .isEqualTo(MoneyTotals.Outcome.Kind.OVER);
+            MoneyTotals.Outcome again = finishing(usd(8_400), "refund-84");
+            assertThat(again.kind()).isEqualTo(MoneyTotals.Outcome.Kind.RESERVED);
+            totals.release(again.ids(), NOW);
+            assertThat(finishing(usd(8_400), "another-84").kind()).as("another call")
+                    .isEqualTo(MoneyTotals.Outcome.Kind.OVER);
+        }
+
+        private MoneyTotals.Outcome finishing(MoneyTotals.Ask ask, String call) {
+            return totals.reserve(TENANT, task, UP_TO_100, ask, "billing_create_refund", call, NOW,
+                    NOW.plus(MoneyTotals.STEP_WINDOW), false, true);
+        }
+
+        @Test
         @DisplayName("a card whose time ran out has nothing for its run, which is then checked as a new step")
         void lapsedCard() {
             UUID hold = UUID.randomUUID();

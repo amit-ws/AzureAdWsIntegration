@@ -3061,8 +3061,11 @@ public class IntentFactsService {
                 }
             }
             // In Watch every step goes ahead, so what it moves is counted even past the limit.
+            // Build order step 106: in a turn that finishes the request, a card's spent money doesn't count against
+            // the very call it ran, asked again: that call is handed its kept answer once, or refused as handled.
+            boolean finishing = taskId != null && taskId.equals(hop.finishes());
             MoneyTotals.Outcome o = totals.reserve(tenant, taskId, limits, ask, hop.publicName(), fingerprint, now,
-                    now.plus(MoneyTotals.STEP_WINDOW), !enforces);
+                    now.plus(MoneyTotals.STEP_WINDOW), !enforces, finishing);
             return new MoneyCheck(moneyReason(o, words), o.ids(), false);
         } catch (RuntimeException e) {
             log.warn("Intent: the money request {} moved couldn't be read ({}); a step that moves money is {}", taskId,
@@ -3549,6 +3552,22 @@ public class IntentFactsService {
     }
 
     /** The input names a tool's schema declares, or null when it has no readable schema. */
+    /**
+     * Build order step 106: what makes a call the one that already ran, asked for again in other words while the person
+     * finishes the answer (a reply the agent wrote again): its identity values ({@link #holdIdentityArgs}) but for the
+     * inputs its label marks as the message it carries. The things it acts on, who gets it, which way and how much
+     * stay as they are, so a different change or send is never taken for the one that ran.
+     */
+    static Map<String, Object> rewordedIdentity(Map<String, Object> args, ToolLabel label, Set<String> declaredInputs,
+                                                String ownerEmail, DoorKinds kinds) {
+        Map<String, Object> all = new LinkedHashMap<>(holdIdentityArgs(args, label, declaredInputs, ownerEmail, kinds));
+        if (label != null) {
+            label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.PAYLOAD).forEach(all::remove);
+        }
+        all.remove(HoldService.PEER_TURN); // kept beside a stopped handover's inputs; never one of the call's own
+        return all;
+    }
+
     /**
      * Build order step 72: what makes two calls of one tool the same action on the same thing, for a newer card to
      * replace an older one. From the call's identity values ({@link #holdIdentityArgs}), by the roles the tool's label

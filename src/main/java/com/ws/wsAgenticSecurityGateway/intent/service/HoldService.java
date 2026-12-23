@@ -655,6 +655,9 @@ public class HoldService {
                 }
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
                 if (existing.isEmpty()) {
+                    existing = ranInOtherWords(q, ref, r.envelope()); // build order step 106
+                }
+                if (existing.isEmpty()) {
                     return Optional.empty();
                 }
                 return Optional.of(recorded(q, byStatus(q, existing.get(), Instant.now())));
@@ -774,6 +777,9 @@ public class HoldService {
             }
             if (call) {
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
+                if (existing.isEmpty()) {
+                    existing = ranInOtherWords(q, ref, r.envelope()); // build order step 106
+                }
                 if (existing.isPresent()) {
                     return byStatus(q, existing.get(), now);
                 }
@@ -1075,6 +1081,49 @@ public class HoldService {
         hop.serveKept(served.get().answer());
         return Optional.of(HoldOutcome.served(h.id()));
     }
+
+    /**
+     * Build order step 106: in a turn that finishes the request, the card of a reviewed change or send that already ran
+     * and that this call asks for again in other words (a reply the agent wrote again): the same person, the same tool,
+     * and the same values but for the message it carries ({@link IntentFactsService#rewordedIdentity}). The person
+     * approved what ran, once, so the call is that card's: its kept answer, once, to the agent that asked for it, else
+     * already handled; never a second card or a second run. Empty when there is none, or the call isn't such a step.
+     */
+    private Optional<StoredHold> ranInOtherWords(HoldRequest q, TaskRef ref, TaskEnvelope env) {
+        Hop hop = q.hop();
+        if (hop.capabilityType() != CapabilityType.TOOL || env == null || !ref.id().equals(hop.finishes())) {
+            return Optional.empty();
+        }
+        ToolLabel label = labels.labelForHop(hop, env.tenant()).orElse(null);
+        if (label == null || (label.effect() != ToolEffect.WRITE && label.effect() != ToolEffect.SEND)
+                || label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.PAYLOAD).isEmpty()) {
+            return Optional.empty();
+        }
+        Set<String> declared = IntentFactsService.schemaInputNames(q.inputSchema());
+        DoorKinds k = kindsOf(env);
+        String email = env.owner() != null ? env.owner().email() : null;
+        Map<String, Object> mine = IntentFactsService.rewordedIdentity(hop.arguments(), label, declared, email, k);
+        for (StoredHold h : store.forTask(ref.id())) {
+            if (h.kind() != HoldKind.CALL || !RAN.contains(h.status())) {
+                continue;
+            }
+            HoldCheck check = store.verify(h.id());
+            HoldEnvelope e = check != null && check.isValid() && check.hold() != null ? check.hold().envelope() : null;
+            if (e == null || !sameAction(env, hop, e)) {
+                continue;
+            }
+            Map<String, Object> theirs = store.argsJson(check).map(HoldService::argsOf)
+                    .map(a -> IntentFactsService.rewordedIdentity(a, label, declared, email, k)).orElse(null);
+            if (mine.equals(theirs)) {
+                return Optional.of(h);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** Build order step 106: a card whose call ran, or may have. */
+    private static final Set<HoldStatus> RAN = Set.of(HoldStatus.EXECUTING, HoldStatus.DONE, HoldStatus.FAILED,
+            HoldStatus.OUTCOME_UNKNOWN);
 
     /**
      * The steps whose answer goes back to the agent that asked (build order step 71: a tool call; since build order
