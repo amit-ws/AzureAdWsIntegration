@@ -29,6 +29,8 @@ public class FakeHoldStore extends HoldStore {
 
     public final Map<UUID, StoredHold> rows = new ConcurrentHashMap<>();
     public final List<NewHold> created = Collections.synchronizedList(new ArrayList<>());
+    /** The ids of the holds made here, in the order they were made: a task's holds list newest first, as the real store lists them. */
+    private final List<UUID> made = Collections.synchronizedList(new ArrayList<>());
     public volatile RuntimeException failCreate;
     public volatile RuntimeException failFind;
     public volatile RuntimeException failChange;
@@ -79,6 +81,7 @@ public class FakeHoldStore extends HoldStore {
         StoredHold s = new StoredHold(id, h.kind(), h.card(), HoldStatus.PENDING, h.taskId(),
                 h.callMac(), h.publicName(), h.tenant(), exp, env);
         rows.put(s.id(), s);
+        made.add(s.id());
         if (h.hasAdd()) {
             addValues.put(id, h.addValueJson());
             if (h.hasAddCall()) {
@@ -321,7 +324,24 @@ public class FakeHoldStore extends HoldStore {
         if (failFind != null) {
             throw failFind;
         }
-        return rows.values().stream().filter(r -> taskId != null && taskId.equals(r.taskId())).toList();
+        List<UUID> order;
+        synchronized (made) {
+            order = new ArrayList<>(made);
+        }
+        Collections.reverse(order); // newest first, as the real store lists them
+        List<StoredHold> out = new ArrayList<>();
+        for (UUID id : order) {
+            StoredHold r = rows.get(id);
+            if (r != null && taskId != null && taskId.equals(r.taskId())) {
+                out.add(r);
+            }
+        }
+        for (StoredHold r : rows.values()) { // a row a test put in itself
+            if (!order.contains(r.id()) && taskId != null && taskId.equals(r.taskId())) {
+                out.add(r);
+            }
+        }
+        return out;
     }
 
     /** Like the real update: only a waiting hold before its expiry, to CANCELLED with the code (M0b). */

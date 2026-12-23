@@ -95,7 +95,7 @@ public class A2aAdapter implements ProtocolAdapter {
                 // Nothing is sent to an agent the gateway doesn't know (piece 13: the person's step list says so).
                 .orElseThrow(() -> new NotSentException("Unknown A2A agent: " + agentName));
 
-        String requestBody = buildMessageSend(skillId, extractInput(argsJson), hop.continues());
+        String requestBody = buildMessageSend(skillId, extractInput(argsJson), hop.continues(), hop.finishNote());
         String obo = OboTokenHolder.get();
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(endpoint))
@@ -121,12 +121,20 @@ public class A2aAdapter implements ProtocolAdapter {
         }
     }
 
+    /** {@link #buildMessageSend(String, String, Hop.Continuation, String)} with nothing told beside the work. */
+    String buildMessageSend(String skillId, String input, Hop.Continuation continues) {
+        return buildMessageSend(skillId, input, continues, null);
+    }
+
     /**
      * Build a spec-compliant JSON-RPC {@code message/send} envelope targeting a skill via message metadata. Since build
      * order step 88 it may be the next message on a task the other agent stopped partway, which names that task (and
-     * its conversation) as A2A continues one.
+     * its conversation) as A2A continues one. Since build order step 106 a note the gateway tells the agent with the
+     * work (the steps it asked for that already ran on the person's approval) goes as a text part of its own, after
+     * the work's, so the work's own words stay exactly as they were checked; an agent reads every text part of a
+     * message.
      */
-    String buildMessageSend(String skillId, String input, Hop.Continuation continues) {
+    String buildMessageSend(String skillId, String input, Hop.Continuation continues, String note) {
         try {
             ObjectNode message = mapper.createObjectNode();
             message.put("kind", "message");
@@ -142,6 +150,11 @@ public class A2aAdapter implements ProtocolAdapter {
             ObjectNode textPart = parts.addObject();
             textPart.put("kind", "text");
             textPart.put("text", input);
+            if (note != null && !note.isBlank()) {
+                ObjectNode notePart = parts.addObject();
+                notePart.put("kind", "text");
+                notePart.put("text", note);
+            }
             if (skillId != null && !skillId.isBlank()) {
                 message.putObject("metadata").put("skillId", skillId);
             }

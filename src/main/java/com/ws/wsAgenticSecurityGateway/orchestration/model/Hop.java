@@ -66,6 +66,7 @@ public final class Hop {
     private volatile boolean approvedRun;             // this is the one run of a call the person approved (piece 9)
     private volatile UUID finishes;                   // the request this step's turn finishes (build order step 71)
     private volatile KeptAnswer keptAnswer;           // the approved call's kept answer it got (build order step 71)
+    private volatile String finishNote;               // step 106: the receiving agent's ran steps, told with its work
     private volatile boolean notSentAfterAll;         // handed on, but it failed before anything left the gateway
     private volatile boolean recordNotSaved;          // refused: its decision record couldn't be saved (step 56)
     private volatile String answerWithheld;           // step 96: why On withheld the tool's answer, or null
@@ -298,6 +299,16 @@ public final class Hop {
 
     /** Set by the hold check when the step gets the kept answer of a call the person approved. */
     public void serveKept(KeptAnswer answer) { this.keptAnswer = answer; }
+
+    /**
+     * Build order step 106: in a turn that finishes the request, what the receiving agent is told with the work handed
+     * to it: the steps it asked for itself that ran once on the person's approval, with their kept answers. Null when
+     * there is none, or the step isn't work handed to an agent in such a turn.
+     */
+    public String finishNote() { return finishNote; }
+
+    /** Set by the orchestrator, just before the work is sent, when the receiving agent has kept answers to be told. */
+    public void tellWithWork(String note) { this.finishNote = note; }
 
     /** Whether this is the one run of a call the person approved (its hold shows how it went). */
     public boolean approvedRun() { return approvedRun; }

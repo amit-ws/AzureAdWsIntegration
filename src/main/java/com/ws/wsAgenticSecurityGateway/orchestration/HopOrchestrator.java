@@ -978,6 +978,26 @@ public class HopOrchestrator {
         return outcome;
     }
 
+    /**
+     * Build order step 106: in a turn that finishes the request, the steps the receiving agent asked for itself that
+     * already ran on the person's approval go with its work, each with its kept answer, once (see
+     * {@link HoldService#finishNote}). Set just before the work is sent, after every check, so nothing is handed over
+     * for work that isn't sent. Never throws: what couldn't be told is only not told.
+     */
+    private void tellWithWork(Hop hop, String correlationId) {
+        HoldService holds = holdService;
+        String tenant = stepTenant(hop);
+        if (holds == null || tenant == null || hop.finishes() == null) {
+            return;
+        }
+        try {
+            hop.tellWithWork(holds.finishNote(hop, tenant, Instant.now()));
+        } catch (RuntimeException e) {
+            log.warn("[{}] Intent: what the agent asked for that ran couldn't be told with its work ({})",
+                    correlationId, e.getClass().getSimpleName());
+        }
+    }
+
     /** Whether the agent's session would supply its own credentials for this call; unknown counts as yes. */
     private boolean carriesCallerCredentials(Hop hop, String protocol) {
         try {
@@ -2713,6 +2733,7 @@ public class HopOrchestrator {
         inFlightRegistry.updateTokenMode(correlationId,
                 minted != null ? "STS-OBO" : (usingAgentToken ? "AGENT-PROVIDED" : "CONFIG"));
         noteWatchSent(hop, null); // a handover is held with no input schema of its own (build order step 87)
+        tellWithWork(hop, correlationId); // build order step 106: what it asked for that already ran
 
         long callStart = System.currentTimeMillis();
         try {

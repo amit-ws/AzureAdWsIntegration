@@ -577,6 +577,100 @@ class HoldServiceTest {
                 IntentFacts.CHANGE_IN_READ_ONLY).result()).as("not finishing").isEqualTo(HoldOutcome.Result.HELD);
     }
 
+    /** A kept-results store whose results, by hold, can each be handed over once. */
+    private com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore keptEach(
+            Map<UUID, com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served> kept) {
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore r =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        Set<UUID> served = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        when(r.serveOnce(any(), eq(taskId), eq(TENANT), any(), any())).thenAnswer(i -> {
+            UUID id = i.getArgument(0);
+            return kept.containsKey(id) && served.add(id) ? Optional.of(kept.get(id)) : Optional.empty();
+        });
+        return r;
+    }
+
+    /** Work handed to {@code agent} in a turn that finishes the request. */
+    private Hop finishingWork(String agent) {
+        Hop h = hop(CapabilityType.SKILL, agent + ".help", args("input", "Refund PAY-90312 and reply on T-10482"));
+        h.resolve(agent, "help");
+        h.markFinishes(taskId);
+        h.setRun(UUID.randomUUID(), com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CARRIED);
+        return h;
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served ended(UUID hold,
+            String outcome, String text, boolean toolError) {
+        return new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served(hold, outcome,
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                        List.of(new io.modelcontextprotocol.spec.McpSchema.TextContent(text)), toolError, null));
+    }
+
+    @Test
+    @DisplayName("step 106: finishing the answer, the agent work is handed to is told with it each step it asked for "
+            + "that ran on the person's approval, in order, with its values and kept answer, once; another agent, a "
+            + "tool call, a turn that doesn't finish the request and a card that didn't run are told nothing")
+    void finishNoteTellsTheAskingAgent() {
+        String asker = IntentFactsService.actorKey(chain("advisor"));
+        HoldOutcome order = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_READ_ONLY);
+        HoldOutcome reply = holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body", "Hi"),
+                IntentFacts.CHANGE_IN_READ_ONLY);
+        HoldOutcome waiting = holdTool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 5),
+                IntentFacts.CHANGE_IN_READ_ONLY);
+        store.set(order.holdId(), HoldStatus.DONE, null);
+        store.set(reply.holdId(), HoldStatus.FAILED, null);
+        service.setResultStore(keptEach(Map.of(
+                order.holdId(), ended(order.holdId(), "DONE", "Order placed", false),
+                reply.holdId(), ended(reply.holdId(), "FAILED", "Ticket T-10482 is closed", true),
+                waiting.holdId(), ended(waiting.holdId(), "DONE", "MSFT order placed", false))));
+
+        assertThat(service.finishNote(finishingWork("news"), TENANT, Instant.now())).as("another agent").isNull();
+        Hop tool = finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        tool.resolve(asker, ORDER);
+        assertThat(service.finishNote(tool, TENANT, Instant.now())).as("a tool call isn't work handed over")
+                .isNull();
+        Hop notFinishing = hop(CapabilityType.SKILL, asker + ".help", args("input", "Buy 10 TSLA"));
+        notFinishing.resolve(asker, "help");
+        assertThat(service.finishNote(notFinishing, TENANT, Instant.now())).as("not finishing").isNull();
+
+        String note = service.finishNote(finishingWork(asker), TENANT, Instant.now());
+        assertThat(note).startsWith(HoldService.FINISH_NOTE_HEAD + "\n1. ");
+        assertThat(note).contains(ORDER + " with {\"quantity\":10,\"side\":\"BUY\",\"symbol\":\"TSLA\"}: it ran. "
+                + "Its answer: Order placed");
+        assertThat(note).contains(REPLY + " with {\"audience\":\"REQUESTER\",\"body\":\"Hi\",\"ticket_id\":"
+                + "\"T-10482\"}: it ran, and it reported a failure. Its answer: Ticket T-10482 is closed");
+        assertThat(note.indexOf(ORDER)).as("in the order asked").isLessThan(note.indexOf(REPLY));
+        assertThat(note).as("a card that didn't run").doesNotContain("MSFT");
+        assertThat(service.finishNote(finishingWork(asker), TENANT, Instant.now())).as("told once").isNull();
+        assertThat(service.hold(request(finishing(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10)),
+                facts(IntentFacts.CHANGE_IN_READ_ONLY))).result()).as("asked again after being told")
+                .isEqualTo(HoldOutcome.Result.ALREADY_HANDLED);
+    }
+
+    @Test
+    @DisplayName("step 106: a told step's answer reads as the agent would have read it, and nothing is told when "
+            + "the kept results can't be read")
+    void finishNoteAnswers() {
+        assertThat(HoldService.toldLine(2, "billing_create_refund", Map.of("payment_id", "PAY-90312"),
+                ended(UUID.randomUUID(), "DONE", "  Refund RF-1: USD 84.00 of PAY-90312  ", false)))
+                .isEqualTo("2. billing_create_refund with {\"payment_id\":\"PAY-90312\"}: it ran. Its answer: Refund RF-1: "
+                        + "USD 84.00 of PAY-90312");
+        assertThat(HoldService.toldLine(1, "news.sentiment", null, ended(UUID.randomUUID(), "DONE", " ", false)))
+                .isEqualTo("1. news.sentiment: it ran. It answered nothing.");
+        assertThat(HoldService.answerText(null)).isEmpty();
+
+        String asker = IntentFactsService.actorKey(chain("advisor"));
+        HoldOutcome order = holdTool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10),
+                IntentFacts.CHANGE_IN_READ_ONLY);
+        store.set(order.holdId(), HoldStatus.DONE, null);
+        com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore broken =
+                mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+        when(broken.serveOnce(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+        service.setResultStore(broken);
+        assertThat(service.finishNote(finishingWork(asker), TENANT, Instant.now())).isNull();
+    }
+
     private Hop finishingHandover(String message) {
         Hop h = hop(CapabilityType.SKILL, "billing.refund", args("input", message));
         h.markFinishes(taskId);

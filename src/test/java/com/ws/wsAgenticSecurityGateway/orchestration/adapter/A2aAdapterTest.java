@@ -265,6 +265,35 @@ class A2aAdapterTest {
     }
 
     @Test
+    void invokeSkill_finishNote_goesAsATextPartOfItsOwnAfterTheWork() throws Exception {
+        // Build order step 106: what the gateway tells the agent with its work, in a turn that finishes the request,
+        // is a text part of its own after the work's; the work's own words go exactly as they were checked.
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"task\",\"id\":\"t1\","
+                + "\"status\":{\"state\":\"completed\",\"message\":{\"role\":\"agent\","
+                + "\"parts\":[{\"kind\":\"text\",\"text\":\"done\"}]}}}}";
+        Hop told = skillHop();
+        told.tellWithWork("Note from the gateway: 1. billing_create_refund: it ran.");
+        adapter.invokeSkill(told, mapper.createObjectNode().put("input", "Refund PAY-90312"), "c",
+                LocalDateTime.now(), 1);
+        JsonNode parts = mapper.readTree(capturedBody.get()).path("params").path("message").path("parts");
+        assertThat(parts).hasSize(2);
+        assertThat(parts.get(0).path("text").asText()).isEqualTo("Refund PAY-90312");
+        assertThat(parts.get(1).path("kind").asText()).isEqualTo("text");
+        assertThat(parts.get(1).path("text").asText())
+                .isEqualTo("Note from the gateway: 1. billing_create_refund: it ran.");
+
+        adapter.invokeSkill(skillHop(), mapper.createObjectNode().put("input", "Refund PAY-90312"), "c",
+                LocalDateTime.now(), 2);
+        assertThat(mapper.readTree(capturedBody.get()).path("params").path("message").path("parts"))
+                .as("nothing to tell: the work alone").hasSize(1);
+        Hop blank = skillHop();
+        blank.tellWithWork("  ");
+        adapter.invokeSkill(blank, mapper.createObjectNode().put("input", "x"), "c", LocalDateTime.now(), 3);
+        assertThat(mapper.readTree(capturedBody.get()).path("params").path("message").path("parts")).hasSize(1);
+    }
+
+    @Test
     void endedBadly_readsBothSpellingsOfTheTaskState() throws Exception {
         // M2 Stage 8: anything but a finished task or a message ended badly, including needing input or a sign-in,
         // unfinished, unrecognised, blank, and a result that isn't a reply at all.
