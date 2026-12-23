@@ -13,8 +13,9 @@ Each folder here holds one reference setup in two files:
 
 `support/` is the customer support setup (build order step 104), a second business set up with no engine change. Its
 twelve labels are the ones the gateway drafted once the support samples' three servers (help desk, commerce, billing)
-and three agents were connected, approved as drafted and exported. Its config pack (version 1) is written by hand while
-drafting packs waits (build order steps 80 to 82). It reads requests about the tickets, orders, payments,
+and three agents were connected, approved as drafted and exported. Its config pack (version 2) is written by hand while
+drafting packs waits (build order steps 80 to 82); version 2 shows the request reader a refund and a reply in one request, each record
+named (build order step 106: shown only one-part requests, the reader left out the ticket a reply was about). It reads requests about the tickets, orders, payments,
 subscriptions and customers a person names by their numbers, a search across tickets, a refund of a payment (it moves
 money, so it asks the person every time; a refund's reason is the way it goes) and a public reply on a ticket to its
 requester or to everyone copied on it (asked every time). A door reads at most one form for each part of a request, so

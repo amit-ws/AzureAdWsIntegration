@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "support",
-  "packVersion": 1,
-  "about": "The customer support config pack, version 1, written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 2,
+  "about": "The customer support config pack, version 2, written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -836,10 +836,10 @@
     },
     {
       "section": "EXAMPLE",
-      "key": "refund-fraud",
-      "title": "A refund of a charge the customer didn't make",
+      "key": "refund-fraud-and-reply",
+      "title": "A refund and a reply in one request, each record named",
       "body": {
-        "words": "refund the fraudulent charge PAY-90313",
+        "words": "refund the fraudulent charge PAY-90313 and reply to the customer on T-10484",
         "reading": {
           "mode": "change",
           "values": [
@@ -851,8 +851,18 @@
               "role": "direction",
               "quote": "fraudulent",
               "value": "FRAUDULENT"
+            },
+            {
+              "role": "target",
+              "quote": "T-10484"
+            },
+            {
+              "role": "audience",
+              "quote": "the customer",
+              "value": "REQUESTER"
             }
-          ]
+          ],
+          "send": true
         }
       }
     },

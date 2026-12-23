@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -30,6 +31,14 @@ import java.util.regex.Pattern;
  * "instead of C4", "no wait, C4", "not now for AI 305"), a target the words tie to two different values a change sets
  * (a flight goes to one gate; a send may tell several groups about one flight), and a value with no target beside it.
  * A target tied to nothing stays in the request without a value, so a step setting one asks the person first.
+ *
+ * <p>Since build order step 106 a sentence that asks for two actions is read one part at a time: a part starts at each
+ * of the door's action words that comes, past fillers, right after a comma, a list word or a boundary word ("refund
+ * PAY-90312 and reply to the customer on T-10482": the customer is told about the ticket, not the payment; "rebook AI
+ * 202 to 18:30, then tell the crew of AI 305"). Each part ties its own values by the rules above, and values in a part
+ * with no target of their own share their neighbour's: the nearest part before them with targets ("refund PAY-90312 and
+ * reply to the customer"), else the nearest one after them ("tell the crew and notify the passengers of AI 202"). The
+ * negation check still covers the whole sentence.
  */
 public final class ValuePairs {
 
@@ -74,6 +83,18 @@ public final class ValuePairs {
     static List<Pair> pair(String words, Collection<TaskTarget> targets, Map<TaskTarget, String> keys,
                            List<MessageScanner.Place> values, Collection<String> negations,
                            Collection<String> notNegated, boolean oneEach) {
+        return pair(words, targets, keys, values, negations, notNegated, oneEach, List.of());
+    }
+
+    /**
+     * The ties the words make, read one part of a sentence at a time (build order step 106).
+     *
+     * @param clauseStarts where a part of a sentence starts in the words ({@link #clauseStarts}); empty reads each
+     *                     sentence whole
+     */
+    static List<Pair> pair(String words, Collection<TaskTarget> targets, Map<TaskTarget, String> keys,
+                           List<MessageScanner.Place> values, Collection<String> negations,
+                           Collection<String> notNegated, boolean oneEach, Collection<Integer> clauseStarts) {
         if (words == null || targets == null || targets.isEmpty() || values == null || values.isEmpty()) {
             return List.of();
         }
@@ -101,15 +122,75 @@ public final class ValuePairs {
                 to++;
             }
             found.addAll(sentencePairs(words, items.subList(from, to), sentenceStart(words, items.get(from).start()),
-                    negating, notNegating));
+                    negating, notNegating, clauseStarts == null ? List.of() : clauseStarts));
             from = to;
         }
         return settled(found, keys, oneEach);
     }
 
-    /** The ties one sentence makes; none when it rules anything out. */
+    /**
+     * Where the words start a new part of a sentence (build order step 106): at each of the door's action words that
+     * comes, past fillers, right after a comma or a joining word ("refund PAY-90312 and reply to the customer on
+     * T-10482", "rebook AI 202, then tell the crew of AI 305"). An action word anywhere else starts nothing: the first
+     * word of a sentence, or one read as a noun ("reply about the refund on T-10482").
+     *
+     * @param words   the person's words
+     * @param actions the door's action words, as its config pack lists them
+     * @param joiner  whether a word, in small letters, ends one part before an action word ("and", "then")
+     * @param filler  whether a word, in small letters, is read past between a joining word and an action word ("please")
+     */
+    static List<Integer> clauseStarts(String words, Collection<String> actions, Predicate<String> joiner,
+                                      Predicate<String> filler) {
+        if (words == null || actions == null || actions.isEmpty() || joiner == null || filler == null) {
+            return List.of();
+        }
+        java.util.TreeSet<Integer> out = new java.util.TreeSet<>();
+        for (String a : actions) {
+            if (a == null || a.isBlank()) {
+                continue;
+            }
+            for (int[] at : ClauseScanner.wholeWords(words, a.strip(), false)) {
+                if (joinedBefore(words, at[0], joiner, filler)) {
+                    out.add(at[0]);
+                }
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** Whether the words right before this place, past fillers, end with a comma or a joining word. */
+    private static boolean joinedBefore(String words, int at, Predicate<String> joiner,
+                                        Predicate<String> filler) {
+        int end = at;
+        for (int read = 0; read < 8; read++) {
+            while (end > 0 && Character.isWhitespace(words.charAt(end - 1))) {
+                end--;
+            }
+            if (end == 0) {
+                return false;
+            }
+            if (words.charAt(end - 1) == ',') {
+                return true;
+            }
+            int start = end;
+            while (start > 0 && !Character.isWhitespace(words.charAt(start - 1)) && words.charAt(start - 1) != ',') {
+                start--;
+            }
+            String word = words.substring(start, end).replace('’', '\'').toLowerCase(Locale.ROOT);
+            if (joiner.test(word)) {
+                return true;
+            }
+            if (!filler.test(word)) {
+                return false;
+            }
+            end = start;
+        }
+        return false;
+    }
+
+    /** The ties one sentence makes, one part at a time; none when it rules anything out. */
     private static List<Pair> sentencePairs(String words, List<Item> items, int sentenceStart, List<Pattern> negating,
-                                            List<Pattern> notNegating) {
+                                            List<Pattern> notNegating, Collection<Integer> clauseStarts) {
         // "not C4", "instead of C4", "not now for AI 305": what goes with what can't be told, so nothing is tied. Every
         // gap counts, before a target as well as a value, and the words after the last one up to the sentence's end.
         int before = sentenceStart;
@@ -122,6 +203,50 @@ public final class ValuePairs {
         if (negated(words.substring(before, sentenceEnd(words, before)), negating, notNegating)) {
             return List.of();
         }
+        List<Pair> out = new ArrayList<>();
+        if (items.isEmpty()) {
+            return out;
+        }
+        // Build order step 106: each part of the sentence ties its own values. A part with values and no target of its
+        // own shares its neighbour's: the nearest part before it with targets, else the nearest one after it ("tell the
+        // crew and notify the passengers of AI 202").
+        List<List<Item>> parts = new ArrayList<>();
+        int from = 0;
+        for (int k = 1; k <= items.size(); k++) {
+            if (k == items.size() || startsPart(items.get(k - 1), items.get(k), clauseStarts)) {
+                parts.add(items.subList(from, k));
+                from = k;
+            }
+        }
+        List<List<TaskTarget>> own = new ArrayList<>();
+        for (List<Item> part : parts) {
+            own.add(part.stream().filter(Item::isTarget).map(Item::target).toList());
+        }
+        for (int p = 0; p < parts.size(); p++) {
+            List<TaskTarget> neighbour = List.of();
+            for (int q = p - 1; q >= 0 && neighbour.isEmpty(); q--) {
+                neighbour = own.get(q);
+            }
+            for (int q = p + 1; q < parts.size() && neighbour.isEmpty(); q++) {
+                neighbour = own.get(q);
+            }
+            out.addAll(partPairs(parts.get(p), neighbour));
+        }
+        return out;
+    }
+
+    /** Whether a part of the sentence starts between these two items: never inside one. */
+    private static boolean startsPart(Item previous, Item next, Collection<Integer> clauseStarts) {
+        for (Integer c : clauseStarts) {
+            if (c != null && c >= previous.end() && c <= next.start()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The ties one part of a sentence makes, its values with no target in the part taking the neighbour's targets. */
+    private static List<Pair> partPairs(List<Item> items, List<TaskTarget> neighbour) {
         List<Pair> out = new ArrayList<>();
         if (items.isEmpty()) {
             return out;
@@ -165,7 +290,7 @@ public final class ValuePairs {
                     taken.add(i.target());
                 }
             }
-            List<TaskTarget> mine = taken.isEmpty() ? last : taken;
+            List<TaskTarget> mine = !taken.isEmpty() ? taken : !last.isEmpty() ? last : neighbour;
             if (!mine.isEmpty()) {
                 for (MessageScanner.Place v : group) {
                     out.add(pairOf(mine, v));

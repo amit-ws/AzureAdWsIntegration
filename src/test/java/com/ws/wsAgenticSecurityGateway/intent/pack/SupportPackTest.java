@@ -61,7 +61,7 @@ class SupportPackTest {
             + "like the finance order, a refund is flagged as asking the person every time")
     void shipsClean() {
         PackFile p = pack();
-        assertThat(p.packVersion()).isEqualTo(1);
+        assertThat(p.packVersion()).isEqualTo(2);
         assertThat(p.items()).hasSizeLessThanOrEqualTo(PackFile.MAX_ITEMS);
         List<PackValidator.Finding> alone = PackValidator.check(p.items(), PackValidatorTest.GATEWAY, null);
         assertThat(PackValidatorTest.refusals(alone)).isEmpty();
@@ -122,6 +122,33 @@ class SupportPackTest {
         for (String other : List.of("10482", "INV-10482", "T-12", "PAY-123456789", "AAPL")) {
             assertThat(record.read(other, ZoneOffset.UTC)).as(other).isEmpty();
         }
+    }
+
+    @Test
+    @DisplayName("every example lists as a target each support record its words name, so the request reader is never "
+            + "shown a request with a record left out (build order step 106: a refund and a reply in one request)")
+    void examplesListEveryRecordTheyName() {
+        PackFile p = pack();
+        ValueKind record = PackKinds.kind(PackFileTest.item(p, PackSection.KIND, "record"));
+        int examples = 0;
+        for (PackFile.Item i : p.items()) {
+            if (i.section() != PackSection.EXAMPLE) {
+                continue;
+            }
+            examples++;
+            Set<String> named = new TreeSet<>();
+            for (String word : i.body().path("words").asText().split("[^A-Za-z0-9-]+")) {
+                record.read(word, ZoneOffset.UTC).ifPresent(r -> named.add(r.key()));
+            }
+            Set<String> listed = new TreeSet<>();
+            for (JsonNode v : i.body().path("reading").path("values")) {
+                if ("target".equals(v.path("role").asText())) {
+                    record.read(v.path("quote").asText(), ZoneOffset.UTC).ifPresent(r -> listed.add(r.key()));
+                }
+            }
+            assertThat(listed).as(i.key()).isEqualTo(named);
+        }
+        assertThat(examples).isPositive();
     }
 
     @Test

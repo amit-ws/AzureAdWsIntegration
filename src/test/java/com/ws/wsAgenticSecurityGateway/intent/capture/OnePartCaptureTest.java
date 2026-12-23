@@ -131,6 +131,39 @@ class OnePartCaptureTest {
     }
 
     @Test
+    @DisplayName("'move AI202 to B12 and tell the crew of AI305': a change and a notice in one sentence, each part read "
+            + "on its own, so the crew is told about AI305, not AI202 (build order step 106)")
+    void changeAndNoticeInOneSentence() {
+        TaskSpec s = read("move AI202 to B12 and tell the crew of AI305", "CHANGE", true, "AI202", "AI305");
+        assertThat(changes(s)).containsExactlyInAnyOrder("AI202 -> AI202=B12", "AI305 ->");
+        assertThat(parts(s, Clause.Effect.SEND)).containsExactlyInAnyOrder("AI305 -> CREW", "AI202 -> -");
+        assertThat(parts(read("tell the crew and notify the passengers of AI202", "READ", true, "AI202"),
+                Clause.Effect.SEND)).as("a part with no flight of its own shares the next part's")
+                .containsExactly("AI202 -> CREW", "AI202 -> PASSENGERS");
+    }
+
+    /** Build order step 106: the customer support config pack the gateway ships. */
+    private static final String SUPPORT = "intent/packs/support/pack.json";
+
+    @Test
+    @DisplayName("the shipped support config pack, 'Refund the duplicate charge PAY-90312 of $84 and reply to the "
+            + "customer on T-10482' as the request reader read it live: the reply tells the customer about the ticket, "
+            + "not the payment (build order step 106)")
+    void supportRefundAndReply() {
+        CaptureForm form = CaptureFormGeneratorTest.gen().form(PackStore.formItemsOf(
+                PackFile.read(CaptureFormGeneratorTest.resource(SUPPORT))));
+        String words = "Refund the duplicate charge PAY-90312 of $84 and reply to the customer on T-10482";
+        String model = "{\"mode\":\"CHANGE\",\"targets\":[{\"quote\":\"PAY-90312\",\"value\":\"PAY-90312\"},"
+                + "{\"quote\":\"T-10482\",\"value\":\"T-10482\"}],\"unnamedTargets\":false,"
+                + "\"direction\":{\"value\":\"DUPLICATE\",\"quote\":\"duplicate\"},\"sendAsked\":true}";
+        CaptureValidator.Validated v = validator.validate(words, form.read(model), INFO, TestKinds.of(SUPPORT), 0,
+                Map.of(), TestCues.words(SUPPORT));
+        assertThat(v.spec()).as("read %s (%s, %s)", model, v.fallbackCause(), v.drops()).isNotNull();
+        assertThat(parts(v.spec(), Clause.Effect.SEND)).containsExactlyInAnyOrder("T-10482 -> REQUESTER",
+                "PAY-90312 -> -");
+    }
+
+    @Test
     @DisplayName("a gate in a read is a value of the request, not a change: nothing is tied when nothing is changed")
     void readTiesNothing() {
         TaskSpec s = read("is AI202 at gate B12?", "READ", false, "AI202");

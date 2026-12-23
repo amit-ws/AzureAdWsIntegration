@@ -128,6 +128,12 @@ public final class CaptureValidator {
     /** Build order step 84: the phrases that rule a value out, and those that only look like one, in small letters. */
     private final List<String> negations;
     private final List<String> notNegations;
+    /**
+     * Build order step 106: whether a word ends one part of a sentence before an action word (a list word or a one-word
+     * boundary word of the grammar), and whether it is a filler read past between them.
+     */
+    private final java.util.function.Predicate<String> partJoiner;
+    private final java.util.function.Predicate<String> filler;
 
     /** The fingerprint of the cue words the negation part reads with (build order step 67). */
     public String grammarDigest() {
@@ -157,6 +163,11 @@ public final class CaptureValidator {
         ruleOut.addAll(cues.getOrDefault("excluders", List.of()));
         this.negations = List.copyOf(ruleOut);
         this.notNegations = List.copyOf(cues.getOrDefault("notNegations", List.of()));
+        Grammar grammar = scanner.grammar();
+        java.util.Set<String> boundaryWords = new java.util.HashSet<>();
+        grammar.boundaries().stream().filter(p -> p.size() == 1).forEach(p -> boundaryWords.add(p.get(0)));
+        this.partJoiner = w -> grammar.listWord(w) || boundaryWords.contains(w);
+        this.filler = grammar::filler;
     }
 
     /**
@@ -427,10 +438,14 @@ public final class CaptureValidator {
             mentionKeys.put(m, keys.get(t));
             notTied.add(new int[]{m.start(), m.end()});
         });
+        // Build order step 106: a sentence asking for two actions is read one part at a time, each part starting at one
+        // of the door's action words right after a comma, a list word or a boundary word.
+        List<Integer> partStarts = ValuePairs.clauseStarts(words,
+                cues.stream().map(ClauseScanner.ActionWord::phrase).toList(), partJoiner, filler);
         List<ValuePairs.Pair> newValues = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,
-                outside(newValuePlaces, notTied), negations, notNegations, true), mentionOf);
+                outside(newValuePlaces, notTied), negations, notNegations, true, partStarts), mentionOf);
         List<ValuePairs.Pair> audiences = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,
-                outside(audiencePlaces, notTied), negations, notNegations, false), mentionOf);
+                outside(audiencePlaces, notTied), negations, notNegations, false, partStarts), mentionOf);
 
         // Build order step 86: the words that ask for data about no one value, never inside a value, an amount or the
         // recipient: what a read about no one value may cover.

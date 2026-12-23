@@ -28,6 +28,16 @@ class ValuePairsTest {
     }
 
     private static List<String> pairs(String words, List<String> flights, List<String> values, boolean oneEach) {
+        return pairs(words, flights, values, oneEach, List.of());
+    }
+
+    /** Build order step 106: the joining words and fillers a part of a sentence starts after (the grammar's kind). */
+    private static final List<String> JOINERS = List.of("and", "or", "&", "then", "also");
+    private static final List<String> FILLERS = List.of("the", "a", "please", "to", "about", "on");
+
+    /** The ties, read one part of a sentence at a time, each part starting at one of these action words. */
+    private static List<String> pairs(String words, List<String> flights, List<String> values, boolean oneEach,
+                                      List<String> actions) {
         List<TaskTarget> targets = new ArrayList<>();
         Map<TaskTarget, String> keys = new HashMap<>();
         for (String f : flights) {
@@ -46,7 +56,8 @@ class ValuePairsTest {
         }
         places.sort(java.util.Comparator.comparingInt(MessageScanner.Place::start));
         List<String> out = new ArrayList<>();
-        for (ValuePairs.Pair p : ValuePairs.pair(words, targets, keys, places, NOT, ONLY_LOOKS, oneEach)) {
+        List<Integer> starts = ValuePairs.clauseStarts(words, actions, JOINERS::contains, FILLERS::contains);
+        for (ValuePairs.Pair p : ValuePairs.pair(words, targets, keys, places, NOT, ONLY_LOOKS, oneEach, starts)) {
             out.add(String.join(",", p.targets().stream().map(TaskTarget::value).toList()) + "=" + p.value().value()
                     + "@" + p.value().start());
         }
@@ -108,6 +119,57 @@ class ValuePairsTest {
                 .containsExactly("AI202=B12@14");
         assertThat(pairs("tell the crew of AI202. Then tell the passengers of AI202.", List.of("AI202"),
                 List.of("crew", "passengers"), false)).containsExactly("AI202=CREW@9", "AI202=PASSENGERS@38");
+    }
+
+    @Test
+    @DisplayName("a sentence asking for two actions is read one part at a time, each part starting at an action word "
+            + "after a comma or a joining word (build order step 106)")
+    void eachActionPartTiesItsOwn() {
+        String words = "Refund the duplicate charge PAY-90312 of $84 and reply to the customer on T-10482";
+        List<String> records = List.of("PAY-90312", "T-10482");
+        assertThat(pairs(words, records, List.of("customer"), false, List.of("refund", "reply")))
+                .containsExactly("T-10482=CUSTOMER@" + words.indexOf("customer"));
+        assertThat(pairs(words, records, List.of("customer"), false))
+                .as("read whole, the customer went with the payment")
+                .containsExactly("PAY-90312=CUSTOMER@" + words.indexOf("customer"));
+        String gates = "move AI202 to B12, then tell the crew of AI305";
+        assertThat(pairs(gates, List.of("AI202", "AI305"), List.of("B12"), true, List.of("move", "tell")))
+                .containsExactly("AI202=B12@" + gates.indexOf("B12"));
+        assertThat(pairs(gates, List.of("AI202", "AI305"), List.of("crew"), false, List.of("move", "tell")))
+                .containsExactly("AI305=CREW@" + gates.indexOf("crew"));
+    }
+
+    @Test
+    @DisplayName("values in a part with no target of their own share the neighbour's: the part before them, else the "
+            + "one after them")
+    void partWithNoTargetSharesNeighbour() {
+        String before = "refund PAY-90312 and reply to the customer";
+        assertThat(pairs(before, List.of("PAY-90312"), List.of("customer"), false, List.of("refund", "reply")))
+                .containsExactly("PAY-90312=CUSTOMER@" + before.indexOf("customer"));
+        String after = "tell the crew and notify the passengers of AI202";
+        assertThat(pairs(after, List.of("AI202"), List.of("crew", "passengers"), false, List.of("tell", "notify")))
+                .containsExactly("AI202=CREW@" + after.indexOf("crew"),
+                        "AI202=PASSENGERS@" + after.indexOf("passengers"));
+    }
+
+    @Test
+    @DisplayName("only an action word right after a comma or a joining word, past fillers, starts a part; a sentence "
+            + "that rules anything out still ties nothing")
+    void whereAPartStarts() {
+        List<String> actions = List.of("refund", "reply");
+        String w = "Refund PAY-1 and please reply to the customer, refund PAY-2 & reply on T-3";
+        assertThat(ValuePairs.clauseStarts(w, actions, JOINERS::contains, FILLERS::contains))
+                .containsExactly(w.indexOf("reply"), w.indexOf("refund PAY-2"), w.lastIndexOf("reply"));
+        String noun = "reply to the customer about the refund on T-10482";
+        assertThat(ValuePairs.clauseStarts(noun, actions, JOINERS::contains, FILLERS::contains)).as("the first word, and a noun")
+                .isEmpty();
+        assertThat(pairs(noun, List.of("T-10482"), List.of("customer"), false, actions))
+                .containsExactly("T-10482=CUSTOMER@" + noun.indexOf("customer"));
+        assertThat(ValuePairs.clauseStarts(null, actions, JOINERS::contains, FILLERS::contains)).isEmpty();
+        assertThat(ValuePairs.clauseStarts(w, List.of(), JOINERS::contains, FILLERS::contains)).isEmpty();
+        String ruledOut = "refund PAY-90312 and reply to the customer on T-10482, not the agent";
+        assertThat(pairs(ruledOut, List.of("PAY-90312", "T-10482"), List.of("customer", "agent"), false, actions))
+                .isEmpty();
     }
 
     @Test
