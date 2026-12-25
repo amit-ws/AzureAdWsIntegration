@@ -104,7 +104,7 @@ class BindingsDbTest {
         ticket.put("amount", 40);
         return bindings.observe(tenant, taskId, "helpdesk", "find_tickets", "corr-db", FIND,
                 Map.of("ticket", "T-1001"), SHAPE, Map.of("tickets", List.of(ticket)), TestKinds.supportDesk(),
-                Set.of("T-1001"));
+                Map.of("T-1001", Set.of("T-1001")));
     }
 
     @Test
@@ -122,7 +122,9 @@ class BindingsDbTest {
         Bindings.View view = bindings.view(tenant, taskId);
         assertThat(view.cut()).isZero();
         assertThat(view.bound(DoorKinds.TARGET, "T-2000")).isTrue();
-        assertThat(view.record(DoorKinds.TARGET, "T-2000")).containsEntry("amount", "40");
+        assertThat(view.roots(DoorKinds.TARGET, "T-2000", List.of("T-1001"))).containsExactly("T-1001"); // step 113
+        assertThat(view.records(DoorKinds.TARGET, "T-2000")).hasSize(1);
+        assertThat(view.records(DoorKinds.TARGET, "T-2000").get(0)).containsEntry("amount", "40");
         assertThat(view.seen(DoorKinds.TARGET, "T-3000")).contains(Bindings.NotBound.CUSTOMER_WRITTEN);
         assertThat(bindings.boundForPerson(tenant, taskId)).extracting(m -> m.get("value")).containsExactly("T-2000");
         assertThat(bindings.view("another-tenant", taskId).any()).isFalse();
@@ -149,6 +151,6 @@ class BindingsDbTest {
     void noRequest() {
         assertThat(bindings.observe(tenant, UUID.randomUUID(), "helpdesk", "find_tickets", "corr-db", FIND,
                 Map.of("ticket", "T-1001"), SHAPE, Map.of("tickets", List.of(Map.of("ticket_id", "T-2000"))),
-                TestKinds.supportDesk(), Set.of("T-1001"))).isZero();
+                TestKinds.supportDesk(), Map.of("T-1001", Set.of("T-1001")))).isZero();
     }
 }

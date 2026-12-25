@@ -74,7 +74,12 @@ public final class RunSteps {
      * step's own records.
      */
     private static final Map<String, String> ANSWER_ENDS = Map.of("APPROVE", "approved", "REJECT", "declined",
-            "STOP", "stopped", "CONTINUE", "continued");
+            "STOP", "stopped", "CONTINUE", "continued", RunSteps.MEANT_ANOTHER, RunSteps.MEANT_ANOTHER);
+    /**
+     * Build order step 113: a held step whose card asked the person which one they meant, and they picked another than
+     * the step used, so it was closed and never ran.
+     */
+    static final String MEANT_ANOTHER = "meant another";
     /**
      * How a step held until the person added the values it reads ended (build order step 69): every value it waits on
      * added, or one of them not added. Each value has its own card, so the step ends only when all are answered.
@@ -94,7 +99,7 @@ public final class RunSteps {
     static final String NO_LONGER_NEEDED = "no longer needed";
     /** Every way a held step can end, in the order a report's contract lists their words. */
     public static final List<String> HELD_ENDS = List.of("expired", "withdrawn", "approved", "declined", "stopped",
-            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN, REPLACED, NO_LONGER_NEEDED);
+            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN, REPLACED, NO_LONGER_NEEDED, MEANT_ANOTHER);
 
     /** Where a step's call went: the server, the tool, and whether its tool-call record says it succeeded. */
     public record SentTo(String server, String tool, boolean ok) {
@@ -137,6 +142,10 @@ public final class RunSteps {
         private boolean pastedValue;
         /** Build order step 75: the step used a value the person named only in an earlier message of the chat. */
         private boolean earlierValue;
+        /** Build order step 113: the places, in the request's own list, of the earlier values its card restated. */
+        private final List<Integer> earlierPlaces = new ArrayList<>();
+        /** Build order step 113: its card asked the person which one they meant. */
+        private boolean earlierAsked;
         /** Build order step 90: the step came after its request read outside content. */
         private boolean outsideRead;
         /** Build order step 90: the step that first brought outside content in, by its capability's name, or null. */
@@ -199,6 +208,13 @@ public final class RunSteps {
          * chat, as the step's own check recorded it.
          */
         public boolean earlierValue() { return earlierValue; }
+        /**
+         * Build order step 113: for a step held on a card, which of the request's own list of earlier values it used, by
+         * place; empty for any other step.
+         */
+        public List<Integer> earlierPlaces() { return Collections.unmodifiableList(earlierPlaces); }
+        /** Build order step 113: whether the step's card asked the person which one they meant. */
+        public boolean earlierAsked() { return earlierAsked; }
         /** Build order step 90: whether the step came after its request read outside content. */
         public boolean outsideRead() { return outsideRead; }
         /** Build order step 90: the step that first brought outside content in (its capability's name), or null. */
@@ -347,6 +363,7 @@ public final class RunSteps {
             step.hold = hold(holds.get(holds.size() - 1));
             step.holdId = holdId(holds.get(holds.size() - 1));
             step.addIds.addAll(addIds(holds.get(holds.size() - 1)));
+            earlier(step, holds.get(holds.size() - 1));
         }
         if (step.hold != null && "served".equals(step.hold.event())) {
             // Build order step 71: answered from the approved call's kept result; nothing left the gateway.
@@ -588,6 +605,29 @@ public final class RunSteps {
     static boolean keptCall(Hold hold, String kind) {
         return hold != null && "ADD_ASKED".equals(hold.outcome()) && "tool".equals(kind);
     }
+
+    /**
+     * Build order step 113: which earlier values a hold's record says its step used, by place, and whether its card asked
+     * which one the person meant. Only whole places a request's list can have; anything else in the record is ignored.
+     */
+    private static void earlier(Step step, GatewayAuditLog row) {
+        JsonNode payload = row.getRequestPayload() != null && row.getRequestPayload().isObject()
+                ? row.getRequestPayload() : null;
+        JsonNode e = payload != null ? payload.get("earlier") : null;
+        if (e == null || !e.isObject()) {
+            return;
+        }
+        for (JsonNode p : e.path("places")) {
+            if (p.isIntegralNumber() && p.canConvertToInt() && p.asInt() >= 0 && p.asInt() < EARLIER_PLACES
+                    && !step.earlierPlaces.contains(p.asInt())) {
+                step.earlierPlaces.add(p.asInt());
+            }
+        }
+        step.earlierAsked = e.path("asks").isBoolean() && e.get("asks").booleanValue();
+    }
+
+    /** More places than any request's list of earlier values has (build order step 113). */
+    private static final int EARLIER_PLACES = 100;
 
     /** The full references of the cards of the values a hold record says its step waits on. */
     private static List<String> addIds(GatewayAuditLog row) {

@@ -6,12 +6,14 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
+import com.ws.wsAgenticSecurityGateway.intent.kind.TextForms;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
 import com.ws.wsAgenticSecurityGateway.intent.model.ToolLabel;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskKeyIds;
 import com.ws.wsAgenticSecurityGateway.intent.setup.FieldMarks;
 import com.ws.wsAgenticSecurityGateway.intent.setup.RelationDrafter;
+import com.ws.wsAgenticSecurityGateway.postprocessor.classifier.ValueShapes;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -37,6 +39,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Record numbers bound to trusted system data (engine plan, build order step 97; basis: object-level authorisation,
@@ -52,6 +55,11 @@ import java.util.regex.Pattern;
  * amount and currency (see {@link View#record}). Each value joins the request's keyed chain ({@link BindingChain})
  * under the request's row lock. A read nobody's request traces to, a read of no value, and gateway-run reads bind
  * nothing here.
+ *
+ * <p>Since build order step 113 a bound value also keeps which values the person typed it traces to (its roots): the
+ * ones the read acted on, or the ones those trace to themselves, so a chain of reads always ends at typed words. A
+ * step on a bound value stands for its roots: it is for the part of the request that names one of them, and a root
+ * typed only in an earlier message makes the value an earlier one too.
  */
 @Service
 public class Bindings {
@@ -74,6 +82,8 @@ public class Bindings {
     /** The most fields of a record kept for the checks, and the most characters they take together. */
     static final int RECORD_FIELDS_MOST = 24;
     static final int RECORD_TEXT_MOST = 1500;
+    /** The most typed values one bound value is kept as tracing to (build order step 113). */
+    static final int ROOTS_MOST = 10;
 
     /** Why a value an answer brought back isn't bound to the request. */
     public enum NotBound {
@@ -83,7 +93,10 @@ public class Bindings {
         NO_TRACE,
         /** The read's other inputs weren't fixed by its label, so the agent could choose what came back. */
         NOT_FIXED,
-        /** Its record names other record numbers, none of them a value the read acted on. */
+        /**
+         * Its record names other record numbers, none of them a value the read acted on; or the read acted on values
+         * that trace to different ones the person typed, and the record doesn't say which it belongs to.
+         */
         OWNER,
         /** It came back in more than one record. */
         DUPLICATE;
@@ -112,9 +125,10 @@ public class Bindings {
      * @param record       its record's place in the answer's first list (0 for an answer with none)
      * @param why          why it isn't bound, or null when it is
      * @param recordValues for a bound value, the record's plain values in fields the system writes, by field name
+     * @param roots        for a bound value, the keys of the values the person typed that it traces to (step 113)
      */
     record Found(String role, String key, String shown, String path, int record, NotBound why,
-                 Map<String, String> recordValues) {
+                 Map<String, String> recordValues, Set<String> roots) {
         boolean bound() {
             return why == null;
         }
@@ -159,12 +173,13 @@ public class Bindings {
      * @param correlation  the read's record
      * @param outputSchema the answer shape the answer was checked against, as JSON text
      * @param answer       the answer's structured part
-     * @param via          the keys of the request values the read acted on
+     * @param via          the keys of the request values the read acted on, each with the keys of the values the
+     *                     person typed that it traces to: itself, for one they typed (build order step 113)
      * @return how many values joined the chain
      */
     public int observe(String tenant, UUID taskId, String owner, String tool, String correlation, ToolLabel label,
                        Map<String, Object> args, String outputSchema, Map<String, Object> answer, DoorKinds kinds,
-                       Set<String> via) {
+                       Map<String, Set<String>> via) {
         if (tenant == null || taskId == null || owner == null || tool == null || label == null || answer == null
                 || outputSchema == null) {
             return 0;
@@ -174,7 +189,7 @@ public class Bindings {
             FieldMarks m = marks;
             Set<String> written = m == null ? Set.of()
                     : m.systemWrittenFields(tenant, owner, tool, FieldMarks.shapeS256(outputSchema));
-            List<Found> found = found(schema, answer, kinds, written, via == null ? Set.of() : via, fixed(label, args));
+            List<Found> found = found(schema, answer, kinds, written, via == null ? Map.of() : via, fixed(label, args));
             if (found.isEmpty()) {
                 return 0;
             }
@@ -349,16 +364,80 @@ public class Bindings {
         }
     }
 
+    /** What one record of an answer holds in fields the system writes: its record numbers, and its other values. */
+    private static final class Written {
+        private final Set<String> keys = new LinkedHashSet<>();
+        private final List<String[]> numbers = new ArrayList<>(); // each number's field name, path and text
+        private final Map<String, String> others = new LinkedHashMap<>();
+    }
+
+    /**
+     * A record's values as the checks read them later, by field name, within the most kept: its amounts and their
+     * currency first; then its record numbers, every one or none, so a record that names two of one type never seems to
+     * name one; then the rest. The fields outside any list describe the whole answer, so every record has them too.
+     */
+    private static Map<String, String> kept(Written own, Written whole) {
+        Map<String, String> numbers = new LinkedHashMap<>();
+        for (Written w : own == whole ? List.of(own) : List.of(own, whole)) {
+            for (String[] n : w.numbers) {
+                String name = n[0];
+                for (int i = 1; numbers.containsKey(name) && !numbers.get(name).equals(n[2]); i++) {
+                    name = i == 1 ? n[1] : n[1] + "#" + i; // another field of the same name ("order.id", "customer.id")
+                }
+                numbers.put(name, n[2]);
+            }
+        }
+        Map<String, String> money = new LinkedHashMap<>();
+        Map<String, String> rest = new LinkedHashMap<>();
+        for (Written w : List.of(own, whole)) {
+            w.others.forEach((name, text) -> {
+                if (!numbers.containsKey(name)) {
+                    (moneyField(name) ? money : rest).putIfAbsent(name, text);
+                }
+            });
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        fit(money, out);
+        Map<String, String> named = new LinkedHashMap<>(out);
+        if (fit(numbers, named)) {
+            out = named;
+        }
+        fit(rest, out);
+        return out;
+    }
+
+    /** Adds these values to what is kept of a record, in order, as long as they fit; false when one doesn't. */
+    private static boolean fit(Map<String, String> values, Map<String, String> out) {
+        int size = 2;
+        for (Map.Entry<String, String> e : out.entrySet()) {
+            size += e.getKey().length() + e.getValue().length() + 6;
+        }
+        for (Map.Entry<String, String> e : values.entrySet()) {
+            size += e.getKey().length() + e.getValue().length() + 6;
+            if (out.size() >= RECORD_FIELDS_MOST || size > RECORD_TEXT_MOST) {
+                return false;
+            }
+            out.put(e.getKey(), e.getValue());
+        }
+        return true;
+    }
+
+    /** Whether a field's name says it holds an amount of money or its currency. */
+    private static boolean moneyField(String name) {
+        Set<ValueShapes.NameHint> hints = ValueShapes.hints(TextForms.normalise(name));
+        return hints.contains(ValueShapes.NameHint.MONEY) || hints.contains(ValueShapes.NameHint.CURRENCY);
+    }
+
     /**
      * What one answer brings back, each value of the door's kinds for what a request is about and who a step goes to,
      * bound or only seen with why; the request's own values are left out. Pure, for tests.
      *
      * @param written the answer's fields two admins marked as written by the system, by path
-     * @param via     the keys of the request values the read acted on
+     * @param via     the keys of the request values the read acted on, each with the typed values it traces to
      * @param fixed   whether the read's other inputs are fixed by its label
      */
     static List<Found> found(JsonNode schema, Map<String, Object> answer, DoorKinds kinds, Set<String> written,
-                             Set<String> via, boolean fixed) {
+                             Map<String, Set<String>> via, boolean fixed) {
         RelationDrafter.Fields fields = RelationDrafter.fields(schema);
         if (fields == null || answer == null || kinds == null) {
             return List.of();
@@ -369,10 +448,7 @@ public class Bindings {
             return List.of();
         }
         Collection<ValueKind> inForce = kinds.byKey().values();
-        // Each record's values in fields the system writes, and its record numbers there; the fields outside any list
-        // describe the whole answer, so every record has them too.
-        Map<String, Map<String, String>> recordWritten = new HashMap<>();
-        Map<String, Set<String>> recordNumbers = new HashMap<>();
+        Map<String, Written> records = new HashMap<>();
         List<Candidate> candidates = new ArrayList<>();
         for (RelationDrafter.Field f : fields.fields()) {
             boolean sw = written.contains(f.path());
@@ -384,26 +460,24 @@ public class Bindings {
                 continue;
             }
             for (Located l : located(answer, f.path())) {
-                String place = l.record() + "#" + l.index();
+                String key = role == null ? null : kinds.key(role, l.raw());
                 if (sw) {
-                    Map<String, String> vals = recordWritten.computeIfAbsent(place, k -> new LinkedHashMap<>());
-                    if (vals.size() < RECORD_FIELDS_MOST) {
-                        vals.putIfAbsent(f.name(), l.raw());
+                    Written w = records.computeIfAbsent(l.record() + "#" + l.index(), k -> new Written());
+                    if (key != null && DoorKinds.TARGET.equals(role)) {
+                        if (w.keys.add(key)) {
+                            w.numbers.add(new String[]{f.name(), f.path(), l.raw()});
+                        }
+                    } else {
+                        w.others.putIfAbsent(f.name(), l.raw());
                     }
                 }
-                String key = role == null ? null : kinds.key(role, l.raw());
-                if (key == null) {
-                    continue;
+                if (key != null) {
+                    candidates.add(new Candidate(role, key, kinds.shown(role, l.raw()), f.path(), l.record(), l.index(),
+                            sw));
                 }
-                if (sw && DoorKinds.TARGET.equals(role)) {
-                    recordNumbers.computeIfAbsent(place, k -> new LinkedHashSet<>()).add(key);
-                }
-                candidates.add(new Candidate(role, key, kinds.shown(role, l.raw()), f.path(), l.record(), l.index(),
-                        sw));
             }
         }
-        Map<String, String> whole = recordWritten.getOrDefault("#0", Map.of());
-        Set<String> wholeNumbers = recordNumbers.getOrDefault("#0", Set.of());
+        Written whole = records.getOrDefault("#0", new Written());
         Map<String, Set<String>> placesOf = new HashMap<>();
         for (Candidate c : candidates) {
             if (c.written()) {
@@ -413,32 +487,56 @@ public class Bindings {
         List<Found> out = new ArrayList<>();
         Set<String> once = new HashSet<>();
         for (Candidate c : candidates) {
-            if (DoorKinds.TARGET.equals(c.role()) && via.contains(c.key())) {
+            if (DoorKinds.TARGET.equals(c.role()) && via.containsKey(c.key())) {
                 continue; // the request's own value
             }
-            Set<String> numbers = new LinkedHashSet<>(wholeNumbers);
-            numbers.addAll(recordNumbers.getOrDefault(c.place(), Set.of()));
+            Written own = records.getOrDefault(c.place(), whole);
+            Set<String> numbers = new LinkedHashSet<>(whole.keys);
+            numbers.addAll(own.keys);
+            Set<String> roots = rootsOf(via, numbers);
             NotBound why = !c.written() ? NotBound.CUSTOMER_WRITTEN
                     : via.isEmpty() ? NotBound.NO_TRACE
                     : !fixed ? NotBound.NOT_FIXED
-                    : numbers.size() > 1 && Collections.disjoint(numbers, via) ? NotBound.OWNER
+                    : numbers.size() > 1 && Collections.disjoint(numbers, via.keySet()) ? NotBound.OWNER
+                    : roots.isEmpty() ? NotBound.OWNER
                     : placesOf.get(c.role() + "|" + c.key()).size() > 1 ? NotBound.DUPLICATE
                     : null;
             if (!once.add(c.role() + "|" + c.key() + "|" + why + "|" + c.path())) {
                 continue;
             }
-            Map<String, String> rec = Map.of();
-            if (why == null) {
-                Map<String, String> merged = new LinkedHashMap<>(recordWritten.getOrDefault(c.place(), Map.of()));
-                whole.forEach(merged::putIfAbsent);
-                rec = merged;
-            }
-            out.add(new Found(c.role(), c.key(), c.shown(), c.path(), c.index(), why, rec));
+            out.add(new Found(c.role(), c.key(), c.shown(), c.path(), c.index(), why,
+                    why == null ? kept(own, whole) : Map.of(), why == null ? roots : Set.of()));
             if (out.size() >= MOST_PER_ANSWER) {
                 break;
             }
         }
         return out;
+    }
+
+    /**
+     * Build order step 113: the typed values a record's values trace to. When every value the read acted on traces to
+     * the same ones, so does all of its answer; otherwise only a record naming one of the values read says which one
+     * it belongs to. None when it can't be told.
+     *
+     * @param via     the values the read acted on, each with the typed values it traces to
+     * @param numbers the record numbers the record names in fields the system writes
+     */
+    private static Set<String> rootsOf(Map<String, Set<String>> via, Set<String> numbers) {
+        Set<Set<String>> each = new HashSet<>(via.values());
+        if (each.size() == 1) {
+            return each.iterator().next();
+        }
+        Set<String> own = Set.of();
+        for (Map.Entry<String, Set<String>> v : via.entrySet()) {
+            if (!numbers.contains(v.getKey()) || v.getValue().equals(own)) {
+                continue;
+            }
+            if (!own.isEmpty()) {
+                return Set.of(); // it names two of them
+            }
+            own = v.getValue();
+        }
+        return own;
     }
 
     private int append(String tenant, UUID taskId, String owner, String tool, String correlation, List<Found> found) {
@@ -457,7 +555,7 @@ public class Bindings {
         Set<String> have = new HashSet<>();
         for (IntentBindingEntity r : chain) {
             have.add(r.getStatus() + "|" + r.getValueMatch() + "|" + r.getSourceOwner() + "|" + r.getSourceTool()
-                    + "|" + r.getSourcePath());
+                    + "|" + r.getSourcePath() + "|" + r.getRootMatches());
         }
         String prev = chain.isEmpty() ? null : chain.get(chain.size() - 1).getLink();
         int seq = chain.size();
@@ -472,7 +570,11 @@ public class Bindings {
             }
             String match = BindingChain.match(key, taskId, f.role(), f.key());
             String status = f.bound() ? IntentBindingEntity.BOUND : IntentBindingEntity.SEEN;
-            if (!have.add(status + "|" + match + "|" + owner + "|" + tool + "|" + f.path())) {
+            // The same value through another value the person typed is another trace (build order step 113).
+            String roots = f.roots().isEmpty() ? null : f.roots().stream().limit(ROOTS_MOST)
+                    .map(root -> BindingChain.match(key, taskId, DoorKinds.TARGET, root)).sorted()
+                    .collect(Collectors.joining(" "));
+            if (!have.add(status + "|" + match + "|" + owner + "|" + tool + "|" + f.path() + "|" + roots)) {
                 continue;
             }
             IntentBindingEntity r = IntentBindingEntity.builder().id(UUID.randomUUID()).wsTenantName(tenant)
@@ -480,7 +582,7 @@ public class Bindings {
                     .role(f.role()).valueMatch(match).valueText(crypto.encryptWith(keyId, tenant, f.shown()))
                     .sourceCorrelation(corr).sourceOwner(owner).sourceTool(tool).sourcePath(f.path())
                     .recordIndex(f.record()).recordText(sealRecord(keyId, tenant, f.recordValues()))
-                    .createdAt(now).build();
+                    .rootMatches(roots).createdAt(now).build();
             r.setLink(BindingChain.link(key, r, prev));
             rows.save(r);
             prev = r.getLink();
@@ -493,18 +595,8 @@ public class Bindings {
         if (values == null || values.isEmpty()) {
             return null;
         }
-        Map<String, String> kept = new LinkedHashMap<>();
-        int size = 2;
-        for (Map.Entry<String, String> e : values.entrySet()) {
-            int more = e.getKey().length() + e.getValue().length() + 6;
-            if (size + more > RECORD_TEXT_MOST) {
-                break;
-            }
-            kept.put(e.getKey(), e.getValue());
-            size += more;
-        }
         try {
-            return kept.isEmpty() ? null : crypto.encryptWith(keyId, tenant, JSON.writeValueAsString(kept));
+            return crypto.encryptWith(keyId, tenant, JSON.writeValueAsString(values));
         } catch (JsonProcessingException e) {
             return null;
         }
@@ -600,6 +692,16 @@ public class Bindings {
         return out;
     }
 
+    /**
+     * Build order step 113: a bound value, as its kind shows it, with the keys of the typed values it traces to.
+     */
+    public record Rooted(String shown, Set<String> roots) {
+        @Override
+        public String toString() {
+            return "Rooted"; // never the value
+        }
+    }
+
     /** A request's chain as it checks out: what a later step may act on. Holds the chain's key: never shown. */
     public static final class View {
 
@@ -654,6 +756,69 @@ public class Bindings {
             return m != null && bound.containsKey(m);
         }
 
+        /**
+         * Build order step 113: which of these typed values a bound value traces to: every one its reads came
+         * through, by key, in the order given; none for a value that isn't bound, or whose trace ends at none of them.
+         *
+         * @param typed the keys of typed values, as the door's kind for what a request is about reads them
+         */
+        public Set<String> roots(String role, String valueKey, Collection<String> typed) {
+            String m = match(role, valueKey);
+            if (m == null || !bound.containsKey(m) || typed == null || typed.isEmpty()) {
+                return Set.of();
+            }
+            Set<String> matches = new HashSet<>();
+            for (IntentBindingEntity r : rows) {
+                if (IntentBindingEntity.BOUND.equals(r.getStatus()) && m.equals(r.getValueMatch())) {
+                    matches.addAll(rootMatches(r));
+                }
+            }
+            Set<String> out = new LinkedHashSet<>();
+            for (String t : typed) {
+                if (!matches.isEmpty() && matches.contains(match(DoorKinds.TARGET, t))) {
+                    out.add(t);
+                }
+            }
+            return out;
+        }
+
+        /**
+         * Build order step 113: each value of a door's role bound to the request, as its kind shows it, with which of
+         * these typed values it traces to, in the order they were bound; a value that traces to none of them is left
+         * out.
+         */
+        public List<Rooted> rooted(String role, Collection<String> typed) {
+            Map<String, String> byMatch = new LinkedHashMap<>();
+            if (typed != null) {
+                typed.forEach(t -> byMatch.putIfAbsent(match(DoorKinds.TARGET, t), t));
+            }
+            Map<String, Set<String>> rootsOf = new LinkedHashMap<>();
+            for (IntentBindingEntity r : rows) {
+                if (!IntentBindingEntity.BOUND.equals(r.getStatus()) || !role.equals(r.getRole())) {
+                    continue;
+                }
+                for (String root : rootMatches(r)) {
+                    String t = byMatch.get(root);
+                    if (t != null) {
+                        rootsOf.computeIfAbsent(r.getValueMatch(), k -> new LinkedHashSet<>()).add(t);
+                    }
+                }
+            }
+            List<Rooted> out = new ArrayList<>();
+            rootsOf.forEach((m, roots) -> {
+                String shown = open(bound.get(m).getValueText());
+                if (shown != null) {
+                    out.add(new Rooted(shown, Collections.unmodifiableSet(roots)));
+                }
+            });
+            return out;
+        }
+
+        private static List<String> rootMatches(IntentBindingEntity r) {
+            return r.getRootMatches() == null || r.getRootMatches().isBlank() ? List.of()
+                    : List.of(r.getRootMatches().split(" "));
+        }
+
         /** Why a value an answer brought back isn't bound, when it was only seen; empty when bound or never seen. */
         public Optional<NotBound> seen(String role, String valueKey) {
             String m = match(role, valueKey);
@@ -664,30 +829,32 @@ public class Bindings {
         }
 
         /**
-         * The plain values, by field name, that the system writes in the record a bound value came back in: what a
-         * step acting on it must agree with. Empty for a value that isn't bound, or a record with none.
+         * Every record a bound value came back in, in the order its reads found them: the plain values, by field name,
+         * that the system writes there, which a step acting on the value must agree with; an empty one when it writes
+         * none. No record for a value that isn't bound; null when one of them can't be read any more.
          */
-        public Map<String, Object> record(String role, String valueKey) {
+        public List<Map<String, Object>> records(String role, String valueKey) {
             String m = match(role, valueKey);
-            IntentBindingEntity r = m == null ? null : bound.get(m);
-            String text = r == null ? null : open(r.getRecordText());
-            if (text == null) {
-                return Map.of();
+            if (m == null || !bound.containsKey(m)) {
+                return List.of();
             }
-            try {
-                return Collections.unmodifiableMap(new LinkedHashMap<>(JSON.readValue(text, TEXTS)));
-            } catch (JsonProcessingException e) {
-                return Map.of();
-            }
-        }
-
-        /** Each bound value of a door's role as its kind shows it, for what the request holds. */
-        public List<String> boundShown(String role) {
-            List<String> out = new ArrayList<>();
-            for (IntentBindingEntity r : bound.values()) {
-                String shown = role.equals(r.getRole()) ? open(r.getValueText()) : null;
-                if (shown != null) {
-                    out.add(shown);
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (IntentBindingEntity r : rows) {
+                if (!IntentBindingEntity.BOUND.equals(r.getStatus()) || !m.equals(r.getValueMatch())) {
+                    continue;
+                }
+                if (r.getRecordText() == null) {
+                    out.add(Map.of());
+                    continue;
+                }
+                String text = open(r.getRecordText());
+                try {
+                    if (text == null) {
+                        return null;
+                    }
+                    out.add(Collections.unmodifiableMap(new LinkedHashMap<>(JSON.readValue(text, TEXTS))));
+                } catch (JsonProcessingException e) {
+                    return null;
                 }
             }
             return out;

@@ -187,7 +187,7 @@ class IntentCaptureServiceTest {
         assertThat(r.outcome()).isEqualTo("MODEL");
         assertThat(r.spec().capture().method()).isEqualTo(CaptureMethod.MODEL);
         assertThat(r.spec().capture().promptVersion()).isEqualTo(svc.formFor(financeForms()).version())
-                .startsWith("form-v1/");
+                .startsWith("form-v2/");
         assertThat(r.spec().targets()).containsExactly(new TaskTarget("TSLA", 9, 14, TaskTarget.Provenance.MAPPED));
 
         TaskCheck c = storeAndCheck(words, r);
@@ -850,7 +850,7 @@ class IntentCaptureServiceTest {
         assertThat(r.spec().targets()).extracting(TaskTarget::value).containsExactly("INTC");
         assertThat(r.spec().direction().value()).isEqualTo("SELL");
         assertThat(r.spec().quantity().value()).isEqualTo("3");
-        assertThat(r.spec().capture().promptVersion()).isEqualTo(form.version()).startsWith("form-v1/");
+        assertThat(r.spec().capture().promptVersion()).isEqualTo(form.version()).startsWith("form-v2/");
         JsonNode asked = JSON.readTree(lastAsked);
         assertThat(asked.path("messages").get(0).path("content").asText()).isEqualTo(form.prompt());
         assertThat(asked.path("messages").get(1).path("content").asText()).isEqualTo("sell 3 shares of Intel");

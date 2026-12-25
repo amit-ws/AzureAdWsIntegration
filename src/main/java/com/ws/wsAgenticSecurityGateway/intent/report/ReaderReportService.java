@@ -30,7 +30,8 @@ import java.util.Map;
  * stored requests and runs, so they survive restarts and agree across copies. Nothing here reads a person's words.
  *
  * <p>Since build order step 68 the card also lists, read-only, the words the reader's scanner reads in every message
- * for what is not to be done, for questions and for conditions, so an admin can see why a request was read as it was.
+ * for what is not to be done, for questions and for conditions, so an admin can see why a request was read as it was;
+ * since build order step 113 also the words that only point at something said before.
  */
 @Service
 public class ReaderReportService {
@@ -45,7 +46,8 @@ public class ReaderReportService {
 
     static final String CUES_NOTE = "The words read in every message for what is not to be done, for questions and "
             + "for conditions. A change or a send that a message only asks about, or asks for only on a condition, "
-            + "always asks the person first. These words can't be changed here.";
+            + "always asks the person first. A word that only points at something said before names nothing by itself. "
+            + "These words can't be changed here.";
 
     /** The cue word lists shown, each with its title, in order (build order step 68). */
     static final List<Map.Entry<String, List<String>>> CUE_GROUPS = List.of(
@@ -56,7 +58,9 @@ public class ReaderReportService {
             Map.entry("Questions, before who is asked about", List.of("subjectAuxiliaries")),
             Map.entry("Requests, not questions", List.of("politeOpeners", "requestModals")),
             Map.entry("Asking about something", List.of("embeddedQuestions", "askingWords")),
-            Map.entry("Conditions", List.of("conditions")));
+            Map.entry("Conditions", List.of("conditions")),
+            Map.entry("Pointing at something said before", List.of("pointers", "choosers")), // build order step 113
+            Map.entry("Saying which one is meant", List.of("clarifiers")));
 
     private final ReaderHealth health;
     private final IntentTaskRepository tasks;

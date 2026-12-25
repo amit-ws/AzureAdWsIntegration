@@ -22,6 +22,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.stream.Stream;
 
 
@@ -198,7 +199,223 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v4");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v5");
+        }
+    }
+
+    // ── Pointing at something said before (build order step 113) ─────────────────────────────────────────
+
+    @Nested
+    @DisplayName("words that only point at something said before name nothing, whatever the model wrote for them "
+            + "(validator-v5)")
+    class Pointing {
+
+        @Test
+        @DisplayName("'Buy 10 of it': a company the model gives for 'it' is its own guess, so none is named and the "
+                + "request says it refers to one it doesn't name")
+        void modelsGuessDropped() {
+            for (String[] c : new String[][]{{"Buy 10 of it", "AAPL", "it"}, {"Buy 10 of that one", "TSLA", "that one"},
+                    {"Buy 10 of it", "it", "it"}, {"Buy 10 more of the same", "MSFT", "the same"}}) {
+                CaptureValidator.Validated v = run(c[0], out("CHANGE", t(c[1], c[2]), false, direction("BUY", "Buy"),
+                        q("10"), false, "null"));
+                assertThat(v.spec().targets()).as(c[0]).isEmpty();
+                assertThat(v.spec().offer()).as(c[0]).containsExactly(OfferCause.NOTHING_NAMED, OfferCause.UNNAMED);
+                assertThat(v.spec().leavesOpen()).as(c[0]).isTrue();
+                assertThat(v.spec().unmatchedNames()).as("'it' is no name to look up").isEmpty();
+                assertThat(v.drops()).as(c[0]).contains(CaptureValidator.ONLY_POINTS);
+                assertThat(v.spec().quantity()).isNotNull();
+            }
+        }
+
+        @Test
+        @DisplayName("a request that names nothing leaves it open whether or not the model said so; one that names a "
+                + "company and points at another keeps the named one and leaves the other open")
+        void nothingNamedIsOpen() {
+            TaskSpec s = run("Buy 10", out("CHANGE", "", false, direction("BUY", "Buy"), q("10"), false, "null"))
+                    .spec();
+            assertThat(s.offer()).containsExactly(OfferCause.NOTHING_NAMED);
+            assertThat(s.leavesOpen()).isTrue();
+            TaskSpec both = run("Buy 5 MSFT and 10 of it", out("CHANGE", t("MSFT", "MSFT") + "," + t("AAPL", "it"),
+                    false, direction("BUY", "Buy"), "null", false, "null")).spec();
+            assertThat(both.targets()).extracting(TaskTarget::value).containsExactly("MSFT");
+            assertThat(both.offer()).containsExactly(OfferCause.UNNAMED);
+            assertThat(both.leavesOpen()).isTrue();
+        }
+
+        @Test
+        @DisplayName("a name the gateway couldn't match is a name, not a pointing word: the request doesn't leave it "
+                + "open, so no earlier value stands in for it; a ticker written 'IT' is a value")
+        void namesAreNames() {
+            CaptureValidator.Validated acme = run("Buy 10 of Acme", out("CHANGE", t("AAPL", "Acme"), false,
+                    direction("BUY", "Buy"), q("10"), false, "null"));
+            assertThat(acme.spec().targets()).isEmpty();
+            assertThat(acme.spec().offer()).containsExactly(OfferCause.NOTHING_NAMED, OfferCause.DROPPED);
+            assertThat(acme.spec().leavesOpen()).isFalse();
+            assertThat(run("Buy 10 IT", out("CHANGE", t("IT", "IT"), false, direction("BUY", "Buy"), q("10"), false,
+                    "null")).spec().targets()).extracting(TaskTarget::value).containsExactly("IT");
+        }
+
+        @Test
+        @DisplayName("records of a support desk: 'refund that' names no order whatever number the model writes for it")
+        void codesOfAKind() {
+            CaptureValidator.Validated v = check(validator, "Refund that for her",
+                    out("CHANGE", t("ORD-55121", "that"), false, "null", "null", false, "null"), TestKinds.support(),
+                    0, Map.of(), TestCues.financeWords());
+            assertThat(v.spec().targets()).isEmpty();
+            assertThat(v.spec().offer()).contains(OfferCause.UNNAMED).doesNotContain(OfferCause.DROPPED);
+            assertThat(v.drops()).contains(CaptureValidator.ONLY_POINTS);
+        }
+
+        /** A change asked at the support desk's door, about what the model read as one record. */
+        private CaptureValidator.Validated support(String words, String value, String quote) {
+            return check(validator, words, out("CHANGE", t(value, quote), true, "null", "null", false, "null"),
+                    TestKinds.support(), 0, Map.of(), TestCues.words(TestKinds.SUPPORT));
+        }
+
+        @Test
+        @DisplayName("'that order', 'the last payment': the door's own words for its records say what sort is meant, "
+                + "never which one, so a number the model writes for them is its own guess, and nothing named is lost")
+        void ownWordsNameNothing() {
+            for (String[] c : new String[][]{{"Refund that order", "ORD-55120", "that order"},
+                    {"Refund that order", "that order", "that order"}, {"Refund that order", "?", "that order"},
+                    {"Refund that order", "UNKNOWN", "that order"}, {"Refund the payment", "PAY-90312", "the payment"},
+                    {"Refund the last payment", "PAY-90312", "the last payment"},
+                    {"Refund those payments", ":null", "those payments"}}) {
+                CaptureValidator.Validated v = support(c[0], c[1], c[2]);
+                assertThat(v.spec().targets()).as(c[0] + " read as " + c[1]).isEmpty();
+                assertThat(v.drops()).as(c[0] + " read as " + c[1]).contains(CaptureValidator.ONLY_POINTS);
+                assertThat(v.spec().leavesOpen()).as(c[0] + " read as " + c[1]).isTrue();
+            }
+            for (String[] c : new String[][]{{"Buy 10 of that stock", "UNKNOWN", "that stock"},
+                    {"Buy 10 of that stock", "AAPL", "that stock"}, {"Buy 10 of those shares", "?", "those shares"},
+                    {"Buy 10 of that company", "that company", "that company"}}) {
+                CaptureValidator.Validated v = run(c[0], out("CHANGE", t(c[1], c[2]), true, direction("BUY", "Buy"),
+                        q("10"), false, "null"));
+                assertThat(v.spec().targets()).as(c[0] + " read as " + c[1]).isEmpty();
+                assertThat(v.drops()).as(c[0] + " read as " + c[1]).contains(CaptureValidator.ONLY_POINTS);
+                assertThat(v.spec().leavesOpen()).as(c[0] + " read as " + c[1]).isTrue();
+                assertThat(v.spec().unmatchedNames()).as("'" + c[2] + "' is no name to look up").isEmpty();
+            }
+            assertThat(run("Buy 10 of that Acme stock", out("CHANGE", t("AAPL", "that Acme stock"), true,
+                    direction("BUY", "Buy"), q("10"), false, "null")).spec().leavesOpen())
+                    .as("a name among them is a name").isFalse();
+        }
+
+        @Test
+        @DisplayName("a number the message doesn't write is the model's own guess: it names nothing, and nothing said "
+                + "earlier stands in for it")
+        void numberNotWritten() {
+            for (String[] c : new String[][]{{"Refund the order from Monday", "the order from Monday"},
+                    {"Refund order 5512", "order 5512"}, {"Refund order 155120", "order 155120"},
+                    {"Refund PAY-55120", "PAY-55120"}}) {
+                CaptureValidator.Validated v = support(c[0], "ORD-55120", c[1]);
+                assertThat(v.spec().targets()).as(c[0]).isEmpty();
+                assertThat(v.drops()).as(c[0]).contains(CaptureValidator.NOT_WRITTEN);
+                assertThat(v.spec().leavesOpen()).as(c[0]).isFalse();
+            }
+        }
+
+        @Test
+        @DisplayName("a number written another way the person would is theirs, and one the model tied to other words "
+                + "counts where the person wrote it")
+        void numberWrittenAnotherWay() {
+            for (String[] c : new String[][]{{"Refund order 55120", "order 55120"}, {"refund ord-55120", "ord-55120"},
+                    {"Refund ORD 55120", "ORD 55120"}, {"Refund order #55120", "order #55120"}}) {
+                assertThat(support(c[0], "ORD-55120", c[1]).spec().targets()).as(c[0])
+                        .extracting(TaskTarget::value).containsExactly("ORD-55120");
+            }
+            String elsewhere = "Refund the order from Monday, ORD-55121";
+            int at = elsewhere.indexOf("ORD-55121");
+            assertThat(support(elsewhere, "ORD-55121", "the order from Monday").spec().targets()).containsExactly(
+                    new TaskTarget("ORD-55121", at, at + 9, TaskTarget.Provenance.LITERAL));
+        }
+
+        @Test
+        @DisplayName("'(I mean AAPL)': a value written right after words that say which one is meant is what the "
+                + "pointing words mean, so the request names it where the person wrote it and leaves nothing open")
+        void saidWhichOne() {
+            for (String[] c : new String[][]{{"Look at its news and buy 10 of it. (I mean AAPL)", "its"},
+                    {"Buy 10 of it, I mean: \u201cAAPL\u201d", "it"}, {"Buy 10 of that one, namely AAPL", "that one"},
+                    {"Buy 10 of it. I\u2019m talking about AAPL", "it"}}) {
+                CaptureValidator.Validated v = run(c[0], out("CHANGE", t("AAPL", c[1]), false,
+                        direction("BUY", "buy"), q("10"), false, "null"));
+                int at = c[0].indexOf("AAPL");
+                assertThat(v.spec().targets()).as(c[0]).containsExactly(
+                        new TaskTarget("AAPL", at, at + 4, TaskTarget.Provenance.LITERAL));
+                assertThat(v.spec().offer()).as(c[0]).isEmpty();
+                assertThat(v.spec().leavesOpen()).as(c[0]).isFalse();
+                assertThat(v.drops()).as(c[0]).doesNotContain(CaptureValidator.ONLY_POINTS);
+            }
+            String named = "Buy 10 of it (I mean Apple)";
+            assertThat(run(named, out("CHANGE", t("AAPL", "it"), false, direction("BUY", "Buy"), q("10"), false,
+                    "null")).spec().targets()).containsExactly(new TaskTarget("AAPL", named.indexOf("Apple"),
+                    named.indexOf("Apple") + 5, TaskTarget.Provenance.MAPPED));
+            String record = "Refund it (I mean ORD-55121)";
+            TaskSpec s = check(validator, record, out("CHANGE", t("ORD-55121", "it"), false, "null", "null", false,
+                    "null"), TestKinds.support(), 0, Map.of(), TestCues.financeWords()).spec();
+            assertThat(s.targets()).containsExactly(new TaskTarget("ORD-55121", record.indexOf("ORD"),
+                    record.indexOf("ORD") + 9, TaskTarget.Provenance.LITERAL));
+            assertThat(s.offer()).isEmpty();
+        }
+
+        @Test
+        @DisplayName("only what is written there counts: not a value elsewhere in the message, another one than the "
+                + "model gave, words after it that name something longer, or a value that is who a send goes to")
+        void notSaidThere() {
+            for (String words : List.of("Is it better than AAPL? Buy 10 of it", "Buy 10 of it (I mean TSLA)",
+                    "Buy 10 of it. I mean to keep AAPL", "Buy 10 of it (I mean AAPLX)", "Buy 10 of it (I meander AAPL)")) {
+                CaptureValidator.Validated v = run(words, out("CHANGE", t("AAPL", "it"), false,
+                        direction("BUY", "Buy"), q("10"), false, "null"));
+                assertThat(v.spec().targets()).as(words).isEmpty();
+                assertThat(v.spec().offer()).as(words).contains(OfferCause.UNNAMED);
+                assertThat(v.drops()).as(words).contains(CaptureValidator.ONLY_POINTS);
+            }
+            // The address it goes to starts with the code: it says who, not which company.
+            CaptureValidator.Validated sent = run("Email it to her (I mean AAPL@example.com)", out("READ",
+                    t("AAPL", "it"), false, "null", "null", true, q("AAPL@example.com")));
+            assertThat(sent.spec().recipient().value()).isEqualToIgnoringCase("AAPL@example.com");
+            assertThat(sent.spec().targets()).isEmpty();
+            assertThat(sent.drops()).contains(CaptureValidator.ONLY_POINTS);
+        }
+
+        @Test
+        @DisplayName("'Email her that (I mean ana@example.com)': who a send is for, written right after words that say who "
+                + "is meant, is the recipient when the message only points at someone or names no one; never when it "
+                + "names someone, asks for no send, or writes another address")
+        void meantRecipient() {
+            for (String[] c : new String[][]{
+                    {"Email her the summary of AAPL (I mean ana@example.com)", "her", "ana@example.com"},
+                    {"Email the same address about AAPL, I mean: \u201cAna@Example.com\u201d.", "the same address",
+                            "Ana@Example.com"},
+                    {"Send them the AAPL news. I mean ana@example.com.", "them", "ana@example.com"},
+                    {"Email the summary of AAPL (I mean ana@example.com)", null, "ana@example.com"},
+                    {"Email her the summary of AAPL (I mean me)", "her", "me"},
+                    {"Email her the summary of that one (I mean AAPL) (I mean ana@example.com)", "her",
+                            "ana@example.com"}}) {
+                CaptureValidator.Validated v = run(c[0], out("READ", t("AAPL", "AAPL"), false, "null", "null", true,
+                        c[1] == null ? "null" : q(c[1])));
+                assertThat(v.spec().recipient()).as(c[0]).isNotNull();
+                assertThat(v.spec().recipient().value()).as(c[0]).isEqualTo(c[2]);
+                assertThat(c[0].substring(v.spec().recipient().start(), v.spec().recipient().end())).as(c[0])
+                        .isEqualTo(c[2]);
+                assertThat(v.recipientName()).as(c[0]).isNull();
+                assertThat(v.drops()).as(c[0]).noneMatch(d -> d.startsWith("recipient"));
+            }
+            for (String[] c : new String[][]{
+                    {"Email her the summary of AAPL (I mean ana@example.com or bob@example.com)", "her", null},
+                    {"Forward what bob@example.com sent on AAPL to her (I mean ana@example.com)", "her", null},
+                    {"Email her the summary of AAPL from bob@example.com (I mean me)", "her", null},
+                    {"Email Dana the summary of AAPL (I mean ana@example.com)", "Dana", null},
+                    {"Email her about AAPL (I mean ana@example.com), namely bob@example.com", "her", null},
+                    {"Email her about AAPL at ana@example.com", "her", null},
+                    {"Email her the summary of AAPL (I mean Ana)", "her", null}}) {
+                CaptureValidator.Validated v = run(c[0], out("READ", t("AAPL", "AAPL"), false, "null", "null", true,
+                        q(c[1])));
+                assertThat(v.spec().recipient() == null ? null : v.spec().recipient().value()).as(c[0]).isEqualTo(c[2]);
+            }
+            CaptureValidator.Validated read = run("Tell her about AAPL (I mean ana@example.com)", out("READ",
+                    t("AAPL", "AAPL"), false, "null", "null", false, "null"));
+            assertThat(read.spec().recipient()).as("no send was asked").isNull();
         }
     }
 
@@ -356,12 +573,12 @@ class CaptureValidatorTest {
         @DisplayName("build order step 70: a value the person wrote as such is kept, whatever it reads like")
         void writtenAsSuchKept() {
             DoorWords finance = TestCues.financeWords();
-            assertThat(CaptureValidator.namesNothing("NONE", "NONE", finance)).isNull();
-            assertThat(CaptureValidator.namesNothing("PEER", "PEER", finance)).isNull();
-            assertThat(CaptureValidator.namesNothing("AAPL", "Apple", finance)).isNull();
-            assertThat(CaptureValidator.namesNothing("UNKNOWN", "Apple", finance)).isNotNull();
-            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers", finance)).isNotNull();
-            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers", DoorWords.NONE))
+            assertThat(CaptureValidator.namesNothing("NONE", "NONE", finance, Set.of())).isNull();
+            assertThat(CaptureValidator.namesNothing("PEER", "PEER", finance, Set.of())).isNull();
+            assertThat(CaptureValidator.namesNothing("AAPL", "Apple", finance, Set.of())).isNull();
+            assertThat(CaptureValidator.namesNothing("UNKNOWN", "Apple", finance, Set.of())).isNotNull();
+            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers", finance, Set.of())).isNotNull();
+            assertThat(CaptureValidator.namesNothing("MSFT", "Apple vs peers", DoorWords.NONE, Set.of()))
                     .as("build order step 79: the words that refer to other values are the door's pack's").isNull();
         }
 

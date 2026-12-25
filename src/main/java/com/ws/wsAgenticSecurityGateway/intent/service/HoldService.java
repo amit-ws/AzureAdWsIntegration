@@ -17,6 +17,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldRequest;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
@@ -149,6 +150,9 @@ public class HoldService {
     static final String ALREADY_HANDLED = "This exact action was already approved and handled for this request (ref %s)."
             + " It will not run again.";
     static final String DECLINED = "The person declined this action (ref %s). It was not run and won't be.";
+    /** Build order step 113: the person meant another of the values they named earlier than this action used. */
+    static final String MEANT_ANOTHER = "The person said this isn't the one they meant (ref %s). It was not run and "
+            + "won't be. If they still want it, they will send their request again and name the one they mean.";
     static final String EXPIRED = "Nobody approved this action in time (ref %s). It was not run and won't be.";
     static final String CANCELLED = "This request was stopped (ref %s). This action was not run and won't be.";
     static final String WITHDRAWN_OFF = "This approval was withdrawn because task checks were switched off (ref %s). "
@@ -1023,7 +1027,7 @@ public class HoldService {
                 return refusedRef(HoldOutcome.Result.ALREADY_HANDLED, h.id(), ALREADY_HANDLED);
             }
             case REJECTED -> {
-                return refusedRef(HoldOutcome.Result.DECLINED, h.id(), DECLINED);
+                return refusedRef(HoldOutcome.Result.DECLINED, h.id(), h.pickedOther() >= 0 ? MEANT_ANOTHER : DECLINED);
             }
             case EXPIRED -> {
                 return refusedRef(HoldOutcome.Result.EXPIRED, h.id(), EXPIRED);
@@ -1361,7 +1365,10 @@ public class HoldService {
                 hasCall && hop.capabilityType() == CapabilityType.TOOL ? retypeArg(hop, task.tenant()) : null, reason,
                 q.correlationId(), hop.traceId(), null, null, null, workloadOf(hop),
                 kind == HoldKind.CALL && hasCall && card != HoldCard.PEER_INTERRUPTED && card != HoldCard.ANSWER_HELD
-                        ? hop.retypes() : List.of());
+                        ? hop.retypes() : List.of(),
+                // Build order step 113: the values from earlier messages the step uses, as its own check found them.
+                kind == HoldKind.CALL && hasCall && hop.capabilityType() == CapabilityType.TOOL
+                        && card != HoldCard.ANSWER_HELD ? hop.earlierUse() : null);
     }
 
     /**
@@ -2598,6 +2605,15 @@ public class HoldService {
                     adds.add(item);
                 }
                 payload.put("adds", adds);
+            }
+            if (hop != null && hop.earlierUse() != null && hop.capabilityType() == CapabilityType.TOOL
+                    && (o.result() == HoldOutcome.Result.HELD || o.result() == HoldOutcome.Result.SAME)) {
+                // Build order step 113: which of the request's own list of earlier values the step uses, by place (never
+                // the values), and whether its card asks the person which one they mean, for the run's report.
+                Map<String, Object> earlier = new LinkedHashMap<>();
+                earlier.put("places", hop.earlierUse().used().stream().map(EarlierUse.Used::place).distinct().toList());
+                earlier.put("asks", hop.earlierUse().pick() != null);
+                payload.put("earlier", earlier);
             }
             if (o.served() && hop != null && hop.keptAnswer() != null) {
                 // Build order step 71: whether the kept answer was the tool's own failure, for the run's report.

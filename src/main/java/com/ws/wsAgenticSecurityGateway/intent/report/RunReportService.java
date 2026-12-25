@@ -425,8 +425,11 @@ public class RunReportService {
         // Build order step 74: what of the person's message they typed, from the same stored request.
         Map<String, Object> typedSection = sealed.map(row -> typed(row.getTaskJson(), row.getTaskS256())).orElse(null);
         requestSection.put("typed", typedSection);
-        // Build order step 75: the values the person named only in earlier messages of the chat, kept as context.
-        requestSection.put("earlier", sealed.map(row -> earlier(row.getTaskJson(), row.getTaskS256())).orElse(null));
+        // Build order step 75: what the person's earlier messages of the chat gave the request, kept as context, each
+        // with the run of the message it came from (build order step 113).
+        List<EarlierKept> kept = sealed.map(row -> earlierKept(row.getTaskJson(), row.getTaskS256())).orElse(List.of());
+        Map<UUID, UUID> earlierRuns = earlierRuns(kept, tenant);
+        requestSection.put("earlier", earlier(kept, earlierRuns));
         String marks = typedSection == null ? null : (String) typedSection.get("marks");
         out.put("request", requestSection);
         // Step 23: what stopped the request, if something did (its first stop record).
@@ -472,7 +475,7 @@ public class RunReportService {
         Map<String, List<Map<String, Object>>> previewed = previewed(tenant, steps);
         List<Map<String, Object>> shownSteps = new ArrayList<>();
         for (RunSteps.Step s : steps) {
-            Map<String, Object> view = stepView(s, processed, marks);
+            Map<String, Object> view = stepView(s, processed, marks, earlierRunsOf(s, kept, earlierRuns));
             // What a label in preview would have done with the step (build order step 42); only recorded, never
             // enforced. Empty when no label in preview applied to it.
             view.put("previews", s.correlation() == null ? List.of()
@@ -688,37 +691,128 @@ public class RunReportService {
     static final int EARLIER_LISTED = 10;
 
     /**
-     * Build order step 75: the values a run's request kept from the person's earlier messages of the chat, as context
-     * only, with a line saying so; read only from stored bytes that still match their fingerprint. Null when it kept
-     * none, or they can't be read.
+     * One value a run's request kept from an earlier message of the chat, as its stored bytes hold it (build order step
+     * 113).
+     *
+     * @param value    the value, or null when the bytes hold none that can be read (its place still counts)
+     * @param request  the earlier request it came from, or null
+     * @param at       when that request's message was sent, or null
+     * @param person   whether it is who an earlier message asked to send to
+     * @param cameBack whether it came back in an answer: the person didn't type it
      */
-    static Map<String, Object> earlier(String json, String s256) {
+    record EarlierKept(String value, UUID request, Instant at, boolean person, boolean cameBack) {
+        /** Never the value. */
+        @Override
+        public String toString() {
+            return "EarlierKept";
+        }
+    }
+
+    /**
+     * What a run's request kept from the person's earlier messages of the chat, in its sealed order; read only from
+     * stored bytes that still match their fingerprint. Empty when it kept nothing, or it can't be read.
+     */
+    static List<EarlierKept> earlierKept(String json, String s256) {
         if (json == null || s256 == null || !CanonicalJson.s256(json).equals(s256)) {
-            return null;
+            return List.of();
         }
         JsonNode list;
         try {
             JsonNode envelope = SEAL_READER.readTree(json);
             list = envelope == null ? null : envelope.path("task").path("earlier");
         } catch (Exception e) {
-            return null;
+            return List.of();
         }
-        if (list == null || !list.isArray() || list.isEmpty()) {
-            return null;
+        if (list == null || !list.isArray()) {
+            return List.of();
         }
-        List<String> values = new ArrayList<>();
+        List<EarlierKept> out = new ArrayList<>();
         for (JsonNode e : list) {
-            if (e.path("value").isTextual() && !e.get("value").asText().isBlank() && values.size() < EARLIER_LISTED) {
-                values.add(e.get("value").asText());
+            String value = e.path("value").isTextual() && !e.get("value").asText().isBlank()
+                    ? e.get("value").asText() : null;
+            UUID request = null;
+            try {
+                request = e.path("request").isTextual() ? UUID.fromString(e.get("request").asText()) : null;
+            } catch (IllegalArgumentException notAnId) {
+                // the value is still listed; only the link to its run is left out
+            }
+            long at = e.path("at").isIntegralNumber() ? e.get("at").asLong() : 0;
+            out.add(new EarlierKept(value, request, at > 0 && at <= LAST_SECOND ? Instant.ofEpochSecond(at) : null,
+                    e.hasNonNull("role"), e.hasNonNull("through")));
+        }
+        return out;
+    }
+
+    /** The end of the year 9999, in seconds: a later time in stored bytes is no time. */
+    private static final long LAST_SECOND = 253_402_300_799L;
+
+    /**
+     * Build order step 113: the run of each earlier request the values came from; one that has none on record, or can't
+     * be read, is left out.
+     */
+    private Map<UUID, UUID> earlierRuns(List<EarlierKept> kept, String tenant) {
+        Map<UUID, UUID> out = new HashMap<>();
+        for (UUID request : kept.stream().map(EarlierKept::request).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new))) {
+            try {
+                runs.findIdByTask(tenant, request).ifPresent(run -> out.put(request, run));
+            } catch (RuntimeException e) {
+                return out; // the report still says what the request kept; a link is left out
             }
         }
-        if (values.isEmpty()) {
+        return out;
+    }
+
+    /** The earlier runs the values a step's card restated came from (build order step 113), each once. */
+    private static List<String> earlierRunsOf(RunSteps.Step s, List<EarlierKept> kept, Map<UUID, UUID> runOf) {
+        return s.earlierPlaces().stream().filter(p -> p < kept.size()).map(p -> runOf.get(kept.get(p).request()))
+                .filter(java.util.Objects::nonNull).distinct().map(UUID::toString).toList();
+    }
+
+    /**
+     * Build order step 75: what a run's request kept from the person's earlier messages of the chat, as context, with a
+     * line saying so, and since build order step 113 each earlier message it came from: its run, when it was sent and
+     * what it gave. Values that came back in answers and addresses are counted, never shown. Null when it kept nothing.
+     */
+    static Map<String, Object> earlier(List<EarlierKept> kept, Map<UUID, UUID> runOf) {
+        List<EarlierKept> read = kept.stream().filter(k -> k.value() != null).toList();
+        if (read.isEmpty()) {
             return null;
         }
+        List<String> values = named(read);
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("values", List.copyOf(values));
-        m.put("text", RunTexts.earlierLine(values));
+        m.put("values", values.stream().limit(EARLIER_LISTED).toList());
+        m.put("text", RunTexts.earlierLine(values.stream().limit(EARLIER_LISTED).toList(),
+                Math.max(0, values.size() - EARLIER_LISTED), cameBack(read), people(read)));
+        Map<UUID, List<EarlierKept>> byRequest = new LinkedHashMap<>();
+        read.stream().filter(k -> k.request() != null).sorted(Comparator.comparing(EarlierKept::at,
+                Comparator.nullsLast(Comparator.naturalOrder())))
+                .forEach(k -> byRequest.computeIfAbsent(k.request(), r -> new ArrayList<>()).add(k));
+        List<Map<String, Object>> from = new ArrayList<>();
+        byRequest.forEach((request, gave) -> {
+            List<String> said = named(gave);
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("runId", runOf.get(request) != null ? runOf.get(request).toString() : null);
+            one.put("at", gave.get(0).at() != null ? gave.get(0).at().toString() : null);
+            one.put("text", RunTexts.earlierKept(said.stream().limit(EARLIER_LISTED).toList(),
+                    Math.max(0, said.size() - EARLIER_LISTED), cameBack(gave), people(gave)));
+            from.add(one);
+        });
+        m.put("from", from);
         return m;
+    }
+
+    /** What the person named, in the order kept. */
+    private static List<String> named(List<EarlierKept> kept) {
+        return kept.stream().filter(k -> !k.person() && !k.cameBack()).map(EarlierKept::value).toList();
+    }
+
+    private static int cameBack(List<EarlierKept> kept) {
+        return (int) kept.stream().filter(k -> !k.person() && k.cameBack()).count();
+    }
+
+    private static int people(List<EarlierKept> kept) {
+        return (int) kept.stream().filter(EarlierKept::person).count();
     }
 
     /**
@@ -993,7 +1087,8 @@ public class RunReportService {
         return out;
     }
 
-    private Map<String, Object> stepView(RunSteps.Step s, Set<String> processed, String marks) {
+    private Map<String, Object> stepView(RunSteps.Step s, Set<String> processed, String marks,
+                                         List<String> earlierRuns) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("at", s.at() != null ? instant(s.at()).toString() : null);
         // Build order step 22: the dashboard opens a step's own records by the correlation id in its records block;
@@ -1028,7 +1123,8 @@ public class RunReportService {
         m.put("pastedText", RunTexts.pastedValue(s.pastedValue(), s.effect(), s.decision(), marks));
         // Build order step 75: the step used a value the person named only in an earlier message of the chat.
         m.put("earlierValue", s.earlierValue());
-        m.put("earlierText", RunTexts.earlierValue(s.earlierValue(), s.decision()));
+        m.put("earlierText", RunTexts.earlierValue(s.earlierValue(), s.decision(), s.earlierAsked()));
+        m.put("earlierRuns", earlierRuns); // build order step 113: the earlier runs what its card restated came from
         // Build order step 90: whether outside content had been read by then, and from where; what each hop carried.
         m.put("outsideRead", s.outsideRead());
         m.put("outsideText", RunTexts.outside(s.outsideRead(), s.outsideSource(), s.planted(), s.effect()));
@@ -1101,7 +1197,10 @@ public class RunReportService {
                 .forEach(r -> {
                     JsonNode p = r.getRequestPayload();
                     if (p.path("holdId").isTextual() && p.path("answer").isTextual()) {
-                        byCard.put(p.get("holdId").asText(), p.get("answer").asText());
+                        // Build order step 113: a no because the person meant another one than the step used.
+                        String answer = p.get("answer").asText();
+                        byCard.put(p.get("holdId").asText(), "REJECT".equals(answer)
+                                && "OTHER".equals(p.path("pick").asText("")) ? RunSteps.MEANT_ANOTHER : answer);
                     }
                 });
         for (RunSteps.Step step : steps) {

@@ -58,10 +58,15 @@ import java.util.regex.Pattern;
 public class HoldStore {
 
     /**
-     * The sealed format written now: 6 since build order step 88 (a held step may also be a prompt or a resource read,
-     * and a handover the other agent stopped partway has its own card).
+     * The sealed format written now: 7 since build order step 113 (a hold records the values from the person's earlier
+     * messages its step uses, and the one its card asks them to pick).
      */
-    static final int FORMAT_VERSION = 6;
+    static final int FORMAT_VERSION = 7;
+    /**
+     * The format of build order step 88 (a held step may also be a prompt or a resource read, and a handover the other
+     * agent stopped partway has its own card): read with no value from an earlier message recorded.
+     */
+    static final int SIXTH_FORMAT = 6;
     /**
      * The format of build order step 87 (a held step may be a handover; a hold records the asking agent's own verified
      * identity and the values the person types again): read as it is, a held step a tool call or a handover only.
@@ -193,7 +198,8 @@ public class HoldStore {
                 new HoldEnvelope.Capability(h.capabilityType(), h.publicName(), h.serverName(), h.originalName(),
                         h.protocol()),
                 new HoldEnvelope.Actor(h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials(), workload),
-                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, add, iat, exp, retypes);
+                call, h.flags(), h.label(), h.retypeArg(), correlationId, traceId, add, iat, exp, retypes,
+                h.earlier());
         String holdJson = new String(CanonicalJson.bytes(envelope), StandardCharsets.UTF_8);
 
         IntentHoldEntity row = IntentHoldEntity.builder()
@@ -963,12 +969,21 @@ public class HoldStore {
 
     /**
      * The sealed record, read strictly. A format 1 hold (made before build order step 35) has no label field, a format
-     * 1 or 2 hold (made before build order step 69) no value to add, and a hold of format 1 to 3 (made before build
-     * order step 74) no flag for a pasted value: each is read as one with none recorded, and every other field is read
-     * as strictly as ever.
+     * 1 or 2 hold (made before build order step 69) no value to add, a hold of format 1 to 3 (made before build order
+     * step 74) no flag for a pasted value, and one of format 1 to 6 (made before build order step 113) no values from
+     * earlier messages: each is read as one with none recorded, and every other field is read as strictly as ever.
      */
     static HoldEnvelope read(String json) throws java.io.IOException {
         com.fasterxml.jackson.databind.JsonNode tree = READER.readTree(json);
+        boolean before113 = tree instanceof com.fasterxml.jackson.databind.node.ObjectNode && tree.path("v").isInt()
+                && tree.get("v").intValue() <= SIXTH_FORMAT;
+        if (before113) {
+            com.fasterxml.jackson.databind.node.ObjectNode o = (com.fasterxml.jackson.databind.node.ObjectNode) tree;
+            if (o.has("earlier")) {
+                throw new java.io.IOException("a hold of format 1 to 6 never records values from earlier messages");
+            }
+            o.putNull("earlier");
+        }
         if (tree instanceof com.fasterxml.jackson.databind.node.ObjectNode o && o.path("v").isInt()
                 && o.get("v").intValue() >= FIRST_FORMAT && o.get("v").intValue() <= FOURTH_FORMAT) {
             // Build order step 87: a hold of format 1 to 4 records no verified identity of the asking agent and no
@@ -1008,7 +1023,7 @@ public class HoldStore {
             }
             return READER.treeToValue(o, HoldEnvelope.class);
         }
-        return READER.readValue(json, HoldEnvelope.class);
+        return before113 ? READER.treeToValue(tree, HoldEnvelope.class) : READER.readValue(json, HoldEnvelope.class);
     }
 
     /**
@@ -1017,7 +1032,7 @@ public class HoldStore {
      */
     static boolean heldCallType(int v, String type) {
         return "TOOL".equals(type) || v >= FIFTH_FORMAT && "SKILL".equals(type)
-                || v >= FORMAT_VERSION && ("PROMPT".equals(type) || "RESOURCE".equals(type));
+                || v >= SIXTH_FORMAT && ("PROMPT".equals(type) || "RESOURCE".equals(type));
     }
 
     /**
@@ -1027,7 +1042,8 @@ public class HoldStore {
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
-        if ((env.v() != FORMAT_VERSION && env.v() != FIFTH_FORMAT && env.v() != FOURTH_FORMAT
+        if ((env.v() != FORMAT_VERSION && env.v() != SIXTH_FORMAT && env.v() != FIFTH_FORMAT
+                && env.v() != FOURTH_FORMAT
                 && env.v() != THIRD_FORMAT && env.v() != SECOND_FORMAT && env.v() != FIRST_FORMAT)
                 || !id.toString().equals(env.id())) {
             throw new IllegalArgumentException("not this hold");
@@ -1061,18 +1077,23 @@ public class HoldStore {
             throw new IllegalArgumentException("a held call that isn't a step of a kind that waits");
         }
         // Build order step 88: only a handover held as a call, from format 6, waits on the stopped-partway card.
-        if (card == HoldCard.PEER_INTERRUPTED && (env.v() < FORMAT_VERSION || kind != HoldKind.CALL
+        if (card == HoldCard.PEER_INTERRUPTED && (env.v() < SIXTH_FORMAT || kind != HoldKind.CALL
                 || !"SKILL".equals(env.capability().type()))) {
             throw new IllegalArgumentException("a card that doesn't fit the hold");
         }
         // Build order step 98: only a tool call held as a call, from format 6, waits on the card for an answer to
         // release.
-        if (card == HoldCard.ANSWER_HELD && (env.v() < FORMAT_VERSION || kind != HoldKind.CALL
+        if (card == HoldCard.ANSWER_HELD && (env.v() < SIXTH_FORMAT || kind != HoldKind.CALL
                 || !"TOOL".equals(env.capability().type()))) {
             throw new IllegalArgumentException("a card that doesn't fit the hold");
         }
         if (!retypesFit(env.retypes(), kind, call)) {
             throw new IllegalArgumentException("values to type again that don't fit the hold");
+        }
+        // Build order step 113: values from earlier messages only on a held tool call, from format 7.
+        if (env.earlier() != null && (env.v() < FORMAT_VERSION || kind != HoldKind.CALL || call == null
+                || !"TOOL".equals(env.capability().type()))) {
+            throw new IllegalArgumentException("values from earlier messages that don't fit the hold");
         }
         if (call != null && !((adds ? call.mac() == null : isFingerprint(call.mac())) && isFingerprint(call.argsMac())
                 && isFingerprint(call.pdpMac()))) {
@@ -1246,6 +1267,11 @@ public class HoldStore {
         }
         if (h.callMac() != null && !heldCallType(FORMAT_VERSION, h.capabilityType())) {
             throw new IllegalArgumentException("A held call is a tool call, a handover, a prompt or a resource read");
+        }
+        // Build order step 113: values from earlier messages only on a held tool call.
+        if (h.earlier() != null && (h.kind() != HoldKind.CALL || !"TOOL".equals(h.capabilityType())
+                || h.card() == HoldCard.ANSWER_HELD)) {
+            throw new IllegalArgumentException("Values from earlier messages only on a held tool call");
         }
         if (h.card() == HoldCard.PEER_INTERRUPTED && (h.kind() != HoldKind.CALL
                 || !"SKILL".equals(h.capabilityType()) || !h.retypes().isEmpty())) {

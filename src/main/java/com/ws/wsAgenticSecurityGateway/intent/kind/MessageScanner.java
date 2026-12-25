@@ -238,6 +238,34 @@ public final class MessageScanner {
         public boolean typable() {
             return !unchecked && !unkeyed && values.size() <= MAX_RETYPES;
         }
+
+        /** Build order step 113: these and one more, unless it is already one of them. */
+        public Retypes with(Retype value) {
+            if (values.stream().anyMatch(v -> v.kind().equals(value.kind()) && v.key().equals(value.key()))) {
+                return this;
+            }
+            List<Retype> all = new ArrayList<>(values);
+            all.add(value);
+            return new Retypes(all, unkeyed, unchecked);
+        }
+
+        /** Build order step 113: these without one value the card settles another way: the person picks it. */
+        public Retypes without(String kind, String key) {
+            if (kind == null || key == null) {
+                return this;
+            }
+            return new Retypes(values.stream().filter(v -> !kind.equals(v.kind()) || !key.equals(v.key())).toList(),
+                    unkeyed, unchecked);
+        }
+    }
+
+    /**
+     * Build order step 113: a value of one of the door's kinds to type again, known by the input it is under. A scan
+     * finds only values that can't be taken for ordinary words; a short code that reads like a word is one only its
+     * input tells.
+     */
+    public static Retype retypeOf(ValueKind kind, String key) {
+        return new Retype(KIND_PREFIX + kind.key(), key, article(kind.one()));
     }
 
     private final int maxChars;

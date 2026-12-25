@@ -60,6 +60,9 @@ public final class BindingChain {
         fields.add(orEmpty(r.getRecordText()));
         fields.add(r.getCreatedAt() == null ? "" : MICROS.format(r.getCreatedAt()));
         fields.add(orEmpty(prev));
+        if (r.getRootMatches() != null) {
+            fields.add(r.getRootMatches()); // build order step 113: only a row that says so, so older rows check out
+        }
         return hmac(key, fields);
     }
 

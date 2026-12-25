@@ -142,7 +142,7 @@ public final class CaptureForm {
         return source;
     }
 
-    /** The form's version: its kind and its fingerprint ("form-v1/..."). */
+    /** The form's version: its kind and its fingerprint ("form-v2/..."). */
     public String version() {
         return version;
     }

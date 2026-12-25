@@ -119,6 +119,72 @@ class TaskViewServiceTest {
         return map(reply(now).body().get("task"));
     }
 
+    // ── Follow-ups (build order step 113) ────────────────────────────────────────────────────────────────
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue about(String value) {
+        return new com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue(value, "r1", 1_766_300_000L);
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue person(String address) {
+        return new com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue(address, "r1", 1_766_300_000L,
+                com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue.RECIPIENT, null);
+    }
+
+    @Test
+    @DisplayName("build order step 113: the request box says what a message that leaves something open may go on with: "
+            + "what the earlier messages were about, and who they asked to send to; nothing for a message that says all "
+            + "it is about, and for one with nothing earlier")
+    void followsUp() {
+        TaskSpec pointing = research("MSFT").open().build();
+        assertThat(TaskViewService.followsUp(pointing.withEarlier(List.of(about("AAPL"), about("TSLA"))))).isEqualTo(
+                "Your message also points at something it doesn't name, so it may use what your earlier messages were "
+                        + "about: AAPL and TSLA.");
+        TaskSpec nothingNamed = research().open().build();
+        assertThat(TaskViewService.followsUp(nothingNamed.withEarlier(List.of(about("AAPL"))))).isEqualTo(
+                "Your message doesn't name anything to work on, so it may use what your earlier messages were about: "
+                        + "AAPL.");
+        TaskSpec ofIt = new TaskSpec(nothingNamed.clauses(), nothingNamed.excluded(), nothingNamed.ceilings(),
+                List.of(com.ws.wsAgenticSecurityGateway.intent.model.OfferCause.NOTHING_NAMED,
+                        com.ws.wsAgenticSecurityGateway.intent.model.OfferCause.UNNAMED), nothingNamed.capture(),
+                List.of(about("AAPL")), nothingNamed.unmatched());
+        assertThat(TaskViewService.followsUp(ofIt)).as("\"buy 10 of it\"").isEqualTo("Your message doesn't say which one "
+                + "you mean, so it may use what your earlier messages were about: AAPL.");
+        List<com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue> many = new java.util.ArrayList<>();
+        for (int i = 1; i <= 9; i++) {
+            many.add(about("V" + i));
+        }
+        assertThat(TaskViewService.followsUp(nothingNamed.withEarlier(many)))
+                .endsWith("were about: V1, V2, V3, V4, V5, V6 and 3 more.");
+
+        TaskSpec send = research("AAPL").send(null).build();
+        assertThat(TaskViewService.followsUp(send.withEarlier(List.of(about("TSLA"), person("ann@example.com")))))
+                .as("never the address: its card shows who").isEqualTo("Your message doesn't say who to send to, so it "
+                        + "may go to someone an earlier message of yours asked to send to. Before anything is changed or "
+                        + "sent, a card shows you who.");
+        TaskSpec both = research().open().send(null).build();
+        assertThat(TaskViewService.followsUp(both.withEarlier(List.of(about("TSLA"), person("ann@example.com"),
+                person("bob@example.com"))))).isEqualTo("Your message doesn't name anything to work on, so it may use "
+                        + "what your earlier messages were about: TSLA. Your message doesn't say who to send to, so it "
+                        + "may go to one of the 2 people your earlier messages asked to send to. Before anything is "
+                        + "changed or sent, a card shows you which one, and who.");
+
+        assertThat(TaskViewService.followsUp(research("MSFT").build().withEarlier(List.of(about("AAPL")))))
+                .as("it says all it is about").isNull();
+        assertThat(TaskViewService.followsUp(nothingNamed)).as("nothing earlier").isNull();
+        assertThat(TaskViewService.followsUp(fallback("TIMEOUT"))).isNull();
+        assertThat(TaskViewService.followsUp(null)).isNull();
+    }
+
+    @Test
+    @DisplayName("build order step 113: the person's own request box carries the line; a request that needs none carries "
+            + "nothing")
+    void followsUpInTheBox() {
+        given(research().open().build().withEarlier(List.of(about("AAPL"))));
+        assertThat((String) task(DURING).get("followsUp")).endsWith("were about: AAPL.");
+        given(research("MSFT").build());
+        assertThat(task(DURING)).containsEntry("followsUp", null);
+    }
+
     // ── The door's limits (build order step 62) ──────────────────────────────────────────────────────────
 
     @Test
@@ -239,7 +305,7 @@ class TaskViewServiceTest {
         assertThat(map(r.body().get("task")).keySet()).containsExactly("kind", "named", "moreNamed", "open",
                 "openLimit", "fallback", "direction", "quantity", "send", "parts", "ceilings", "offer", "excluded",
                 "checks", "createdAt", "expiresAt", "line", "safeDefaults",
-                "status", "readCause", "stopCause", "stopLimit", "steps", "nextStep");
+                "status", "readCause", "followsUp", "stopCause", "stopLimit", "steps", "nextStep");
     }
 
     @Test
@@ -729,6 +795,32 @@ class TaskViewServiceTest {
             };
             assertThat(a.get("status")).isEqualTo(expected[0]);
             assertThat(a.get("message")).isEqualTo(expected[1]);
+        }
+
+        @Test
+        @DisplayName("Build order step 113: a card closed because the person meant another of their earlier values offers "
+                + "asking again with that one, read from the request's own list; not for a plain no, a place that isn't "
+                + "in the list, or a request their newer message ended")
+        void askAgain() {
+            StoredHold base = hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.REJECTED);
+            for (Map.Entry<String, String> e : Map.of(StoredHold.pickedOther(1), "AAPL", StoredHold.pickedOther(0),
+                    "MSFT", StoredHold.pickedOther(2), "none", "declined by the person", "none").entrySet()) {
+                given(order("TSLA", "BUY", "10").build().withEarlier(List.of(earlier("MSFT"), earlier("AAPL"))));
+                StoredHold closed = new StoredHold(base.id(), base.kind(), base.card(), base.status(), base.taskId(),
+                        base.callMac(), base.publicName(), base.tenant(), base.expiresAt(), base.envelope(),
+                        e.getKey());
+                when(holds.verify(base.id())).thenReturn(new HoldCheck(HoldCheck.Result.VALID, closed));
+                when(holds.forTask(taskId)).thenReturn(List.of(closed));
+                Map<String, Object> row = approvals(DURING).get(0);
+                assertThat(row.getOrDefault("askAgain", "none")).as(e.getKey()).isEqualTo(e.getValue());
+                assertThat(row).containsEntry("label", "none".equals(e.getValue()) && !e.getKey().startsWith("picked")
+                        ? "Declined" : "Not the one you meant").containsEntry("status", "declined");
+            }
+        }
+
+        private com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue earlier(String value) {
+            return new com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue(value, UUID.randomUUID().toString(),
+                    IAT - 60);
         }
 
         @Test

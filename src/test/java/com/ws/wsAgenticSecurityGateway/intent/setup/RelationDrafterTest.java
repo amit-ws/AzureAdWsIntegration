@@ -165,6 +165,27 @@ class RelationDrafterTest {
     }
 
     @Test
+    @DisplayName("build order step 113: a field named for one of the types a kind tells its values apart by carries "
+            + "that kind: an order's own number, its customer's and its payment's are all support records; its total, "
+            + "its status and who asked are none")
+    void typesOfAKind() {
+        Collection<ValueKind> support = TestKinds.support().byKey().values();
+        for (String name : List.of("order_id", "customer_id", "payment_id", "ticket_id", "subscription_id",
+                "relatedOrderId", "order_number", "record_id", "support_record")) {
+            RelationDrafter.Match m = RelationDrafter.match(new RelationDrafter.Field(name, name, "string", null),
+                    support);
+            assertThat(m).as(name).isNotNull();
+            assertThat(m.kind().key()).as(name).isEqualTo("record");
+            assertThat(m.basis()).as(name).isEqualTo(RelationDrafter.BY_NAME);
+        }
+        for (String name : List.of("total", "status", "requester_id", "id", "order_status", "orders_placed",
+                "border_id")) {
+            assertThat(RelationDrafter.match(new RelationDrafter.Field(name, name, "string", null), support)).as(name)
+                    .isNull();
+        }
+    }
+
+    @Test
     @DisplayName("a kind with no title is matched by its key alone, never by the stand-in word 'value'")
     void untitledKind() {
         ValueKind untitled = PackKinds.kind("voucher", null, JSON.createObjectNode().put("shape", "^V[0-9]{6}$"));

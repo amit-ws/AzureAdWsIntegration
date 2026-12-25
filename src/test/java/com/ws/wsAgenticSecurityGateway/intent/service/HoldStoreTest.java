@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentHoldEntity;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
@@ -304,6 +305,9 @@ class HoldStoreTest {
         // own identity. It reads as recording neither.
         assertThat(tree.has("retypes")).isTrue();
         assertThat(tree.get("actor").has("workload")).isTrue();
+        // Build order step 113: a hold made before then never recorded values from earlier messages.
+        assertThat(tree.has("earlier")).isTrue();
+        tree.remove("earlier");
         com.fasterxml.jackson.databind.node.ObjectNode fourth = tree.deepCopy();
         fourth.put("v", HoldStore.FOURTH_FORMAT);
         reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
@@ -320,7 +324,7 @@ class HoldStoreTest {
         reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
         assertThat(store.verify(a).result()).as("a format 4 hold never records the asking agent's own identity")
                 .isEqualTo(HoldCheck.Result.EDITED);
-        fourth.put("v", HoldStore.FORMAT_VERSION);
+        fourth.put("v", HoldStore.FIFTH_FORMAT);
         reseal(a, new String(CanonicalJson.bytes(fourth), java.nio.charset.StandardCharsets.UTF_8));
         assertThat(store.verify(a).result()).as("a format 5 hold always lists its values to type again")
                 .isEqualTo(HoldCheck.Result.EDITED);
@@ -393,9 +397,20 @@ class HoldStoreTest {
 
         reseal(a, "{\"v\":1}");
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
-        assertThat(json).contains("\"v\":6");
-        reseal(a, json.replace("\"v\":6", "\"v\":7"));
+        assertThat(json).contains("\"v\":7").contains("\"earlier\":null,");
+        reseal(a, json.replace("\"v\":7", "\"v\":8"));
         assertThat(store.verify(a).result()).as("a format the gateway never wrote").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":7", "\"v\":6"));
+        assertThat(store.verify(a).result()).as("build order step 113: a format 6 hold never says whether it uses "
+                + "values from earlier messages").isEqualTo(HoldCheck.Result.EDITED);
+        json = json.replace("\"earlier\":null,", "");
+        reseal(a, json);
+        assertThat(store.verify(a).result()).as("a format 7 hold always does").isEqualTo(HoldCheck.Result.EDITED);
+        json = json.replace("\"v\":7", "\"v\":6");
+        reseal(a, json);
+        assertThat(store.verify(a).result()).as("a format 6 hold reads as it is, with none").isEqualTo(
+                HoldCheck.Result.VALID);
+        assertThat(store.verify(a).hold().envelope().earlier()).isNull();
         reseal(a, json.replace("\"v\":6", "\"v\":5"));
         assertThat(store.verify(a).result()).as("build order step 88: a format 5 tool call reads as it is")
                 .isEqualTo(HoldCheck.Result.VALID);
@@ -771,7 +786,7 @@ class HoldStoreTest {
             row(a).setCapabilityType(type);
             assertThat(store.verify(a).result()).as("a held " + type).isEqualTo(HoldCheck.Result.VALID);
             reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"" + type + "\"")
-                    .replace("\"v\":6", "\"v\":5"));
+                    .replace("\"v\":7", "\"v\":5").replace("\"earlier\":null,", ""));
             assertThat(store.verify(a).result()).as("a format 5 hold never holds a " + type)
                     .isEqualTo(HoldCheck.Result.EDITED);
         }
@@ -790,7 +805,8 @@ class HoldStoreTest {
         row(a).setCapabilityType("SKILL");
         assertThat(store.verify(a).result()).as("a handover on it").isEqualTo(HoldCheck.Result.VALID);
         reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"PEER_INTERRUPTED\"")
-                .replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\"").replace("\"v\":6", "\"v\":5"));
+                .replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\"").replace("\"v\":7", "\"v\":5")
+                .replace("\"earlier\":null,", ""));
         assertThat(store.verify(a).result()).as("never in format 5").isEqualTo(HoldCheck.Result.EDITED);
         // ... and only a held tool call waits on the card for an answer to release (build order step 98).
         row(a).setCapabilityType("TOOL");
@@ -803,12 +819,57 @@ class HoldStoreTest {
         assertThat(store.verify(a).result()).as("a handover's answer held").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCapabilityType("TOOL");
         reseal(a, json.replace("\"card\":\"CHANGE_IN_RESEARCH\"", "\"card\":\"ANSWER_HELD\"")
-                .replace("\"v\":6", "\"v\":5"));
+                .replace("\"v\":7", "\"v\":5").replace("\"earlier\":null,", ""));
         assertThat(store.verify(a).result()).as("never in format 5").isEqualTo(HoldCheck.Result.EDITED);
         row(a).setCard("CHANGE_IN_RESEARCH");
         row(a).setCapabilityType("TOOL");
         reseal(a, json);
         assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
+    }
+
+    // ── Build order step 113: values from the person's earlier messages ─────────────────────────────────────
+
+    private static NewHold with(NewHold h, HoldKind kind, HoldCard card, String capabilityType, EarlierUse earlier) {
+        return new NewHold(h.tenant(), h.taskId(), h.taskS256(), h.ownerSub(), h.ownerIdp(), kind, card, h.asks(),
+                h.askedBy(), capabilityType, h.publicName(), h.serverName(), h.originalName(), h.protocol(),
+                h.actorKey(), h.agentId(), h.sessionId(), h.ownCredentials(), h.callMac(), h.argsJson(),
+                h.pdpRequestJson(), h.flags(), h.label(), h.retypeArg(), h.reason(), h.correlationId(),
+                h.traceIdHint(), h.addKey(), h.addValueJson(), h.addNeeds(), h.workload(), h.retypes(), earlier);
+    }
+
+    @Test
+    @DisplayName("step 113: a held tool call records which earlier values it uses and what its card asks to pick, by "
+            + "their places only, and reads them back; no other hold may, and a changed place is EDITED")
+    void earlierValuesSealed() {
+        EarlierUse use = new EarlierUse(List.of(new EarlierUse.Used(3, null), new EarlierUse.Used(1, "PAY-90314")),
+                new EarlierUse.Pick(null, "order", 1, List.of(0, 1)));
+        UUID a = store.create(with(call(ARGS), HoldKind.CALL, HoldCard.CHANGE_IN_RESEARCH, "TOOL", use), NOW).hold()
+                .id();
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
+        assertThat(store.verify(a).hold().envelope().earlier()).isEqualTo(use);
+        String json = row(a).getHoldJson();
+        assertThat(json).contains("\"held\":1");
+        row(a).setHoldJson(json.replace("\"held\":1", "\"held\":0")); // the seal untouched: no key
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"held\":1", "\"held\":7"));
+        assertThat(store.verify(a).result()).as("a pick that isn't one of its options").isEqualTo(
+                HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"v\":7", "\"v\":6"));
+        assertThat(store.verify(a).result()).as("never in format 6").isEqualTo(HoldCheck.Result.EDITED);
+        reseal(a, json.replace("\"type\":\"TOOL\"", "\"type\":\"SKILL\""));
+        row(a).setCapabilityType("SKILL");
+        assertThat(store.verify(a).result()).as("never on a handover").isEqualTo(HoldCheck.Result.EDITED);
+        row(a).setCapabilityType("TOOL");
+        reseal(a, json);
+        assertThat(store.verify(a).result()).isEqualTo(HoldCheck.Result.VALID);
+
+        for (NewHold wrong : List.of(with(call(ARGS), HoldKind.CALL, HoldCard.CHANGE_IN_RESEARCH, "SKILL", use),
+                with(call(ARGS), HoldKind.CALL, HoldCard.CHANGE_IN_RESEARCH, "RESOURCE", use),
+                with(call(ARGS), HoldKind.CALL, HoldCard.ANSWER_HELD, "TOOL", use),
+                with(budgetWithCall(), HoldKind.BUDGET, HoldCard.BUDGET, "TOOL", use))) {
+            assertThatThrownBy(() -> store.create(wrong, NOW)).as(wrong.card() + " " + wrong.capabilityType())
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("earlier messages");
+        }
     }
 
     // ── Build order step 87: work handed to another agent ──────────────────────────────────────────────────

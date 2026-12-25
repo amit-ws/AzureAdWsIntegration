@@ -60,6 +60,23 @@ class HandedValuesTest {
     }
 
     @Test
+    @DisplayName("build order step 113: what earlier answers brought back goes with the values, and who the earlier "
+            + "sends went to comes last, each once and never the person")
+    void earlierOnes() {
+        TaskSpec s = spec("AAPL").withEarlier(List.of(new EarlierValue("TSLA", "r1", 1_766_300_000L),
+                new EarlierValue("NVDA", "r1", 1_766_300_000L, null, "TSLA"),
+                new EarlierValue("ann@example.com", "r2", 1_766_300_000L, EarlierValue.RECIPIENT, null),
+                new EarlierValue("Bob@example.com", "r2", 1_766_300_000L, EarlierValue.RECIPIENT, null),
+                new EarlierValue(ME, "r2", 1_766_300_000L, EarlierValue.RECIPIENT, null)));
+        assertThat(of(s, null)).extracting(HandedValues.Value::key).containsExactly("t:AAPL", "t:TSLA", "t:NVDA",
+                "r:ann@example.com", "r:bob@example.com");
+        assertThat(of(s, "bob@example.com")).extracting(HandedValues.Value::key).containsExactly("t:AAPL", "t:TSLA",
+                "t:NVDA", "r:bob@example.com", "r:ann@example.com");
+        assertThat(HandedValues.named(Map.of("input", "send it to ann@example.com"), of(s, null)))
+                .containsExactly(3);
+    }
+
+    @Test
     @DisplayName("the list holds at most 64 values, worked out the same on both sides of a handover")
     void capped() {
         String[] many = new String[70];

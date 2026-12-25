@@ -17,6 +17,8 @@ import java.util.UUID;
  * @param addValueJson   for an ADD hold: the value, canonical JSON (stored encrypted)
  * @param addNeeds       for an ADD hold that carries a call: the identities of every value the call needs, sorted;
  *                       empty otherwise
+ * @param earlier        the values from earlier messages the held step uses and the one its card asks the person to
+ *                       pick (build order step 113), or null
  */
 public record NewHold(
         String tenant,
@@ -50,10 +52,26 @@ public record NewHold(
         String addValueJson,
         List<String> addNeeds,
         String workload,
-        List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes) {
+        List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes,
+        EarlierUse earlier) {
 
     public NewHold {
         retypes = retypes == null ? List.of() : List.copyOf(retypes);
+    }
+
+    /** A hold whose step uses no value from an earlier message: every hold before build order step 113. */
+    public NewHold(String tenant, UUID taskId, String taskS256, String ownerSub, String ownerIdp, HoldKind kind,
+                   HoldCard card, List<String> asks, List<String> askedBy, String capabilityType, String publicName,
+                   String serverName, String originalName, String protocol, String actorKey, String agentId,
+                   String sessionId, boolean ownCredentials, String callMac, String argsJson, String pdpRequestJson,
+                   HoldEnvelope.Flags flags, HoldEnvelope.Label label, String retypeArg, String reason,
+                   String correlationId, String traceIdHint, String addKey, String addValueJson,
+                   List<String> addNeeds, String workload,
+                   List<com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner.Retype> retypes) {
+        this(tenant, taskId, taskS256, ownerSub, ownerIdp, kind, card, asks, askedBy, capabilityType, publicName,
+                serverName, originalName, protocol, actorKey, agentId, sessionId, ownCredentials, callMac, argsJson,
+                pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, addKey, addValueJson,
+                addNeeds, workload, retypes, null);
     }
 
     /**
@@ -70,7 +88,7 @@ public record NewHold(
         this(tenant, taskId, taskS256, ownerSub, ownerIdp, kind, card, asks, askedBy, capabilityType, publicName,
                 serverName, originalName, protocol, actorKey, agentId, sessionId, ownCredentials, callMac, argsJson,
                 pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, addKey, addValueJson,
-                addNeeds, null, List.of());
+                addNeeds, null, List.of(), null);
     }
 
     /** A hold that isn't a value to add: every hold before build order step 69, and every CALL and BUDGET hold. */
@@ -83,7 +101,7 @@ public record NewHold(
         this(tenant, taskId, taskS256, ownerSub, ownerIdp, kind, card, asks, askedBy, capabilityType, publicName,
                 serverName, originalName, protocol, actorKey, agentId, sessionId, ownCredentials, callMac, argsJson,
                 pdpRequestJson, flags, label, retypeArg, reason, correlationId, traceIdHint, null, null, null, null,
-                List.of());
+                List.of(), null);
     }
 
     /**

@@ -27,7 +27,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.CarriedToken;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
-import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
 import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
@@ -515,24 +515,20 @@ public class IntentFactsService {
             // Only a read of values the request traces to binds: each one the person named, now or in an earlier
             // message, or one bound to it already. A read that also reaches a value the request doesn't name (one
             // an open request allows, say) binds nothing: what it brought back could belong to that value.
+            // Build order step 113: what it brought back traces to the same typed values the read did.
             DoorKinds kinds = kindsFor(tenant, r.envelope());
             TaskSpec spec = r.envelope().task();
+            boolean fallback = spec.capture() != null && spec.capture().method() == CaptureMethod.FALLBACK;
             Map<String, String> named = named(spec, kinds);
-            Set<String> earlier = earlierKeys(spec, kinds);
-            Bindings.View already = null;
-            Set<String> via = new LinkedHashSet<>();
-            for (Map.Entry<String, String> e : called(label.targets(hop.arguments()), kinds).entrySet()) {
-                String k = e.getKey();
-                boolean traces = e.getValue() != null && (named.containsKey(k) || earlier.contains(k));
-                if (!traces && e.getValue() != null) {
-                    already = already != null ? already : b.view(tenant, r.taskId());
-                    traces = already.bound(DoorKinds.TARGET, k);
-                }
-                if (!traces) {
-                    return;
-                }
-                via.add(k);
+            Map<String, String> called = called(label.targets(hop.arguments()), kinds);
+            ValueTraces traces = ValueTraces.of(called, named, ValueTraces.Earlier.of(fallback ? null : spec, kinds),
+                    named.keySet().containsAll(called.keySet()) ? Bindings.View.NONE : b.view(tenant, r.taskId()),
+                    kinds, request -> earlierView(r.envelope(), request));
+            if (!traces.unnamed().isEmpty() || called.containsValue(null)) {
+                return;
             }
+            Map<String, Set<String>> via = new LinkedHashMap<>();
+            traces.traced().forEach((key, t) -> via.put(key, t.roots()));
             b.observe(tenant, r.taskId(), hop.serverName(), hop.originalName(), correlationId, label,
                     hop.arguments(), outputSchema, structured, kinds, via);
         } catch (RuntimeException e) {
@@ -574,6 +570,14 @@ public class IntentFactsService {
         UUID id = envelope == null ? null : uuidOf(envelope.id());
         String tenant = envelope == null ? null : envelope.tenant(); // the request's own tenant, as checked
         return b == null || id == null || tenant == null ? Bindings.View.NONE : b.view(tenant, id);
+    }
+
+    /** Build order step 113: what the answers to an earlier request of the conversation brought back; none if unread. */
+    private Bindings.View earlierView(TaskEnvelope envelope, String request) {
+        Bindings b = bindings;
+        UUID id = uuidOf(request);
+        return b == null || id == null || envelope == null || envelope.tenant() == null ? Bindings.View.NONE
+                : b.view(envelope.tenant(), id);
     }
 
     /** Settles the step's reservation once; returns true when this step stopped its request (On only). */
@@ -958,6 +962,8 @@ public class IntentFactsService {
             // values, sealed into the next agent's token.
             hop.noteRetypes(reading.cardRetypes());
             hop.setHandedOut(reading.handedOut());
+            // Build order step 113: the values from earlier messages it uses, and the one its card asks to pick.
+            hop.noteEarlierUse(reading.earlierUse());
             // Build order step 98: what a read whose answer waits was about, as the request's kinds show it.
             hop.noteHeldValues(Boolean.TRUE.equals(facts.get(IntentFacts.ANSWER_HELD))
                     ? List.copyOf(reading.off().held().values()) : List.of());
@@ -990,7 +996,8 @@ public class IntentFactsService {
                         List<String> uncovered, List<String> notAllowed, List<String> outsideScope,
                         List<String> unasked, FreeText freeText, boolean handoverAsk,
                         MessageScanner.Retypes retypes, boolean byCard, MessageScanner.Retypes outside,
-                        Set<Integer> mayUse, HandedClaim.Value handedOut, boolean newRecipient) {
+                        Set<Integer> mayUse, HandedClaim.Value handedOut, boolean newRecipient,
+                        EarlierUse earlierUse) {
 
         /**
          * The values the person types again on the step's card (build order steps 87 and 90), in order: what a held
@@ -1037,9 +1044,11 @@ public class IntentFactsService {
         // encoded to check, makes it a handover that can't run; so does, in a request that changes something, an amount
         // of money the request doesn't allow (build order step 66). Values of the door's kinds the request doesn't have,
         // and amounts in a request that only reads, are recorded. Every such handover, the front door's first one too:
-        // an agent wrote it.
+        // an agent wrote it. What the person named or was shown earlier in the conversation counts as the request's here
+        // (build order step 113): that agent's own changes and sends with it are asked about, restated on their card.
         MessageScanner.Result carried = type == CapabilityType.SKILL && !unlabelled && effect == ToolEffect.HANDOVER
-                && !unmarked ? messageScanner.scan(hop.arguments(), kinds, requestValues(spec, envelope, kinds))
+                && !unmarked ? messageScanner.scan(hop.arguments(), kinds, fallback
+                ? requestValues(spec, envelope, kinds) : conversationValues(spec, envelope, kinds))
                 : MessageScanner.Result.NONE;
         // A handover that waits shows the person each value its message carries that the request lacks (every value,
         // for a step nobody reviewed), to type again; a message too large or too deeply encoded to check, or carrying
@@ -1052,27 +1061,33 @@ public class IntentFactsService {
         boolean handoverAsk = heldHandover && !handover;
         boolean sends = effect == ToolEffect.SEND || unknownTool;
         boolean changes = effect == ToolEffect.WRITE || unknownTool;
+        boolean replayChange = card != null && type == CapabilityType.TOOL && label != null && !broken
+                && (changes || sends);
+        // Build order step 113: what each value the step acts on traces to among what the person typed: in this
+        // message, on the approved card whose run caused the step, or in an earlier message of the conversation. A
+        // request that couldn't be read uses none from an earlier one.
+        ValueTraces traces = ValueTraces.of(called, replayChange ? withCard(named, called, card, kinds) : named,
+                ValueTraces.Earlier.of(fallback ? null : spec, kinds), bound, kinds,
+                request -> earlierView(envelope, request));
 
         // What the person ruled out (build order step 67) comes first: a step carrying a value the request leaves out,
         // or doing what a part asks not to be done, is refused whatever else holds, before an open request's room. A
-        // broken label's value checks can't be trusted, and a handover is otherwise refused whatever its values.
+        // broken label's value checks can't be trusted, and a handover is otherwise refused whatever its values. What
+        // came back through a value the person ruled out is ruled out with it (build order step 113).
         OffTask ruled = label != null && effect != null && !broken
-                ? ruledOut(effect, label, hop.arguments(), called, spec, words, kinds) : OffTask.ON;
+                ? ruledOut(effect, label, hop.arguments(), traces.about(), spec, words, kinds) : OffTask.ON;
         // Build order step 89: a reviewed tool's change or send caused by work the person approved on a card (the other
         // agent's own steps, after they approved work handed to it) may use, besides the request's values, the ones
         // they typed again on that card; a read uses only the request's. Every value it carries that the request
         // lacks must be one of those. When it carries one of them, it is the card's change or send: the card's yes
         // stands for the person's, it isn't asked about again, and the card allows one in all, taken when it is sent.
         // Any other change or send would need a yes no one can give now, so it is refused.
-        boolean replayChange = card != null && type == CapabilityType.TOOL && label != null && !broken
-                && (changes || sends);
         OffTask off = ruled.off() ? ruled
                 : effect == ToolEffect.READ && type == CapabilityType.TOOL && label != null && !broken
                 && directoryRead(hop, called, spec, envelope, kinds) ? OffTask.ON
                 : label != null && effect != null && !broken && !handover
-                ? offTask(effect, label, hop.arguments(), called, replayChange ? withCard(named, called, card, kinds)
-                : named, spec, envelope, fallback, words, kinds, answers, addLimit, replayChange ? card : null, bound)
-                : OffTask.ON;
+                ? offTask(effect, label, hop.arguments(), traces, named, spec, envelope, fallback, words, kinds, answers,
+                addLimit, replayChange ? card : null, bound) : OffTask.ON;
         MessageScanner.Retypes own = replayChange && !off.off() ? messageScanner.retypes(hop.arguments(), kinds,
                 requestValues(spec, envelope, kinds)) : MessageScanner.Retypes.NONE;
         if (replayChange && !off.off() && !onCard(own, card)) {
@@ -1094,7 +1109,11 @@ public class IntentFactsService {
         Set<Integer> mayUse = handedIn == null ? null
                 : handedIn.of() == handable.size() ? Set.copyOf(handedIn.ids()) : Set.of();
         if (mayUse != null && !off.off() && !byCard && !handover && (changes || sends || unknownSkill)) {
-            off = narrowed(mayUse, uses(hop, label, broken, sends, called, handable, envelope, kinds), words);
+            // Work that carried the step's values changes nothing else about them: one from an earlier message, one a
+            // read brought back or a new value the request doesn't give is still said on the card (step 113).
+            OffTask past = narrowed(mayUse, uses(hop, label, broken, sends, traces, handable, mayUse, envelope, kinds,
+                    bound, named.keySet()), words);
+            off = past.off() ? past : off;
         }
         // Build order step 90: once the request has read outside content, a reviewed change or send has every value it
         // passes on that the request lacks typed again on its card, not only how many or who gets it: outside content
@@ -1104,7 +1123,16 @@ public class IntentFactsService {
         boolean outsideAsks = outsideRead && label != null && !broken && type == CapabilityType.TOOL
                 && (changes || sends) && !byCard && !off.off();
         MessageScanner.Retypes outside = outsideAsks ? messageScanner.retypes(outsideInputs(label, hop.arguments()),
-                kinds, outsideHave(spec, envelope, kinds, bound)) : MessageScanner.Retypes.NONE;
+                kinds, outsideHave(spec, envelope, kinds, bound, named.keySet())) : MessageScanner.Retypes.NONE;
+        if (outsideAsks && kinds.of(DoorKinds.TARGET).isPresent()) {
+            // Build order step 113: a value this message only points at is one outside content could have chosen between,
+            // so it is confirmed too, also when it is of a kind no scan tells from ordinary words.
+            for (Map.Entry<String, ValueTraces.Trace> e : traces.traced().entrySet()) {
+                if (e.getValue().earlier()) {
+                    outside = outside.with(MessageScanner.retypeOf(kinds.of(DoorKinds.TARGET).get(), e.getKey()));
+                }
+            }
+        }
         if (outsideAsks && !outside.typable()) {
             off = OffTask.off(words.reason(ReasonCode.OUTSIDE_CANT_RETYPE));
             outside = MessageScanner.Retypes.NONE; // a refused step asks for nothing to be typed
@@ -1130,7 +1158,7 @@ public class IntentFactsService {
                 : MessageScanner.Retypes.NONE;
         boolean unlabelledValue = unknownTool && scan.flagged()
                 && (scan.overLimit() || !passed.typable() || passed.values().isEmpty());
-        Clause.Mood mood = mood(changes, sends, unlabelled, label, hop.arguments(), called, spec, kinds);
+        Clause.Mood mood = mood(changes, sends, unlabelled, label, hop.arguments(), traces.about(), spec, kinds);
         // Build order step 74: a value the person confirms on the card that they didn't type, in a message with pasted
         // text in it. A broken label's values can't be told, and an unreviewed tool's card has no value to type.
         boolean pastedValue = label != null && !broken && pastedValue(effect, label, hop.arguments(), spec, envelope,
@@ -1183,17 +1211,33 @@ public class IntentFactsService {
                 && sentTo(label, hop.arguments(), envelope, kinds) != null;
         // Build order step 91: a reviewed send the request asked for, to one recipient it didn't name, asks the person,
         // who types the recipient again on its card, instead of being refused, as a bank confirms a new payee.
+        // Build order step 113: except someone their earlier sends went to, when their message doesn't say who: the
+        // card restates who, or asks them to pick.
         boolean newRecipient = effect == ToolEffect.SEND && type == CapabilityType.TOOL && label != null && !broken
                 && !fallback && !byCard && !off.off() && spec.sendAsked() && label.recipientArg() != null
                 && !recipientNamed(label, hop.arguments(), spec, envelope, kinds)
-                && !recipientBound(label, hop.arguments(), envelope, kinds, bound);
+                && !recipientBound(label, hop.arguments(), envelope, kinds, bound, named.keySet())
+                && !recipientEarlier(label, hop.arguments(), spec, envelope, kinds, card);
+        // Build order step 113: what the step uses from earlier messages, for its card. After outside content, or when
+        // the message had pasted text, who it goes to is typed again anyway, so the card doesn't ask them to pick. A
+        // value the person picks isn't typed again too: they say which they mean without seeing which the step uses.
+        EarlierUses.Found earlier = type == CapabilityType.TOOL && label != null && !broken && (changes || sends)
+                && !off.off() && off.earlier()
+                ? EarlierUses.of(spec, traces, effect == ToolEffect.SEND && label.recipientArg() != null
+                && recipientEarlier(label, hop.arguments(), spec, envelope, kinds, card)
+                ? sentTo(label, hop.arguments(), envelope, kinds) : null, excluded(spec, kinds).keySet(), kinds,
+                !outsideAsks && !pastedValue) : EarlierUses.Found.NONE;
+        if (earlier.settles() != null) {
+            outside = outside.without(kinds.of(DoorKinds.TARGET).map(t -> MessageScanner.KIND_PREFIX + t.key())
+                    .orElse(null), earlier.settles());
+        }
         return new Reading(broken, unlabelled, toolChanged, effect, unknownTool, unmarked, handover, off,
                 sends && !spec.sendAsked() && !unreadSend, changes && spec.mode() == TaskMode.READ && !byCard,
                 changes && spec.mode() == TaskMode.WRITE && !byCard, sends && !byCard, scan, unlabelledValue,
                 loopKey(hop, chain, label, inputSchema, envelope, kinds),
                 readByKind || unlabelled || label.outsideContent(), carried, mood, pastedValue, uncovered,
                 notAllowed, outsideScope, unasked, freeText, handoverAsk, heldHandover ? handed : passed, byCard,
-                outside, mayUse, handedOut, newRecipient);
+                outside, mayUse, handedOut, newRecipient, earlier.use());
     }
 
     /**
@@ -1286,17 +1330,17 @@ public class IntentFactsService {
      * value typed again on the card. A way and a count are never typed on a card, so a change going another way, or by
      * another count, than the request asks for is refused.
      */
-    private OffTask cardFits(ToolLabel label, Map<String, Object> args, Map<String, String> mine, TaskSpec spec,
+    private OffTask cardFits(ToolLabel label, Map<String, Object> args, ValueTraces traces, TaskSpec spec,
                              Wording words, DoorKinds kinds, HoldService.ApprovedCard card, OffTask fits) {
         List<Clause> parts = new ArrayList<>();
         for (Clause part : doParts(spec, Clause.Effect.CHANGE)) {
-            if (holds(part, mine, kinds)) {
+            if (traces.heldBy(part, kinds)) {
                 parts.add(part);
             }
         }
         parts.add(null); // no part of the request: the card's values alone
         for (Clause part : parts) {
-            if (fitsWithCard(part, label, args, mine, kinds, card)) {
+            if (fitsWithCard(part, label, args, traces, kinds, card)) {
                 return fits;
             }
         }
@@ -1304,7 +1348,7 @@ public class IntentFactsService {
     }
 
     /** Build order step 89: whether a change fits one part of the request (null for none) together with the card. */
-    private boolean fitsWithCard(Clause part, ToolLabel label, Map<String, Object> args, Map<String, String> mine,
+    private boolean fitsWithCard(Clause part, ToolLabel label, Map<String, Object> args, ValueTraces traces,
                                  DoorKinds kinds, HoldService.ApprovedCard card) {
         if (label.sideArg() != null && args.get(label.sideArg()) != null) {
             String want = part != null && part.direction() != null ? part.direction().value() : null;
@@ -1330,11 +1374,11 @@ public class IntentFactsService {
                 continue;
             }
             Optional<String> given = ToolLabel.plainValue(args, input);
-            if (part == null || mine.isEmpty() || given.isEmpty()) {
+            if (part == null || traces.traced().isEmpty() || given.isEmpty()) {
                 return false;
             }
-            for (String key : mine.keySet()) {
-                Clause.NewValue asked = newValueFor(part, key, kinds);
+            for (String key : traces.traced().keySet()) {
+                Clause.NewValue asked = newValueFor(part, key, traces.of(key), kinds);
                 if (asked == null || !kinds.same(DoorKinds.NEW_VALUE, asked.value(), given.get())) {
                     return false;
                 }
@@ -1532,6 +1576,18 @@ public class IntentFactsService {
                 spec.mode() == TaskMode.WRITE);
     }
 
+    /**
+     * What a request and its conversation hold, for a message handed to an agent that acts only through the gateway
+     * (build order step 113): the request's own values, and those its person named, was shown or sent to earlier.
+     */
+    private static MessageScanner.RequestValues conversationValues(TaskSpec spec, TaskEnvelope envelope,
+                                                                   DoorKinds kinds) {
+        MessageScanner.RequestValues own = requestValues(spec, envelope, kinds);
+        List<String> values = new ArrayList<>(own.values());
+        spec.earlierValues().forEach(e -> values.add(e.value()));
+        return new MessageScanner.RequestValues(values, own.recipient(), own.ownEmail(), own.ceilings(), own.changes());
+    }
+
     // ── Each hop narrowed, and outside content (build order step 90) ─────────────────────────────────────────
 
     /** The request's values that work handed on may carry, in the order both sides of a handover work out alike. */
@@ -1564,27 +1620,50 @@ public class IntentFactsService {
     /**
      * The places in the request's list of the values a change or a send uses: a reviewed tool's targets and who it
      * sends to (unless that is the person themself); for a step nobody reviewed, or a message for another agent, every
-     * value of the request its inputs name. -1 stands for a value the work can't carry; null when the inputs hold too
-     * much to tell.
+     * value of the request its inputs name. A value that belongs to one the work carried goes with it (build order
+     * step 113): work handed on for an order covers its payment. -1 stands for a value the work can't carry; null when
+     * the inputs hold too much to tell.
+     *
+     * @param typed the keys of the values this message names
      */
-    private static Set<Integer> uses(Hop hop, ToolLabel label, boolean broken, boolean sends,
-                                     Map<String, String> called, List<HandedValues.Value> handable,
-                                     TaskEnvelope envelope, DoorKinds kinds) {
+    private static Set<Integer> uses(Hop hop, ToolLabel label, boolean broken, boolean sends, ValueTraces traces,
+                                     List<HandedValues.Value> handable, Set<Integer> mayUse, TaskEnvelope envelope,
+                                     DoorKinds kinds, Bindings.View bound, Set<String> typed) {
         if (label == null || broken || hop.capabilityType() != CapabilityType.TOOL) {
             return HandedValues.named(hop.arguments(), handable);
         }
         Set<Integer> out = new TreeSet<>();
-        for (String key : called.keySet()) {
-            out.add(HandedValues.place(handable, HandedValues.targetKey(key)));
+        for (String key : traces.called().keySet()) {
+            out.add(carriedPlace(handable, mayUse, HandedValues.targetKey(key), traces.of(key)));
         }
         if (sends && label.recipientArg() != null) {
             String to = resolveRecipient(label.recipient(hop.arguments()).orElse(null), envelope, kinds);
             String own = ownEmail(envelope);
             if (to != null && (own == null || own.isBlank() || !kinds.same(DoorKinds.RECIPIENT, to, own))) {
-                out.add(HandedValues.place(handable, HandedValues.recipientKey(to)));
+                out.add(carriedPlace(handable, mayUse, HandedValues.recipientKey(to),
+                        bound.roots(DoorKinds.RECIPIENT, kinds.key(DoorKinds.RECIPIENT, to), typed)));
             }
         }
         return out;
+    }
+
+    /**
+     * Build order step 113: the place of a value a step uses in the request's list: its own when the work carried it,
+     * else that of a value it belongs to that the work carried, else its own.
+     */
+    private static int carriedPlace(List<HandedValues.Value> handable, Set<Integer> mayUse, String key,
+                                    Set<String> of) {
+        int own = HandedValues.place(handable, key);
+        if (mayUse.contains(own)) {
+            return own;
+        }
+        for (String its : of) {
+            int at = HandedValues.place(handable, HandedValues.targetKey(its));
+            if (mayUse.contains(at)) {
+                return at;
+            }
+        }
+        return own;
     }
 
     /**
@@ -1606,16 +1685,19 @@ public class IntentFactsService {
 
     /**
      * What the request holds, for the values typed again once it has read outside content: its values, and each asked
-     * part's new values, group, date and recipients. A value named only in an earlier message isn't one of them.
+     * part's new values, group, date and recipients. A value named only in an earlier message isn't one of them, nor is
+     * one that came back only through such a value (build order step 113).
+     *
+     * @param typed the keys of the values this message names
      */
     private static MessageScanner.RequestValues outsideHave(TaskSpec spec, TaskEnvelope envelope, DoorKinds kinds,
-                                                            Bindings.View bound) {
+                                                            Bindings.View bound, Set<String> typed) {
         MessageScanner.RequestValues base = requestValues(spec, envelope, kinds);
         List<String> values = new ArrayList<>(base.values());
         // Build order step 97: a value bound to the request came back in a field the system writes, not in the outside
         // content the request read, so it isn't typed again.
-        values.addAll(bound.boundShown(DoorKinds.TARGET));
-        values.addAll(bound.boundShown(DoorKinds.RECIPIENT));
+        bound.rooted(DoorKinds.TARGET, typed).forEach(v -> values.add(v.shown()));
+        bound.rooted(DoorKinds.RECIPIENT, typed).forEach(v -> values.add(v.shown()));
         for (Clause c : spec.clauses() == null ? List.<Clause>of() : spec.clauses()) {
             if (c == null || !c.asked()) {
                 continue;
@@ -1794,8 +1876,8 @@ public class IntentFactsService {
                    int bound, Map<String, String> held) {
         static final OffTask ON = new OffTask(false, null, Map.of(), false);
         /**
-         * Build order step 75: on task with values the person named only in an earlier message of the conversation,
-         * which a card restates before the step runs.
+         * Build order step 75: on task with values the person named only in an earlier message of the conversation:
+         * a read runs with them, and a change's or a send's card restates them before it runs.
          */
         static final OffTask EARLIER = new OffTask(false, null, Map.of(), true);
 
@@ -1881,55 +1963,24 @@ public class IntentFactsService {
     }
 
     /**
-     * Build order step 75: the keys, in the door's kind for what a request is about, of the values the person named only
-     * in their earlier messages of the conversation; a value the kind no longer reads has none.
+     * What a step's values make of it. Build order step 97: a value a read of the request bound to it, from a field the
+     * system writes, is the request's own for every step: what a change acts on, a read reaches or a send is about.
+     * Build order step 113: a value known only from an earlier message of the conversation is a read's as well; a
+     * change or a send uses one only where this message leaves open what it is about, and always asks the person, whose
+     * card restates it.
+     *
+     * @param traces what each of the step's values traces to among what the person typed
+     * @param named  the values this message names
+     * @param card   the approved card whose run caused this step, for a change or a send (build order step 89); null
+     *               otherwise
      */
-    static Set<String> earlierKeys(TaskSpec spec, DoorKinds kinds) {
-        if (spec == null || spec.earlierValues().isEmpty()) {
-            return Set.of();
-        }
-        Set<String> out = new HashSet<>();
-        for (EarlierValue e : spec.earlierValues()) {
-            String key = kinds.key(DoorKinds.TARGET, e.value());
-            if (key != null) {
-                out.add(key);
-            }
-        }
-        return out;
-    }
-
-    /**
-     * @param card the approved card whose run caused this step, for a change or a send (build order step 89); null
-     *             otherwise
-     */
-    private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, Map<String, String> called,
+    private OffTask offTask(ToolEffect effect, ToolLabel label, Map<String, Object> args, ValueTraces traces,
                             Map<String, String> named, TaskSpec spec, TaskEnvelope envelope, boolean fallback,
                             Wording words, DoorKinds kinds, AddAnswers answers, int addLimit,
                             HoldService.ApprovedCard card, Bindings.View bound) {
-        Map<String, String> unnamed = new LinkedHashMap<>(called);
-        unnamed.keySet().removeAll(named.keySet());
-        // Build order step 97: a value a read of the request bound to it, from a field the system writes, is the
-        // request's own for every step: what a change acts on, a read reaches or a send is about. Only the person's
-        // words say what they named.
-        Map<String, String> traced = named;
-        Set<String> boundHere = new LinkedHashSet<>();
-        for (Map.Entry<String, String> e : unnamed.entrySet()) {
-            if (e.getValue() != null && bound.bound(DoorKinds.TARGET, e.getKey())) {
-                boundHere.add(e.getKey());
-            }
-        }
-        if (!boundHere.isEmpty()) {
-            unnamed.keySet().removeAll(boundHere);
-            traced = new LinkedHashMap<>(named);
-            for (String k : boundHere) {
-                traced.put(k, called.get(k));
-            }
-        }
-        // Build order step 75: values the person named only in an earlier message of the conversation. A change or a
-        // send may use them as context, never silently: the step goes on to every other check, and a change or a send
-        // always asks the person, whose card restates them. A request that couldn't be read uses none.
-        Set<String> earlierKeys = earlierKeys(spec, kinds);
-        boolean fromEarlier = !fallback && !unnamed.isEmpty() && earlierKeys.containsAll(unnamed.keySet());
+        Map<String, String> called = traces.called();
+        Map<String, String> unnamed = traces.unnamed();
+        OffTask on = (traces.anyEarlier() ? OffTask.EARLIER : OffTask.ON).withBound(traces.bound().size());
         switch (effect) {
             case READ -> {
                 if (called.isEmpty()) {
@@ -1941,7 +1992,7 @@ public class IntentFactsService {
                             : wideRead(spec, words, kinds, answers, addLimit);
                 }
                 if (unnamed.isEmpty()) {
-                    return OffTask.ON.withBound(boundHere.size());
+                    return on;
                 }
                 if (unnamed.containsValue(null)) {
                     // Only a value of the door's kind for what a request is about can be shown to the person and added
@@ -1953,7 +2004,7 @@ public class IntentFactsService {
                 // answer waits for the person unless what the system wrote in it ties it to the request.
                 Map<String, String> held = heldValues(unnamed, answers, bound, fallback);
                 if (!held.isEmpty()) {
-                    return OffTask.ON.withBound(boundHere.size()).withHeld(held);
+                    return on.withHeld(held);
                 }
                 // Build order step 69: a value the person added counts as named for the request's reads; the rest are
                 // offered to them to add, in any request, within the most values one request may ask to add.
@@ -1969,16 +2020,12 @@ public class IntentFactsService {
                     }
                 }
                 if (toAdd.isEmpty()) {
-                    return OffTask.ON;
+                    return on;
                 }
                 if (fresh > 0 && answers.askedCount() + fresh > addLimit) {
                     return OffTask.off(openLimitReason(addLimit, words));
                 }
-                boolean anyEarlier = false;
-                for (String key : toAdd.keySet()) {
-                    anyEarlier |= earlierKeys.contains(key);
-                }
-                return OffTask.add(toAdd, anyEarlier);
+                return OffTask.add(toAdd, traces.anyEarlier());
             }
             case WRITE -> {
                 if (fallback) {
@@ -1988,17 +2035,17 @@ public class IntentFactsService {
                 if (called.isEmpty()) {
                     return OffTask.off(words.reason(ReasonCode.CHANGE_NAMES_NOTHING));
                 }
-                if (!unnamed.isEmpty() && !fromEarlier) {
-                    return OffTask.off(unnamedReason(effect, unnamed, named, words, bound));
+                Reason notOurs = notOurs(effect, traces, named, spec, words, kinds, bound);
+                if (notOurs != null) {
+                    return OffTask.off(notOurs);
                 }
                 // Build order step 84: the change must fit one part of the request, its targets, way, size and new
                 // value all from that part. Build order step 89: or, caused by an approved card's run, the card.
-                OffTask fits = fromEarlier ? OffTask.EARLIER : OffTask.ON;
-                OffTask out = card != null ? cardFits(label, args, mine(called, traced), spec, words, kinds, card, fits)
-                        : changeFits(label, args, mine(called, traced), spec, words, kinds, fits);
+                OffTask out = card != null ? cardFits(label, args, traces, spec, words, kinds, card, on)
+                        : changeFits(label, args, traces, named, spec, words, kinds, on);
                 // Build order step 97: a change on a bound value agrees with its record as the system wrote it.
-                Reason record = out.off() ? null : boundRecordsFit(label, args, boundHere, called, bound, kinds, words);
-                return record != null ? OffTask.off(record) : out.withBound(boundHere.size());
+                Reason record = out.off() ? null : boundRecordsFit(label, args, traces, kinds, words);
+                return record != null ? OffTask.off(record) : out;
             }
             case SEND -> {
                 if (label.recipientArg() == null) {
@@ -2006,11 +2053,9 @@ public class IntentFactsService {
                     if (called.isEmpty()) {
                         return OffTask.off(words.reason(ReasonCode.SEND_NAMES_NOTHING));
                     }
-                    if (!unnamed.isEmpty() && !fromEarlier) {
-                        return OffTask.off(unnamedReason(effect, unnamed, named, words, bound));
-                    }
-                    return audienceFits(label, args, mine(called, traced), spec, words, kinds,
-                            fromEarlier ? OffTask.EARLIER : OffTask.ON).withBound(boundHere.size());
+                    Reason notOurs = notOurs(effect, traces, named, spec, words, kinds, bound);
+                    return notOurs != null ? OffTask.off(notOurs)
+                            : audienceFits(label, args, traces, named, spec, words, kinds, on);
                 }
                 if (notOnePlainValue(args, label.recipientArg())) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_ONE));
@@ -2019,23 +2064,40 @@ public class IntentFactsService {
                 // on the card (see reading()), when the request asked for a send or the reader couldn't read it. The
                 // run an approved card caused can't ask again, so there it is refused, and so is a send to no one the
                 // gateway can tell ("me" with no address for the person, say), which couldn't be typed again.
-                // Build order step 97: or one a read of the request bound to it, from a field the system writes.
+                // Build order step 97: or one a read of the request bound to it, from a field the system writes. Build
+                // order step 113: or, when the message doesn't say who, someone an earlier send went to.
                 boolean mayAsk = card == null && (spec.sendAsked() || readerFailed(spec));
-                boolean toBound = recipientBound(label, args, envelope, kinds, bound);
-                if (!recipientNamed(label, args, spec, envelope, kinds) && !toBound
+                boolean toBound = recipientBound(label, args, envelope, kinds, bound, named.keySet());
+                boolean toEarlier = !fallback && recipientEarlier(label, args, spec, envelope, kinds, card);
+                if (!recipientNamed(label, args, spec, envelope, kinds) && !toBound && !toEarlier
                         && (!mayAsk || sentTo(label, args, envelope, kinds) == null)) {
                     return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
                 }
-                if (!unnamed.isEmpty()) {
-                    return fromEarlier ? OffTask.EARLIER
-                            : OffTask.off(unnamedReason(effect, unnamed, named, words, bound));
+                Reason notOurs = notOurs(effect, traces, named, spec, words, kinds, bound);
+                if (notOurs != null) {
+                    return OffTask.off(notOurs);
                 }
-                return OffTask.ON.withBound(boundHere.size() + (toBound ? 1 : 0));
+                return (toEarlier ? OffTask.EARLIER : on).withBound(traces.bound().size() + (toBound ? 1 : 0));
             }
             default -> {
                 return OffTask.ON;
             }
         }
+    }
+
+    /**
+     * Why a change or a send isn't about what the request is about (null when it is): a value of its own traces to
+     * nothing the person typed, or only to an earlier message that this one doesn't leave open (build order step 113):
+     * "cancel BA117" never cancels the booking asked about before.
+     */
+    private Reason notOurs(ToolEffect effect, ValueTraces traces, Map<String, String> named, TaskSpec spec,
+                           Wording words, DoorKinds kinds, Bindings.View bound) {
+        Map<String, String> unnamed = traces.unnamed();
+        if (!unnamed.isEmpty()) {
+            return unnamedReason(effect, unnamed, named, words, bound);
+        }
+        return traces.leftOpen(spec, named.keySet(), kinds) ? null
+                : unnamedReason(effect, traces.carried(), named, words, bound);
     }
 
     /**
@@ -2073,16 +2135,6 @@ public class IntentFactsService {
         return false;
     }
 
-    /**
-     * The step's values that the request names (build order step 84), by key with how the door's kind shows each, in
-     * the step's order.
-     */
-    static Map<String, String> mine(Map<String, String> called, Map<String, String> named) {
-        Map<String, String> out = new LinkedHashMap<>(called);
-        out.keySet().retainAll(named.keySet());
-        return out;
-    }
-
     /** The parts of a request asked to be done, asked on a condition or only asked about, that have this effect. */
     private static List<Clause> doParts(TaskSpec spec, Clause.Effect effect) {
         List<Clause> out = new ArrayList<>();
@@ -2097,25 +2149,6 @@ public class IntentFactsService {
         return out;
     }
 
-    /**
-     * Build order step 84: whether a part holds every value a step names: a part naming no value holds any; otherwise
-     * each of the step's values is one of the part's, by key. A value of the part the door's kind no longer reads
-     * matches nothing.
-     */
-    static boolean holds(Clause part, Map<String, String> mine, DoorKinds kinds) {
-        if (part.targets() == null || part.targets().isEmpty()) {
-            return true;
-        }
-        Set<String> keys = new LinkedHashSet<>();
-        for (TaskTarget t : part.targets()) {
-            String key = t != null && t.value() != null ? kinds.key(DoorKinds.TARGET, t.value()) : null;
-            if (key != null) {
-                keys.add(key);
-            }
-        }
-        return keys.containsAll(mine.keySet());
-    }
-
     /** One part's verdict on a change: why it differs (null when it fits), and the inputs it gives no value for. */
     private record PartFit(Reason why, List<String> unasked) {
     }
@@ -2125,11 +2158,12 @@ public class IntentFactsService {
      * or only asked about (how it was asked decides later whether the person is asked first) that holds every value the
      * step names, and whose way, size and new value for each of them are the step's. A part that fits outright wins
      * over one that gives no new value for the step, which the person confirms. With no part holding the step's values
-     * together it is refused; with each part that does differing, the first one says why. A request that asks for no
-     * change, only asks about one, is judged by its other checks, as a read.
+     * together it is refused, saying which of them no part covers; with each part that does differing, the first one
+     * says why. A request that asks for no change, only asks about one, is judged by its other checks, as a read.
      */
-    static OffTask changeFits(ToolLabel label, Map<String, Object> args, Map<String, String> mine, TaskSpec spec,
-                              Wording words, DoorKinds kinds, OffTask fits) {
+    private static OffTask changeFits(ToolLabel label, Map<String, Object> args, ValueTraces traces,
+                                      Map<String, String> named, TaskSpec spec, Wording words, DoorKinds kinds,
+                                      OffTask fits) {
         List<Clause> parts = doParts(spec, Clause.Effect.CHANGE);
         if (parts.stream().noneMatch(Clause::asked)) {
             return fits; // a request that only asks about a change is a read: whether it asks first is decided later
@@ -2138,11 +2172,11 @@ public class IntentFactsService {
         Reason first = null;
         boolean anyHolds = false;
         for (Clause part : parts) {
-            if (!holds(part, mine, kinds)) {
+            if (!traces.heldBy(part, kinds)) {
                 continue;
             }
             anyHolds = true;
-            PartFit f = changeFitsPart(part, label, args, mine, words, kinds);
+            PartFit f = changeFitsPart(part, label, args, traces, words, kinds);
             if (f.why() == null && f.unasked().isEmpty()) {
                 return fits;
             }
@@ -2157,14 +2191,27 @@ public class IntentFactsService {
             return fits.withUnasked(asking.unasked());
         }
         if (!anyHolds) {
-            return OffTask.off(words.reason(ReasonCode.PARTS_DIFFER, fills("found", listed(mine, words))));
+            return OffTask.off(notTogether(traces, parts, named, words, kinds, ReasonCode.CHANGE_NOT_NAMED,
+                    ReasonCode.PARTS_DIFFER));
         }
         return OffTask.off(first);
     }
 
+    /**
+     * Why no part of the request holds a step's values together: some of them are in none (build order step 113: a
+     * payment that came back for another order than the one named, say), or each is in a different one.
+     */
+    private static Reason notTogether(ValueTraces traces, List<Clause> parts, Map<String, String> named, Wording words,
+                                      DoorKinds kinds, ReasonCode notNamed, ReasonCode apart) {
+        Map<String, String> none = traces.coveredByNone(parts, kinds);
+        return none.isEmpty() ? words.reason(apart, fills("found", listed(traces.mine(), words)))
+                : words.reason(notNamed, fills("tried", listed(none, words), "named",
+                named.isEmpty() ? words.text(WordingKey.NAMED_NONE) : listed(named, words)));
+    }
+
     /** Whether a change fits this one part: its way, its size, and the value it sets for each of the step's values. */
     private static PartFit changeFitsPart(Clause part, ToolLabel label, Map<String, Object> args,
-                                          Map<String, String> mine, Wording words, DoorKinds kinds) {
+                                          ValueTraces traces, Wording words, DoorKinds kinds) {
         if (part.direction() != null && part.direction().value() != null && label.sideArg() != null) {
             String want = part.direction().value();
             if (notOnePlainValue(args, label.sideArg())) {
@@ -2196,9 +2243,9 @@ public class IntentFactsService {
                 continue; // left out: the step sets nothing there
             }
             Optional<String> given = ToolLabel.plainValue(args, input);
-            boolean each = !mine.isEmpty();
-            for (String key : mine.keySet()) {
-                Clause.NewValue asked = newValueFor(part, key, kinds);
+            boolean each = !traces.traced().isEmpty();
+            for (String key : traces.traced().keySet()) {
+                Clause.NewValue asked = newValueFor(part, key, traces.of(key), kinds);
                 if (asked == null) {
                     each = false;
                     continue;
@@ -2220,18 +2267,26 @@ public class IntentFactsService {
         return new PartFit(null, List.copyOf(unasked));
     }
 
-    /** The new value a part asks for the value with this key, or null when it asks for none. */
-    private static Clause.NewValue newValueFor(Clause part, String key, DoorKinds kinds) {
+    /**
+     * The new value a part asks for the value with this key, or for one it belongs to (build order step 113); null when
+     * it asks for none.
+     */
+    private static Clause.NewValue newValueFor(Clause part, String key, Set<String> its, DoorKinds kinds) {
         if (part.newValues() == null) {
             return null;
         }
+        Clause.NewValue through = null;
         for (Clause.NewValue v : part.newValues()) {
-            if (v != null && v.target() != null && v.value() != null
-                    && key.equals(kinds.key(DoorKinds.TARGET, v.target()))) {
+            String of = v == null || v.target() == null || v.value() == null ? null
+                    : kinds.key(DoorKinds.TARGET, v.target());
+            if (key.equals(of)) {
                 return v;
             }
+            if (through == null && of != null && its.contains(of)) {
+                through = v;
+            }
         }
-        return null;
+        return through;
     }
 
     /**
@@ -2241,8 +2296,9 @@ public class IntentFactsService {
      * refused, and so it is when the parts that do name no group, or another one. A request that asks for no send at
      * all is left to the rule for a send nobody asked for.
      */
-    static OffTask audienceFits(ToolLabel label, Map<String, Object> args, Map<String, String> mine, TaskSpec spec,
-                                Wording words, DoorKinds kinds, OffTask fits) {
+    private static OffTask audienceFits(ToolLabel label, Map<String, Object> args, ValueTraces traces,
+                                        Map<String, String> named, TaskSpec spec, Wording words, DoorKinds kinds,
+                                        OffTask fits) {
         List<String> inputs = label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.AUDIENCE);
         if (inputs.isEmpty()) {
             return OffTask.off(words.reason(ReasonCode.RECIPIENT_NOT_NAMED));
@@ -2263,7 +2319,7 @@ public class IntentFactsService {
         Clause differs = null;
         boolean anyHolds = false;
         for (Clause part : parts) {
-            if (!holds(part, mine, kinds)) {
+            if (!traces.heldBy(part, kinds)) {
                 continue;
             }
             anyHolds = true;
@@ -2282,7 +2338,8 @@ public class IntentFactsService {
             }
         }
         if (!anyHolds) {
-            return OffTask.off(words.reason(ReasonCode.SEND_PARTS_DIFFER, fills("found", listed(mine, words))));
+            return OffTask.off(notTogether(traces, parts, named, words, kinds, ReasonCode.SEND_NOT_NAMED,
+                    ReasonCode.SEND_PARTS_DIFFER));
         }
         if (differs != null) {
             return OffTask.off(words.reason(ReasonCode.AUDIENCE_DIFFERS,
@@ -2995,23 +3052,35 @@ public class IntentFactsService {
     }
 
     /**
-     * One of the words the door's recipient kind has for the person themself ("me") is the task's owner; any other
-     * value is taken as written. Null when unknown. Two recipients are then the same as the recipient kind compares
-     * them: an email address in plain characters, ignoring case, so a look-alike address (a dotless "ı" for an "i")
-     * is a different one (build order step 61).
+     * Build order step 97: whether a send's one recipient is bound to the request, from a field the system writes. Build
+     * order step 113: through a value this message names; one that came back only through an earlier message's value is
+     * typed again.
+     *
+     * @param typed the keys of the values this message names
      */
-    /**
-     * Build order step 91: whether a send goes to the recipient its request named, compared by the door's kind for who
-     * is told ("me" being the request's owner). False when the request named none.
-     */
-    /** Build order step 97: whether a send's one recipient is bound to the request, from a field the system writes. */
     private static boolean recipientBound(ToolLabel label, Map<String, Object> args, TaskEnvelope envelope,
-                                          DoorKinds kinds, Bindings.View bound) {
+                                          DoorKinds kinds, Bindings.View bound, Set<String> typed) {
         if (label.recipientArg() == null || notOnePlainValue(args, label.recipientArg())) {
             return false;
         }
         String to = sentTo(label, args, envelope, kinds);
-        return to != null && bound.bound(DoorKinds.RECIPIENT, kinds.key(DoorKinds.RECIPIENT, to));
+        return to != null && !bound.roots(DoorKinds.RECIPIENT, kinds.key(DoorKinds.RECIPIENT, to), typed).isEmpty();
+    }
+
+    /**
+     * Build order step 113: whether a send goes to someone the person's earlier sends in the conversation went to, when
+     * their message asks to send something but names no one: its card restates who, or asks them to pick. The run an
+     * approved card caused can't ask again, so there it doesn't count.
+     */
+    private static boolean recipientEarlier(ToolLabel label, Map<String, Object> args, TaskSpec spec,
+                                            TaskEnvelope envelope, DoorKinds kinds, HoldService.ApprovedCard card) {
+        if (card != null || label.recipientArg() == null || !spec.sendAsked() || spec.recipient() != null
+                || notOnePlainValue(args, label.recipientArg())) {
+            return false;
+        }
+        String to = sentTo(label, args, envelope, kinds);
+        return to != null && spec.earlierRecipients().stream()
+                .anyMatch(e -> kinds.same(DoorKinds.RECIPIENT, e.value(), to));
     }
 
     /** An amount as compared: what it is counted in (a currency, or a kind of the door) and how much. */
@@ -3275,11 +3344,14 @@ public class IntentFactsService {
      * Build order step 97: whether a change on values bound to the request agrees with each one's record as the system
      * wrote it: each amount of money the change moves is in a unit of the record's amounts (their currency) and at most
      * the smallest of them. A record with no amount the system writes limits nothing here; an amount that can't be read
-     * against one is refused. Null when it agrees, else why not.
+     * against one is refused. Null when it agrees, else why not. Build order step 113: with every record the value came
+     * back in, whichever read found it first; one an earlier message's answer brought back is held to its records in
+     * that answer; when they can't be read any more, no amount moves on it.
      */
-    private Reason boundRecordsFit(ToolLabel label, Map<String, Object> args, Set<String> boundHere,
-                                   Map<String, String> called, Bindings.View bound, DoorKinds kinds, Wording words) {
-        if (boundHere.isEmpty() || args == null) {
+    private Reason boundRecordsFit(ToolLabel label, Map<String, Object> args, ValueTraces traces, DoorKinds kinds,
+                                   Wording words) {
+        if (args == null || traces.traced().values().stream()
+                .allMatch(t -> t.records() != null && t.records().stream().allMatch(Map::isEmpty))) {
             return null;
         }
         // The inputs that move money: those the label says are an amount, and a size or unnamed input named for money
@@ -3291,39 +3363,55 @@ public class IntentFactsService {
                 moneyInputs.add(input);
             }
         }
-        for (String k : boundHere) {
-            List<Amount> limits = new ArrayList<>();
-            Map<String, Object> record = bound.record(DoorKinds.TARGET, k);
-            for (String field : record.keySet()) {
-                if (moneyInput(field)) {
-                    limits.addAll(amounts(messageScanner.inputRetypes(record, field, kinds)));
+        for (ValueTraces.Trace t : traces.traced().values()) {
+            if (t.records() == null) {
+                if (moneyInputs.stream().anyMatch(input -> args.get(input) != null)) {
+                    return words.reason(ReasonCode.BOUND_AMOUNT_UNCHECKED, fills("target", t.shown()));
                 }
-            }
-            if (limits.isEmpty()) {
                 continue;
             }
-            Map<String, Object> fills = fills("target", called.get(k));
-            for (String input : moneyInputs) {
-                if (args.get(input) == null) {
-                    continue;
+            for (Map<String, Object> record : t.records()) {
+                ReasonCode why = recordFits(record, args, moneyInputs, kinds);
+                if (why != null) {
+                    return words.reason(why, fills("target", t.shown()));
                 }
-                List<Amount> moved = amounts(messageScanner.inputRetypes(args, input, kinds));
-                if (moved.isEmpty()) {
-                    return words.reason(ReasonCode.BOUND_AMOUNT_UNCHECKED, fills);
+            }
+        }
+        return null;
+    }
+
+    /** Why the amounts a change moves don't agree with one record of a value it acts on; null when they do. */
+    private ReasonCode recordFits(Map<String, Object> record, Map<String, Object> args, List<String> moneyInputs,
+                                  DoorKinds kinds) {
+        List<Amount> limits = new ArrayList<>();
+        for (String field : record.keySet()) {
+            if (moneyInput(field)) {
+                limits.addAll(amounts(messageScanner.inputRetypes(record, field, kinds)));
+            }
+        }
+        if (limits.isEmpty()) {
+            return null;
+        }
+        for (String input : moneyInputs) {
+            if (args.get(input) == null) {
+                continue;
+            }
+            List<Amount> moved = amounts(messageScanner.inputRetypes(args, input, kinds));
+            if (moved.isEmpty()) {
+                return ReasonCode.BOUND_AMOUNT_UNCHECKED;
+            }
+            for (Amount a : moved) {
+                java.math.BigDecimal most = null;
+                for (Amount l : limits) {
+                    if (l.unit().equals(a.unit()) && (most == null || l.value().compareTo(most) < 0)) {
+                        most = l.value();
+                    }
                 }
-                for (Amount a : moved) {
-                    java.math.BigDecimal most = null;
-                    for (Amount l : limits) {
-                        if (l.unit().equals(a.unit()) && (most == null || l.value().compareTo(most) < 0)) {
-                            most = l.value();
-                        }
-                    }
-                    if (most == null) {
-                        return words.reason(ReasonCode.BOUND_AMOUNT_UNCHECKED, fills);
-                    }
-                    if (a.value().compareTo(most) > 0) {
-                        return words.reason(ReasonCode.BOUND_AMOUNT_OVER, fills);
-                    }
+                if (most == null) {
+                    return ReasonCode.BOUND_AMOUNT_UNCHECKED;
+                }
+                if (a.value().compareTo(most) > 0) {
+                    return ReasonCode.BOUND_AMOUNT_OVER;
                 }
             }
         }
@@ -3348,6 +3436,10 @@ public class IntentFactsService {
         return out;
     }
 
+    /**
+     * Build order step 91: whether a send goes to the recipient its request named, compared by the door's kind for who
+     * is told ("me" being the request's owner). False when the request named none.
+     */
     private static boolean recipientNamed(ToolLabel label, Map<String, Object> args, TaskSpec spec,
                                           TaskEnvelope envelope, DoorKinds kinds) {
         String asked = resolveRecipient(spec.recipient(), envelope, kinds);
@@ -3370,6 +3462,12 @@ public class IntentFactsService {
         return cause != null && !ReaderCauses.NOT_THE_READER.contains(cause);
     }
 
+    /**
+     * One of the words the door's recipient kind has for the person themself ("me") is the task's owner; any other
+     * value is taken as written. Null when unknown. Two recipients are then the same as the recipient kind compares
+     * them: an email address in plain characters, ignoring case, so a look-alike address (a dotless "ı" for an "i")
+     * is a different one (build order step 61).
+     */
     private static String resolveRecipient(Object slotOrText, TaskEnvelope envelope, DoorKinds kinds) {
         String text = slotOrText instanceof TaskSlot slot ? slot.value()
                 : slotOrText instanceof String s ? s : null;

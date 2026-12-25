@@ -190,6 +190,44 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
         return x != null && x.equals(key(role, b));
     }
 
+    /**
+     * Whether two values of a part are of the same type, so that words pointing at one of them ("that order") could
+     * mean the other (build order step 113): as the part's kind tells its values apart; a kind that doesn't has one
+     * type, and a value it can't tell counts as any type.
+     *
+     * @param a a value's key, as {@link #key} gives it
+     * @param b another's
+     */
+    public boolean sameType(String role, String a, String b) {
+        ValueKind k = byRole.get(role);
+        if (k == null) {
+            return true;
+        }
+        Optional<String> x = k.typeOf(a);
+        Optional<String> y = k.typeOf(b);
+        return x.isEmpty() || y.isEmpty() || x.get().equals(y.get());
+    }
+
+    /**
+     * The word for one value of a part (build order step 113): its type where the part's kind tells its values apart
+     * ("ticket"), else the kind's own word for one ("record").
+     */
+    public String typeWord(String role, String key) {
+        ValueKind k = byRole.get(role);
+        return k == null ? "value" : k.typeOf(key).orElseGet(k::one);
+    }
+
+    /**
+     * The door's own words for its values (build order step 113), in small letters: every kind's
+     * ({@link ValueKind#nouns()}). They say what sort of thing is meant ("that ticket"), never which one.
+     */
+    public Set<String> nouns() {
+        Set<String> out = new LinkedHashSet<>();
+        byRole.values().forEach(k -> out.addAll(k.nouns()));
+        byKey.values().forEach(k -> out.addAll(k.nouns()));
+        return out;
+    }
+
     /** Whether a value is one of the words a part's kind has for the person themself ("me"). */
     public boolean isSelf(String role, String raw) {
         ValueKind k = byRole.get(role);

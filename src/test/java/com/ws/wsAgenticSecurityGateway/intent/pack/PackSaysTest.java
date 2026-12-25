@@ -52,6 +52,19 @@ class PackSaysTest {
     }
 
     @Test
+    @DisplayName("Kinds: the types their values are told apart by, each with how it begins (build order step 113)")
+    void types() {
+        assertThat(says(new PackFiles().find("support").orElseThrow(), "KIND", "record")).containsExactly(
+                "Written to match the pattern ^(?:T|ORD|PAY|SUB|C)-[0-9]{4,8}$.",
+                "Read in capitals.",
+                "The request reader writes a value of it as its ticket, order, payment, subscription or customer "
+                        + "number.",
+                "Its values are told apart by how they begin: customer (C-), order (ORD-), payment (PAY-), "
+                        + "subscription (SUB-), ticket (T-).",
+                "Called support records when there are several.");
+    }
+
+    @Test
     @DisplayName("Actions: what they do, the ways an order goes and the words that ask for a send or don't")
     void actions() {
         assertThat(says(FINANCE, "ACTION", "look-up")).containsExactly("Only reads.");

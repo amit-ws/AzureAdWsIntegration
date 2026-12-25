@@ -21,11 +21,14 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
+import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
@@ -516,6 +519,11 @@ public class ApprovalService {
         if (by != null) {
             body.put("withdrawnBy", by);
         }
+        // Build order step 113: the one they meant instead, for their app to offer asking again with it.
+        String meant = o.hold().pickedOther() >= 0 ? EarlierCard.meant(o.hold(), requestOf(o, now)) : null;
+        if (meant != null) {
+            body.put("askAgain", meant);
+        }
         return ok(body);
     }
 
@@ -541,6 +549,16 @@ public class ApprovalService {
      */
     public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, String reply,
                          Instant now) {
+        return approve(p, id, retyped, retypedValues, reply, null, now);
+    }
+
+    /**
+     * Approve a held action, with what the person picked when its card asks which of their earlier values they mean
+     * (build order step 113): it runs only when that is the one the held step uses. Another one closes the card, as
+     * saying no does, and nothing runs.
+     */
+    public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, String reply,
+                         String picked, Instant now) {
         String answer = "APPROVE";
         Owned o = owned(p, id);
         if (o == null) {
@@ -569,6 +587,10 @@ public class ApprovalService {
         Reply ended = requestEnded(p, o, answer, t, now);
         if (ended != null) {
             return ended;
+        }
+        Reply pick = pick(p, o, answer, picked, t.task().envelope(), now);
+        if (pick != null) {
+            return pick;
         }
         Reply retype = retype(p, o, answer, r, retyped, t.task().envelope());
         if (retype != null) {
@@ -653,8 +675,55 @@ public class ApprovalService {
         return new MessageScanner(0, p != null && p.getCapture() != null ? p.getCapture().baseCurrencyOrNull() : null);
     }
 
+    /**
+     * Build order step 113: which of their earlier values the person means, checked before anything the card asks them to
+     * type again. Null to go on: the step uses none, its card asks nothing, or they picked the one the step uses. With
+     * no pick, or one the card doesn't list, the card keeps waiting; another one closes it. A step whose earlier values
+     * can't be read never runs: its card couldn't restate them.
+     */
+    private Reply pick(ApprovalGuard.Person p, Owned o, String answer, String picked, TaskEnvelope task, Instant now) {
+        EarlierUse uses = o.env().earlier();
+        if (uses == null) {
+            return null;
+        }
+        List<EarlierValue> earlier = EarlierCard.valuesOf(uses, task);
+        if (earlier == null) {
+            return refusedWaiting(p, o, answer, 409, "CANNOT_RUN", EarlierCard.UNREADABLE + " You can decline it.");
+        }
+        EarlierUse.Pick ask = uses.pick();
+        if (ask == null) {
+            return null;
+        }
+        if (picked == null || picked.isBlank()) {
+            return refusedWaiting(p, o, answer, 422, "PICK_NEEDED", EarlierCard.needed(ask));
+        }
+        int place = EarlierCard.placeOf(ask, earlier, picked, kindsOf(task));
+        if (place < 0) {
+            return refusedWaiting(p, o, answer, 422, "PICK_UNKNOWN", EarlierCard.PICK_UNKNOWN);
+        }
+        return place == ask.held() ? null : close(p, o, place, earlier, now);
+    }
+
+    /** The place of the earlier value a person who says no meant instead (step 113); -1 when they didn't say. */
+    private int meantInstead(EarlierUse uses, List<EarlierValue> earlier, String picked, TaskEnvelope task) {
+        if (earlier == null || uses.pick() == null) {
+            return -1;
+        }
+        int place = EarlierCard.placeOf(uses.pick(), earlier, picked, kindsOf(task));
+        return place == uses.pick().held() ? -1 : place;
+    }
+
     /** Decline a held action: it never runs. */
     public Reply decline(ApprovalGuard.Person p, String id, Instant now) {
+        return decline(p, id, null, now);
+    }
+
+    /**
+     * Decline a held action, saying which of their earlier values the person meant instead of the one it uses (build
+     * order step 113), so their app can offer asking again with it. Saying no always works: a value the card doesn't
+     * list, or a request that can't be read, declines it all the same.
+     */
+    public Reply decline(ApprovalGuard.Person p, String id, String picked, Instant now) {
         String answer = "REJECT";
         Owned o = owned(p, id);
         if (o == null) {
@@ -663,16 +732,29 @@ public class ApprovalService {
         if (o.hold().kind() == HoldKind.BUDGET) {
             return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", USE_CONTINUE);
         }
-        boolean add = o.hold().kind() == HoldKind.ADD; // build order step 69: "Don't add"
         Reply notWaiting = notWaiting(p, o, answer, now);
         if (notWaiting != null) {
             return notWaiting;
         }
+        EarlierUse uses = o.env().earlier();
+        TaskEnvelope task = uses != null && picked != null ? requestOf(o, now) : null;
+        List<EarlierValue> earlier = EarlierCard.valuesOf(uses, task);
+        return close(p, o, meantInstead(uses, earlier, picked, task), earlier, now);
+    }
+
+    /**
+     * Closes a waiting card the person said no to: it never runs. {@code meant} is the place of the earlier value they
+     * meant instead of the one its step uses (build order step 113), or -1.
+     */
+    private Reply close(ApprovalGuard.Person p, Owned o, int meant, List<EarlierValue> earlier, Instant now) {
+        String answer = "REJECT";
+        boolean add = o.hold().kind() == HoldKind.ADD; // build order step 69: "Don't add"
         boolean closed;
         try {
             // Build order step 70: a value left out joins its request's chain of answers as it closes.
             closed = add ? store.markNotAdded(o.check(), "not added by the person", now)
-                    : store.close(o.check(), HoldStatus.REJECTED, "declined by the person", now);
+                    : store.close(o.check(), HoldStatus.REJECTED, meant >= 0 ? StoredHold.pickedOther(meant)
+                    : "declined by the person", now);
         } catch (RuntimeException e) {
             log.warn("Intent approval: couldn't decline hold {} ({})", o.hold().id(), e.getClass().getSimpleName());
             return error(503, BUSY, true, true);
@@ -681,9 +763,17 @@ public class ApprovalService {
             return afterLost(p, o, answer, now);
         }
         releaseCardMoney(o.hold().id(), now); // build order step 101
-        answeredAnyway(p, o, answer, Map.of());
-        logAnswer(null, answer, add ? "NOT_ADDED" : "DECLINED", o);
+        answeredAnyway(p, o, answer, meant >= 0 ? Map.of(PICK, PICKED_OTHER) : Map.of());
+        logAnswer(null, answer, add ? "NOT_ADDED" : meant >= 0 ? "PICKED_OTHER" : "DECLINED", o);
         Map<String, Object> body = new LinkedHashMap<>();
+        if (meant >= 0) {
+            String value = earlier.get(meant).value();
+            body.put("outcome", "picked_other");
+            body.put("message", EarlierCard.another(earlier.get(o.env().earlier().pick().held()).value(), value));
+            body.put("askAgain", value);
+            body.put("ref", ref(o.hold().id()));
+            return ok(body);
+        }
         body.put("outcome", add ? "not_added" : "declined");
         body.put("message", add ? NOT_ADDED : answerHeld(o.hold()) ? NOT_GIVEN : DECLINED);
         body.put("ref", ref(o.hold().id()));
@@ -814,6 +904,13 @@ public class ApprovalService {
             log.warn("Intent approval: couldn't record the stopped request ({})", e.getClass().getSimpleName());
         }
     }
+
+    /** Build order step 113: in an answer's record, how the person answered a card that asks which one they mean. */
+    static final String PICK = "pick";
+    /** They picked the one the step used (never the value). */
+    static final String PICKED_HELD = "HELD";
+    /** They picked another one, so the step didn't run. */
+    static final String PICKED_OTHER = "OTHER";
 
     /** Records an answer the person check refused, when the token itself verified (so the refusal is someone's). */
     public void recordRefusedSignIn(ApprovalGuard.Refusal refusal, String answer, String id) {
@@ -951,9 +1048,13 @@ public class ApprovalService {
         TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(t.task().envelope().exp()));
         // Inside the run: the run's correlation id and trace are on the thread. The answer's record goes in with the
         // claim, in one transaction (build order step 56): no record, no run.
+        Map<String, Object> how = new LinkedHashMap<>();
+        how.put("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED");
+        if (o.env().earlier() != null && o.env().earlier().pick() != null) {
+            how.put(PICK, PICKED_HELD); // build order step 113: checked before the run (never the value)
+        }
         return runCall(o, r, o.env().askedBy(), answer, () -> holds.claimForRun(o.check(), state, Instant.now(),
-                () -> answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"),
-                        Map.of("retype", retypeChecked ? "MATCHED" : "NOT_NEEDED"),
+                () -> answered(p, o, answer, MDC.get("correlationId"), MDC.get("traceId"), how,
                         AuditGapTracker.Reason.ANSWER_REFUSED)));
     }
 
@@ -1164,7 +1265,7 @@ public class ApprovalService {
         card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
         // adding a value raises the allowance: no allowance warning
         List<String> warned = warnings(env, true, said);
-        earlierWarning(earlierNamed(task, shown, task != null ? kindsOf(task) : null), said, warned);
+        warned.addAll(0, EarlierCard.lines(task, shown, task != null ? kindsOf(task) : null, said));
         unmatchedWarning(task, said, warned);
         card.put("warnings", warned);
         card.put("outside", outsideBanner(env, said)); // build order step 90
@@ -1815,8 +1916,18 @@ public class ApprovalService {
         HoldEnvelope env = o.env();
         boolean question = h.kind() == HoldKind.BUDGET;
         Prepared r = env.call() != null ? prepare(o) : null;
+        CardWords w = words;
+        EarlierUse uses = env.earlier();
+        TaskEnvelope task = w != null || uses != null ? requestOf(o, now) : null;
+        // Build order step 113: a step with values from earlier messages can be approved only while the request's list of
+        // them can be read: what the card can't restate, or ask about, nobody agrees to.
+        List<EarlierValue> earlier = EarlierCard.valuesOf(uses, task);
+        boolean unread = uses != null && earlier == null;
         // Build order step 98: releasing a kept answer runs nothing, so whether the read could run again doesn't count.
-        boolean canRun = env.call() == null || r.cannot() == null || answerHeld(h);
+        boolean canRun = (env.call() == null || r.cannot() == null || answerHeld(h)) && !unread;
+        // ... and one that asks which of them the person means asks it blind: whatever shows the step's own value comes
+        // with the question, for the page to show once they picked that one.
+        boolean blind = uses != null && uses.pick() != null;
 
         Map<String, Object> tool = new LinkedHashMap<>();
         tool.put("name", env.capability().publicName());
@@ -1842,39 +1953,61 @@ public class ApprovalService {
         card.put("adminReason", also != null ? sentence(also) : null);
         card.put("tool", tool);
         Map<String, Object> values = r != null && r.args() != null ? r.args() : shownValues(o);
-        card.put("values", values);
+        card.put("values", blind ? null : values);
         // What the card says first (engine plan step 16): what will happen, read from the exact values above by the
         // label the step was held under, so the words and the values can't disagree; which assistant asked; and the
         // request it belongs to, whose summary carries the time of the person's message. Each is null when it can't
         // be read or verified, and the page then words the card from the rest.
-        CardWords w = words;
-        TaskEnvelope task = w != null ? requestOf(o, now) : null;
         StoredLabel held = w != null ? heldLabel(env, r) : null;
         DoorKinds cardKinds = w != null ? cardKinds(task, env.tenant(), personApp) : null;
         card.put("effect", effect(env));
-        card.put("roles", w != null ? roles(held, env, values, task, cardKinds) : null);
+        Map<String, Object> roles = w != null ? roles(held, env, values, task, cardKinds) : null;
+        card.put("roles", blind ? null : roles);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
-        card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
+        card.put("request", w != null && task != null && w.views() != null ? w.views().summary(task) : null);
         // Build order step 79: the request's first card for a change or a send says what the gateway understood the
         // request to be, once, so a misread request is caught before anything that matters runs.
         card.put("understood", card.get("request") != null && firstConsequential(o) ? understood(said) : null);
         // A step asked for only on a condition (build order step 68): the condition, in the person's own words, so they
-        // can tell whether it holds. Only on their own card, never in a record or a reason.
-        card.put("conditions", h.card() == HoldCard.CONDITION && task != null ? conditions(task.task(), effect(env),
-                held != null ? held.label() : null, r != null ? r.args() : null, cardKinds) : null);
-        List<String> warned = warnings(env, question, said);
-        // Build order step 75: values the person named only in an earlier message are restated, never used silently.
-        earlierWarning(earlierNamed(task, held != null && held.label() != null && values != null
-                ? held.label().targets(values) : List.of(), cardKinds), said, warned);
+        // can tell whether it holds. Only on their own card, never in a record or a reason. Since build order step 113
+        // also when another reason leads the card.
+        HoldCard onlyAsked = onlyAsked(h.card(), env);
+        card.put("conditions", (h.card() == HoldCard.CONDITION || onlyAsked == HoldCard.CONDITION) && task != null
+                ? conditions(task.task(), effect(env), held != null ? held.label() : null, r != null ? r.args() : null,
+                cardKinds) : null);
+        // Build order step 75: values the person named only in an earlier message are restated, never used silently;
+        // since build order step 113 with how each got there, as the checks of the step found it.
+        List<String> about = new ArrayList<>(uses == null ? EarlierCard.lines(task, held != null && held.label() != null
+                && values != null ? held.label().targets(values) : List.of(), cardKinds, said)
+                : unread ? List.of() : EarlierCard.lines(earlier, uses.used(), said));
+        int restated = about.size();
         // Build order step 83: a card that asks about inputs nobody has reviewed shows each with the exact value this
         // step gives it, so the person sees what they would approve, not only its name.
         if (h.card() == HoldCard.UNCOVERED_INPUT && values != null) {
             StoredLabel reviewed = held != null ? held : heldLabel(env, r);
             if (reviewed != null && reviewed.label() != null) {
                 for (String input : reviewed.label().uncovered(values)) {
-                    warned.add(uncoveredWarning(input, values.get(input)));
+                    about.add(uncoveredWarning(input, values.get(input)));
                 }
             }
+        }
+        List<String> warned = warnings(env, question, said);
+        if (blind) {
+            Map<String, Object> then = new LinkedHashMap<>();
+            then.put("values", values);
+            then.put("roles", roles);
+            then.put("warnings", about);
+            card.put("pick", unread ? null : EarlierCard.question(uses.pick(), earlier, then));
+        } else {
+            warned.addAll(0, about.subList(0, restated));
+            warned.addAll(about.subList(restated, about.size()));
+        }
+        if (h.card() == HoldCard.UNCOVERED_INPUT && env.asks() != null
+                && env.asks().contains(HoldCard.FREE_TEXT.name())) {
+            warned.add(0, sentence(title(HoldCard.FREE_TEXT, said))); // the reason names the input, not what it carries
+        }
+        if (onlyAsked != null) {
+            warned.add(0, sentence(title(onlyAsked, said)));
         }
         card.put("warnings", warned);
         // Build order step 90: a card asked for after the assistant read outside content says so first, as a banner.
@@ -1905,11 +2038,36 @@ public class ApprovalService {
         card.put("reply", peer != null ? Map.of("max", MAX_REPLY) : null);
         card.put("answers", question ? List.of("continue", "stop") : List.of("approve", "reject"));
         card.put("canRun", canRun);
+        String cannot = canRun ? null : r != null && r.cannot() != null ? r.cannot() : EarlierCard.UNREADABLE;
         card.put("note", canRun ? null
-                : r.cannot() + (question ? " Continue still allows more " + said.calls() + "." : " You can decline it."));
+                : cannot + (question ? " Continue still allows more " + said.calls() + "." : " You can decline it."));
         card.put("heldAt", Instant.ofEpochSecond(env.iat()).toString());
         card.put("expiresAt", Instant.ofEpochSecond(env.exp()).toString());
         return card;
+    }
+
+    /**
+     * Build order step 113: that the request only asked about the held change or send, asked for it on a condition, or
+     * asked only for information, when another reason leads its card, such as an input nobody reviewed; without it, a
+     * person who only asked a question could approve a change they never asked for. Null when the card's own title says
+     * it, when nothing of the sort asked, when what the step does isn't known (its tool isn't reviewed), and for a
+     * request that couldn't be read: the card says that instead.
+     */
+    static HoldCard onlyAsked(HoldCard lead, HoldEnvelope env) {
+        List<String> asks = env.asks();
+        if (asks == null || env.flags() != null && env.flags().fallback()
+                || asks.contains(HoldCard.UNLABELLED.name()) || asks.contains(HoldCard.CHANGED_TOOL.name())) {
+            return null;
+        }
+        for (HoldCard c : IntentRules.onlyAsked()) {
+            if (c == lead) {
+                return null;
+            }
+            if (asks.contains(c.name())) {
+                return c;
+            }
+        }
+        return null;
     }
 
     /**
@@ -2254,34 +2412,6 @@ public class ApprovalService {
     }
 
     /**
-     * Build order step 75: the values among a card's own that its request has only from the person's earlier messages
-     * in the conversation, in the card's order, each once: what the card restates. Empty for a request with none.
-     */
-    static List<String> earlierNamed(TaskEnvelope task, List<String> cardValues, DoorKinds kinds) {
-        if (task == null || task.task() == null || cardValues == null || cardValues.isEmpty()) {
-            return List.of();
-        }
-        List<com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue> earlier = task.task().earlierValues();
-        if (earlier.isEmpty()) {
-            return List.of();
-        }
-        DoorKinds k = kinds != null ? kinds : DoorKinds.NONE;
-        List<String> out = new ArrayList<>();
-        for (String v : cardValues) {
-            if (v == null || out.contains(v)) {
-                continue;
-            }
-            for (com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue e : earlier) {
-                if (k.same(DoorKinds.TARGET, v, e.value())) {
-                    out.add(v);
-                    break;
-                }
-            }
-        }
-        return out;
-    }
-
-    /**
      * Adds the warning, first, when the person's message named something no approved alias matched (build order step
      * 78): the request took no value from it, so the value a card asks to add is the agent's pick, never the gateway's.
      */
@@ -2293,13 +2423,6 @@ public class ApprovalService {
                 task.task().unmatchedNames().stream().map(TaskSlot::value).toList()));
         if (!names.isEmpty()) {
             warned.add(0, w.text(WordingKey.CARD_UNMATCHED_NAME, names.size(), Map.of("names", joined(names))));
-        }
-    }
-
-    /** Adds the earlier-message warning, first, when a card restates values from earlier messages (step 75). */
-    private static void earlierWarning(List<String> earlier, Wording w, List<String> warned) {
-        if (!earlier.isEmpty()) {
-            warned.add(0, w.text(WordingKey.CARD_EARLIER_VALUE, Map.of("values", joined(earlier))));
         }
     }
 
@@ -2398,7 +2521,8 @@ public class ApprovalService {
                     : "Approved, but it didn't go through";
             case "unknown" -> question ? "Continued; whether the " + w.call() + " ran is unknown"
                     : "Approved; whether it ran is unknown";
-            case "declined" -> "Declined";
+            // Build order step 113: the person meant another of their earlier values than the step used.
+            case "declined" -> h.pickedOther() >= 0 ? "Not the one you meant" : "Declined";
             case "expired" -> "Expired";
             // One an administrator withdrew, alone or by ending its request, says so (step 13); one withdrawn because
             // its request ran a step while task checks were off says "Withdrawn", even a "continue?" one.
@@ -2501,7 +2625,8 @@ public class ApprovalService {
             case FAILED -> question ? "You continued this request, but its waiting " + w.call() + " didn't go through."
                     : "It didn't go through.";
             case OUTCOME_UNKNOWN -> "Whether it ran is unknown. It won't run again.";
-            case REJECTED -> "You declined it. It won't run.";
+            case REJECTED -> h.pickedOther() >= 0 ? "You meant a different one, so it didn't run."
+                    : "You declined it. It won't run.";
             case EXPIRED -> "Nobody answered in time. It won't run.";
             // Step 23: a card a limit withdrew names the limit, with the number it kept.
             case CANCELLED -> h.withdrawnForIntentOff() ? WITHDRAWN_OFF
@@ -2613,7 +2738,8 @@ public class ApprovalService {
             // Build order step 69: which value, hidden with its match (step 58), for the run's grants.
             payload.put("value", holds.hiddenValue(env.tenant(), shownOf(o.check())));
         }
-        String comment = o.hold().kind() != HoldKind.ADD ? answerComment(answer)
+        String comment = PICKED_OTHER.equals(extra.get(PICK)) ? "The person meant a different one than this action used"
+                : o.hold().kind() != HoldKind.ADD ? answerComment(answer)
                 : "APPROVE".equals(answer) ? "The person added a value to this request"
                 : "The person chose not to add a value to this request";
         audit.recordIntentApprovalNow(ifLost, AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),

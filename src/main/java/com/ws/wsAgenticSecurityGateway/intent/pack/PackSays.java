@@ -152,6 +152,14 @@ public final class PackSays {
         if (b.hasNonNull("valueName")) {
             out.add("The request reader writes a value of it as its " + b.path("valueName").asText() + ".");
         }
+        if (b.has("types")) {
+            List<String> types = new ArrayList<>();
+            for (Iterator<Map.Entry<String, JsonNode>> it = b.path("types").fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                types.add(e.getKey() + " (" + e.getValue().asText() + ")");
+            }
+            out.add("Its values are told apart by how they begin: " + String.join(", ", types) + ".");
+        }
         if (b.has("selfWords")) {
             out.add("Words that mean the person themself: " + words(b.path("selfWords")) + ".");
         }

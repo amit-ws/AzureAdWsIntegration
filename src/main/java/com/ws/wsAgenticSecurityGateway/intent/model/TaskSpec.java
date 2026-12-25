@@ -26,9 +26,10 @@ import java.util.Set;
  * @param found    build order step 98: the recipients a directory tool found for names the person wrote, each with the
  *                 name it was found for
  * @param earlier  build order step 75: the values the person typed in their earlier messages of the same conversation
- *                 at the same door, newest first, as context only: the request never asks for them, and a step that
- *                 would use one is restated on a card ({@link EarlierValue}); left out of the stored request when there
- *                 are none, so a request with none is stored as before
+ *                 at the same door, newest first, as context only: the request never asks for them, and a change or a
+ *                 send that would use one is restated on a card ({@link EarlierValue}); since build order step 113 also
+ *                 the values their answers brought back and who their sends went to; left out of the stored request
+ *                 when there are none, so a request with none is stored as before
  */
 public record TaskSpec(
         List<Clause> clauses,
@@ -167,10 +168,33 @@ public record TaskSpec(
         return unmatched == null ? List.of() : unmatched;
     }
 
-    /** The earlier values, never null (build order step 75). */
+    /** Every earlier value, never null (build order step 75): what requests were about, and who sends went to. */
     @JsonIgnore
     public List<EarlierValue> earlierValues() {
         return earlier == null ? List.of() : earlier;
+    }
+
+    /** The earlier values a request was about, typed or come back in an answer, never null (build order step 113). */
+    @JsonIgnore
+    public List<EarlierValue> earlierTargets() {
+        return earlierValues().stream().filter(e -> e != null && !e.recipient()).toList();
+    }
+
+    /** Who the person's earlier sends in the conversation went to, never null (build order step 113). */
+    @JsonIgnore
+    public List<EarlierValue> earlierRecipients() {
+        return earlierValues().stream().filter(e -> e != null && e.recipient()).toList();
+    }
+
+    /**
+     * Build order step 113: whether the request leaves what it is about open, so the person must be asked what they
+     * mean: it names nothing, or points at something it doesn't name ("cancel it"), and names nothing the app
+     * couldn't read ("cancel Acme" means Acme, never something said before).
+     */
+    @JsonIgnore
+    public boolean leavesOpen() {
+        return offer != null && (offer.contains(OfferCause.UNNAMED) || offer.contains(OfferCause.NOTHING_NAMED))
+                && !offer.contains(OfferCause.DROPPED) && !offer.contains(OfferCause.NOT_READ);
     }
 
     /**

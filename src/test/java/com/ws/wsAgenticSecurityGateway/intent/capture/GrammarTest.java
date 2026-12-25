@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -69,9 +70,51 @@ class GrammarTest {
         assertThat(g.conditionReach()).isBetween(3, 30);
         assertThat(g.moodWord("assuming")).isTrue();
         assertThat(g.grammarWord("assuming")).as("the negation part reads names as it did").isFalse();
-        assertThat(g.lists()).containsKeys("negators", "questionWords", "conditions");
+        assertThat(g.lists()).containsKeys("negators", "questionWords", "conditions", "pointers", "choosers", "clarifiers");
         assertThat(g.language()).isEqualTo("en");
         assertThat(Grammar.english()).as("loaded once").isSameAs(g);
+    }
+
+    @Test
+    @DisplayName("words that only point at something said before name nothing: at least one of them points, and the "
+            + "rest only come before or between such words (build order step 113)")
+    void points() throws IOException {
+        Grammar g = Grammar.english();
+        for (String words : List.of("it", "It", "that", "this one", "that one", "those", "the same", "both of them",
+                "of it", "her", "for them", "to him", " \u201cit\u201d ", "it.", "first one", "the last one",
+                "that other one", "this and that")) {
+            assertThat(g.points(words)).as(words).isTrue();
+        }
+        for (String words : new String[]{null, "", " ", "?", "the", "for the", "a", "please", "Acme", "that company",
+                "that order", "that Acme one", "order", "it-1", "it2", "ITT", "the last", "first", "her manager", "10 of it"}) {
+            assertThat(g.points(words)).as(String.valueOf(words)).isFalse();
+        }
+        // With the door's own words for its values, "that order" points too; "the order" only says what sort is meant.
+        Set<String> own = Set.of("order", "orders", "company");
+        for (String words : List.of("that order", "Those orders", "her last order", "this order and that one", "it")) {
+            assertThat(g.points(words, own)).as(words).isTrue();
+            assertThat(g.namesNone(words, own)).as(words).isTrue();
+        }
+        for (String words : List.of("the order", "an order", "my last order", "orders", "the company")) {
+            assertThat(g.points(words, own)).as(words).isFalse();
+            assertThat(g.namesNone(words, own)).as(words).isTrue();
+        }
+        for (String words : new String[]{null, "", "the", "the last", "that ticket", "that Acme order", "order 5",
+                "that order from Monday"}) {
+            assertThat(g.points(words, own)).as(String.valueOf(words)).isFalse();
+            assertThat(g.namesNone(words, own)).as(String.valueOf(words)).isFalse();
+        }
+        assertThat(g.points("that order", null)).isFalse();
+        ObjectNode missing = englishTree();
+        missing.remove("pointers");
+        assertThatThrownBy(() -> parse(missing)).hasMessageContaining("pointers is missing or empty");
+        ObjectNode phrase = englishTree();
+        ((ArrayNode) phrase.get("pointers")).add("that one");
+        assertThatThrownBy(() -> parse(phrase)).hasMessageContaining("pointers has \"that one\"");
+        assertThat(g.clarifiers()).contains(List.of("i", "mean"));
+        ObjectNode none = englishTree();
+        none.remove("clarifiers");
+        assertThatThrownBy(() -> parse(none)).hasMessageContaining("clarifiers is missing or empty");
     }
 
     @Test
@@ -106,7 +149,7 @@ class GrammarTest {
         tree.put("reach", 2);
         tree.put("quantifierReach", 9);
         assertThatThrownBy(() -> parse(tree)).isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("format must be 2")
+                .hasMessageContaining("format must be 3")
                 .hasMessageContaining("language must be en")
                 .hasMessageContaining("negators has \"Don't\"")
                 .hasMessageContaining("negators names \"never\" twice")

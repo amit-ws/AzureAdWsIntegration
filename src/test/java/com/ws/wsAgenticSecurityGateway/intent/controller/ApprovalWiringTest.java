@@ -226,7 +226,7 @@ class ApprovalWiringTest {
                 .andExpect(jsonPath("$.error").value("Please sign in again."))
                 .andExpect(jsonPath("$.signInAgain").value(true));
         verify(service).recordRefusedSignIn(stale, "APPROVE", "abc");
-        verify(service, never()).approve(any(), any(), any(), any(), any(), any());
+        verify(service, never()).approve(any(), any(), any(), any(), any(), any(), any());
 
         ApprovalGuard.Refusal header = new ApprovalGuard.Refusal(400, "TENANT_HEADER", "No tenant header.", null, null);
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(null, header));
@@ -242,9 +242,9 @@ class ApprovalWiringTest {
         when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
         when(service.list(eq(person), any())).thenReturn(reply(200, "approvals", List.of()));
         when(service.status(eq(person), eq("h1"), any())).thenReturn(reply(200, "status", "waiting"));
-        when(service.approve(eq(person), eq("h1"), eq("10"), eq(List.of()), isNull(), any()))
+        when(service.approve(eq(person), eq("h1"), eq("10"), eq(List.of()), isNull(), isNull(), any()))
                 .thenReturn(reply(200, "outcome", "done"));
-        when(service.decline(eq(person), eq("h1"), any())).thenReturn(reply(200, "outcome", "declined"));
+        when(service.decline(eq(person), eq("h1"), isNull(), any())).thenReturn(reply(200, "outcome", "declined"));
         when(service.continueRequest(eq(person), eq("h1"), isNull(), any())).thenReturn(reply(503, "error", "busy",
                 "tryAgain", true));
         when(service.stop(eq(person), eq("h1"), any())).thenReturn(reply(409, "error", "Use Decline for this one."));
@@ -273,7 +273,7 @@ class ApprovalWiringTest {
                 "Bearer error=\"insufficient_user_authentication\", max_age=\"300\"", person);
         when(guard.check(any(), eq(true), any())).thenReturn(new ApprovalGuard.Result(null, stale));
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(person, null));
-        when(service.decline(eq(person), eq("h1"), any())).thenReturn(reply(200, "outcome", "declined"));
+        when(service.decline(eq(person), eq("h1"), isNull(), any())).thenReturn(reply(200, "outcome", "declined"));
         when(service.continueRequest(eq(person), eq("h2"), isNull(), any())).thenReturn(reply(200, "outcome",
                 "continued"));
         when(service.stop(eq(person), eq("h2"), any())).thenReturn(reply(200, "outcome", "stopped"));
@@ -289,7 +289,7 @@ class ApprovalWiringTest {
                 .andExpect(header().string("WWW-Authenticate",
                         "Bearer error=\"insufficient_user_authentication\", max_age=\"300\""));
 
-        verify(service, never()).approve(any(), any(), any(), any(), any(), any());
+        verify(service, never()).approve(any(), any(), any(), any(), any(), any(), any());
         verify(service).recordRefusedSignIn(stale, "APPROVE", "h1");
         verify(service, never()).recordRefusedSignIn(any(), eq("REJECT"), any());
     }
@@ -301,7 +301,7 @@ class ApprovalWiringTest {
         mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"retyped\":10}")).andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("The re-typed value must be text."));
-        verify(service, never()).approve(any(), any(), any(), any(), any(), any());
+        verify(service, never()).approve(any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -309,7 +309,8 @@ class ApprovalWiringTest {
             + "anything but a short list of short text is a bad request, and nothing is answered")
     void retypedValuesMustBeShortText() throws Exception {
         when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
-        when(service.approve(eq(person), eq("h1"), isNull(), eq(List.of("EUR 1500", "GB82 WEST")), isNull(), any()))
+        when(service.approve(eq(person), eq("h1"), isNull(), eq(List.of("EUR 1500", "GB82 WEST")), isNull(), isNull(),
+                any()))
                 .thenReturn(reply(200, "outcome", "done"));
         mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"retypedValues\":[\"EUR 1500\",\"GB82 WEST\"]}"))
@@ -322,7 +323,7 @@ class ApprovalWiringTest {
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error").value(ApprovalController.VALUES_NOT_TEXT));
         }
-        verify(service, never()).approve(any(), eq("h2"), any(), any(), any(), any());
+        verify(service, never()).approve(any(), eq("h2"), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -331,7 +332,7 @@ class ApprovalWiringTest {
     void replyReachesTheAnswer() throws Exception {
         when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
         when(service.approve(eq(person), eq("h1"), isNull(), eq(List.of()), eq("The 2024 annual report, please."),
-                any())).thenReturn(reply(200, "outcome", "done"));
+                isNull(), any())).thenReturn(reply(200, "outcome", "done"));
         mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"reply\":\"The 2024 annual report, please.\"}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("done"));
@@ -340,7 +341,35 @@ class ApprovalWiringTest {
                     .andExpect(status().isBadRequest())
                     .andExpect(jsonPath("$.error").value(ApprovalController.REPLY_NOT_TEXT));
         }
-        verify(service, never()).approve(any(), eq("h2"), any(), any(), any(), any());
+        verify(service, never()).approve(any(), eq("h2"), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("build order step 113: which one the person means reaches Approve and Decline as picked; on Approve "
+            + "anything but text is a bad request and nothing is answered, on Decline it is a plain no")
+    void pickReachesTheAnswer() throws Exception {
+        when(guard.check(any(), anyBoolean(), any())).thenReturn(new ApprovalGuard.Result(person, null));
+        when(service.approve(eq(person), eq("h1"), isNull(), eq(List.of()), isNull(), eq("ORD-55120"), any()))
+                .thenReturn(reply(200, "outcome", "done"));
+        mvc.perform(post("/api/approvals/h1/approve").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"picked\":\"ORD-55120\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("done"));
+        when(service.decline(eq(person), eq("h1"), eq("ORD-55121"), any())).thenReturn(reply(200, "outcome",
+                "picked_other"));
+        mvc.perform(post("/api/approvals/h1/reject").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"picked\":\"ORD-55121\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("picked_other"));
+        when(service.decline(eq(person), eq("h2"), isNull(), any())).thenReturn(reply(200, "outcome", "declined"));
+        for (String bad : List.of("{\"picked\":55121}", "{\"picked\":[\"ORD-55121\"]}", "{\"picked\":{\"a\":\"b\"}}")) {
+            mvc.perform(post("/api/approvals/h2/approve").contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(ApprovalController.PICK_NOT_TEXT));
+            mvc.perform(post("/api/approvals/h2/reject").contentType(MediaType.APPLICATION_JSON).content(bad))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("declined"));
+        }
+        mvc.perform(post("/api/approvals/h2/reject")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.outcome").value("declined"));
+        verify(service, never()).approve(any(), eq("h2"), any(), any(), any(), any(), any());
     }
 
     @Test

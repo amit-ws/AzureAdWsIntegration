@@ -306,7 +306,8 @@ public class ApprovalQueueService {
             case FAILED -> question ? "The person continued, but the step that was waiting didn't go through."
                     : "Approved, but it didn't go through.";
             case OUTCOME_UNKNOWN -> "Approved; whether it ran is unknown. It won't run again.";
-            case REJECTED -> "The person declined it.";
+            case REJECTED -> h.pickedOther() >= 0 ? "The person meant a different one than this used, so it didn't run."
+                    : "The person declined it.";
             case EXPIRED -> "Nobody answered in time.";
             case CANCELLED -> h.withdrawnForIntentOff()
                     ? "Withdrawn: its request took a step while task checks were off."

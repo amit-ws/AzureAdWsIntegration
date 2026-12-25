@@ -37,7 +37,8 @@ import java.util.Map;
  *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks,
  *   {@code {"retypedValues": ["...", ...]}} for each box a held handover's card shows, in its order, and
  *   {@code {"reply": "..."}} on the card of another agent that stopped partway): run it once;</li>
- *   <li>{@code POST /api/approvals/{id}/reject}: decline it;</li>
+ *   <li>{@code POST /api/approvals/{id}/reject}: decline it, with the one the person meant instead when its card asked
+ *       which one they mean;</li>
  *   <li>{@code POST /api/approvals/{id}/continue}: allow more steps (and run the waiting one);</li>
  *   <li>{@code POST /api/approvals/{id}/stop}: stop the request.</li>
  * </ul>
@@ -100,18 +101,27 @@ public class ApprovalController {
         if (reply != null && !(reply instanceof String)) {
             return badRequest(REPLY_NOT_TEXT);
         }
-        return reply(approvals.approve(who.person(), id, retyped, retypedValues, (String) reply, now));
+        // Build order step 113: which one the person means, when the card asks.
+        Object picked = body != null ? body.get("picked") : null;
+        if (picked != null && !(picked instanceof String)) {
+            return badRequest(PICK_NOT_TEXT);
+        }
+        return reply(approvals.approve(who.person(), id, retyped, retypedValues, (String) reply, (String) picked, now));
     }
 
     @PostMapping("/{id}/reject")
-    public ResponseEntity<Map<String, Object>> reject(@PathVariable("id") String id, HttpServletRequest request) {
+    public ResponseEntity<Map<String, Object>> reject(@PathVariable("id") String id,
+                                                      @RequestBody(required = false) Map<String, Object> body,
+                                                      HttpServletRequest request) {
         Instant now = Instant.now();
         ApprovalGuard.Result who = answering(request, "reject", now);
         if (!who.ok()) {
             approvals.recordRefusedSignIn(who.refusal(), "REJECT", id);
             return refusal(who.refusal());
         }
-        return reply(approvals.decline(who.person(), id, now));
+        // Build order step 113: which one they meant instead, when the card asked; anything else is a plain no.
+        String picked = body != null && body.get("picked") instanceof String s ? s : null;
+        return reply(approvals.decline(who.person(), id, picked, now));
     }
 
     @PostMapping("/{id}/continue")
@@ -208,6 +218,9 @@ public class ApprovalController {
 
     /** Build order step 88: the reply to another agent that stopped partway isn't text. */
     static final String REPLY_NOT_TEXT = "The reply to the other assistant must be text.";
+
+    /** Build order step 113: what the person picked on a card that asks which one they mean isn't text. */
+    static final String PICK_NOT_TEXT = "Which one you mean must be text.";
 
     /** Build order step 87: what the person typed in a handover card's boxes isn't a short list of short text. */
     static final String VALUES_NOT_TEXT = "Each value typed again must be short text, one for each box on the card.";

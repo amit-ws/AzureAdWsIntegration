@@ -86,8 +86,11 @@ class CaptureFormGeneratorTest {
         assertThat(p).startsWith(opening).endsWith("Every quote must be copied exactly from the message. Output only "
                 + "the record.\n");
         assertThat(p).contains("- mode: \"CHANGE\" only if the person asks for this to be done now: place an order. "
-                + "Asked for only if something happens first, it is \"CHANGE\" too. Questions are \"READ\", even "
-                + "questions about doing it, and so are requests to look up companies.");
+                + "It is \"CHANGE\" too when they ask politely (\"can you ...?\", \"please ...\"), when they don't say "
+                + "which one they mean (\"... it\", \"... that one\") and when they ask for it only if something happens "
+                + "first. Questions are \"READ\", even questions about doing it (\"should we ...?\", \"did we ...?\"), "
+                + "and so are requests to look up companies. Use \"UNCLEAR\" only if you can't tell whether they want "
+                + "it done, never because they don't say which one.\n");
         assertThat(p).contains("- targets: every company the person names. value = its stock ticker symbol in capital "
                 + "letters. quote = the exact words from the message that name it, copied character for character. "
                 + "If you don't know a named company's stock ticker symbol, leave it out and set unnamedTargets to "
@@ -228,7 +231,7 @@ class CaptureFormGeneratorTest {
     void version() {
         CaptureFormGenerator g = gen();
         CaptureForm a = g.form(finance());
-        assertThat(a.version()).matches("form-v1/[A-Za-z0-9_-]{43}");
+        assertThat(a.version()).matches("form-v2/[A-Za-z0-9_-]{43}");
         assertThat(g.form(finance())).as("cached").isSameAs(a);
         assertThat(gen().form(finance()).version()).as("another gateway, the same form").isEqualTo(a.version());
         assertThat(g.form(with(finance(), PackSection.EXAMPLE, "sell-shares",

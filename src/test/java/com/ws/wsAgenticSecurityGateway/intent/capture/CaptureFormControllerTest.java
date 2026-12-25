@@ -112,7 +112,7 @@ class CaptureFormControllerTest {
         CaptureForm form = capture.formFor(FORMS);
         assertThat(b).containsEntry("readsWith", "generated").containsEntry("source", "generated")
                 .containsEntry("usable", true).containsEntry("problems", List.of())
-                .containsEntry("fingerprint", form.version().substring("form-v1/".length()))
+                .containsEntry("fingerprint", form.version().substring("form-v2/".length()))
                 .containsEntry("instructions", form.prompt()).containsEntry("outputForm", form.schemaJson());
         assertThat((Map<String, Object>) b.get("budget")).containsEntry("seconds", 4.0)
                 .containsEntry("secondsFrom", "pack").containsEntry("gatewaySeconds", 4.0)
@@ -208,7 +208,7 @@ class CaptureFormControllerTest {
     @DisplayName("A form's quality for the page: where it stands, the misses and the examples the checks change")
     @SuppressWarnings("unchecked")
     void qualityShown() {
-        FormQuality.Result r = new FormQuality.Result(FormQuality.Status.MEASURED, "form-v1/x", 12, 12, 11,
+        FormQuality.Result r = new FormQuality.Result(FormQuality.Status.MEASURED, "form-v2/x", 12, 12, 11,
                 List.of(new FormQuality.Miss("sell-shares", "sell 3 shares of Intel", "change, names INTC, goes SELL",
                         "change, names INTC, goes BUY")), List.of(new FormQuality.Changed("k", "w", "read")), 900,
                 70, Instant.parse("2026-12-21T05:00:00Z"), "qwen3.5-4b-q4km", null);
@@ -222,7 +222,7 @@ class CaptureFormControllerTest {
                 .satisfies(x -> assertThat(x).containsEntry("kept", "read"));
         assertThat(CaptureFormController.quality(FormQuality.Result.notMeasured("v"))).containsEntry("status",
                 "not-measured").containsEntry("at", null);
-        assertThat(CaptureFormController.fingerprint("form-v1/abc")).isEqualTo("abc");
+        assertThat(CaptureFormController.fingerprint("form-v2/abc")).isEqualTo("abc");
         assertThat(CaptureFormController.fingerprint("capture-v1")).isEqualTo("capture-v1");
     }
 }

@@ -286,6 +286,17 @@ public final class Hop {
     }
 
     /**
+     * Build order step 113: the values from the person's earlier messages this step uses, as the facts found them, and
+     * the one its card asks them to pick; null when it uses none. In memory only, for the step's hold.
+     */
+    private com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse earlierUse;
+
+    public com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse earlierUse() { return earlierUse; }
+
+    /** Set by the intent checks, from the step's own reading only. */
+    public void noteEarlierUse(com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse use) { this.earlierUse = use; }
+
+    /**
      * Build order step 71: the request this step's turn finishes ("Finish the answer"), when its run is one that
      * finishes the step's own request; null otherwise.
      */

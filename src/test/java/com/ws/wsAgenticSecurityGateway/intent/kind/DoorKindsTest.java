@@ -142,6 +142,31 @@ class DoorKindsTest {
     }
 
     @Test
+    @DisplayName("Build order step 113: two values are of one type when the part's kind says so, when it can't tell, or "
+            + "when it has no types; what one of them is called is its type, else the kind's own word")
+    void types() {
+        DoorKinds support = TestKinds.support();
+        assertThat(support.sameType(DoorKinds.TARGET, "ORD-55120", "ORD-55121")).isTrue();
+        assertThat(support.sameType(DoorKinds.TARGET, "ORD-55120", "PAY-90311")).isFalse();
+        assertThat(support.sameType(DoorKinds.TARGET, "ORD-55120", "?")).as("one it can't tell").isTrue();
+        assertThat(support.sameType(DoorKinds.TARGET, "ORD-55120", null)).isTrue();
+        assertThat(support.typeWord(DoorKinds.TARGET, "ORD-55120")).isEqualTo("order");
+        assertThat(support.typeWord(DoorKinds.TARGET, "?")).isEqualTo("support record");
+        assertThat(TestKinds.finance().sameType(DoorKinds.TARGET, "AAPL", "MSFT")).isTrue();
+        assertThat(TestKinds.finance().typeWord(DoorKinds.TARGET, "AAPL")).isEqualTo("company");
+        assertThat(DoorKinds.NONE.sameType(DoorKinds.TARGET, "a", "b")).isTrue();
+        assertThat(DoorKinds.NONE.typeWord(DoorKinds.TARGET, "a")).isEqualTo("value");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: the door's own words for its values are every kind's; a door with none has none")
+    void nouns() {
+        assertThat(TestKinds.support().nouns()).contains("ticket", "orders", "payment", "money", "amount");
+        assertThat(TestKinds.finance().nouns()).contains("company", "stock", "shares", "email", "address");
+        assertThat(DoorKinds.NONE.nouns()).isEmpty();
+    }
+
+    @Test
     @DisplayName("A door whose kinds can't be read has none; a sign-in naming no app reads the default door's")
     void lookUp() {
         ValueKinds failing = new ValueKinds((tenant, door) -> {

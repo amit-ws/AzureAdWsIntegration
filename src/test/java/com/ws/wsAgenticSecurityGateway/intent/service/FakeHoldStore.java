@@ -457,6 +457,11 @@ public class FakeHoldStore extends HoldStore {
         rows.put(id, with(r, status, expiresAt != null ? expiresAt : r.expiresAt()));
     }
 
+    /** Closes a hold with this reason, whatever its state. */
+    public void close(UUID id, HoldStatus status, String reason) {
+        rows.put(id, withReason(rows.get(id), status, reason));
+    }
+
     private static StoredHold withReason(StoredHold r, HoldStatus status, String reason) {
         return new StoredHold(r.id(), r.kind(), r.card(), status, r.taskId(), r.callMac(), r.publicName(), r.tenant(),
                 r.expiresAt(), r.envelope(), reason);

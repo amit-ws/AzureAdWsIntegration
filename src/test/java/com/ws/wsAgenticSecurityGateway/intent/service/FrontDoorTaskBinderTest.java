@@ -1690,6 +1690,215 @@ class FrontDoorTaskBinderTest {
         assertThat(made().task().earlierValues()).as("unreadable: none").isEmpty();
     }
 
+    // ── What earlier answers brought back, and who earlier sends went to (build order step 113) ────────────────
+
+    private void storesNew() {
+        clearInvocations(store);
+        when(store.findForTurn(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(store.createTask(any(), any())).thenReturn(new TaskStore.Created(new TaskRef(UUID.randomUUID(), "s"),
+                true));
+    }
+
+    private void earlierWere(StoredTask... newestFirst) {
+        doReturn(List.of(newestFirst)).when(store).earlierInConversation(any(), any(), any(), any(), any(), any(),
+                any(), any(), any());
+    }
+
+    /** What an earlier request's answers brought back: each value with the typed ones it came through. */
+    private static com.ws.wsAgenticSecurityGateway.intent.binding.Bindings.View broughtBack(
+            Map<String, java.util.Set<String>> through, Map<String, Map<String, Object>> records) {
+        var view = mock(com.ws.wsAgenticSecurityGateway.intent.binding.Bindings.View.class);
+        when(view.rooted(eq(DoorKinds.TARGET), any())).thenAnswer(inv -> {
+            java.util.Collection<String> typed = inv.getArgument(1);
+            List<com.ws.wsAgenticSecurityGateway.intent.binding.Bindings.Rooted> out = new java.util.ArrayList<>();
+            through.forEach((value, roots) -> {
+                java.util.Set<String> of = new java.util.LinkedHashSet<>(roots);
+                of.retainAll(typed);
+                if (!of.isEmpty()) {
+                    out.add(new com.ws.wsAgenticSecurityGateway.intent.binding.Bindings.Rooted(value, of));
+                }
+            });
+            return out;
+        });
+        records.forEach((value, record) -> when(view.records(DoorKinds.TARGET, value)).thenReturn(List.of(record)));
+        return view;
+    }
+
+    private com.ws.wsAgenticSecurityGateway.intent.binding.Bindings supportDesk() {
+        IntentFactsService facts = new IntentFactsService(props, store, new TaskStateRegistry(props),
+                mock(ToolLabelCatalog.class));
+        facts.setKinds(com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds.always(TestKinds.support()));
+        binder.setIntentFactsService(facts);
+        var bindings = mock(com.ws.wsAgenticSecurityGateway.intent.binding.Bindings.class);
+        var nothing = broughtBack(Map.of(), Map.of());
+        when(bindings.view(any(), any())).thenReturn(nothing);
+        binder.setBindings(bindings);
+        return bindings;
+    }
+
+    private static Map<String, java.util.Set<String>> through(Object... valueAndRoot) {
+        Map<String, java.util.Set<String>> out = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < valueAndRoot.length; i += 2) {
+            out.computeIfAbsent((String) valueAndRoot[i], k -> new java.util.LinkedHashSet<>())
+                    .add((String) valueAndRoot[i + 1]);
+        }
+        return out;
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a request also keeps the values its earlier answers brought back, after the "
+            + "typed ones, each with the typed value it belongs to; none the person typed, names now or leaves out, "
+            + "and none through a value they leave out")
+    void cameBackSealed() {
+        var bindings = supportDesk();
+        storesNew();
+        readsAsOrder(List.of("T-10482"), List.of("ORD-55122"));
+        StoredTask newest = earlierRequest(TYPED, "ORD-55121", "C-2003");
+        StoredTask older = earlierRequest(TYPED, "ORD-55120", "ORD-55122", "PAY-90311");
+        earlierWere(newest, older);
+        var first = broughtBack(through("PAY-90314", "C-2003", "PAY-90314", "ORD-55121", "ORD-55120", "ORD-55121",
+                "C-2001", "T-10482"), Map.of("PAY-90314", Map.of("order_id", "ORD-55121", "payment_id", "PAY-90314")));
+        var second = broughtBack(through("PAY-90311", "ORD-55120", "PAY-90315", "ORD-55122", "PAY-90314", "ORD-55120",
+                "SUB-7001", "ORD-55120"), Map.of());
+        when(bindings.view("amitdev.local", newest.id())).thenReturn(first);
+        when(bindings.view("amitdev.local", older.id())).thenReturn(second);
+
+        assertThat(bind(inChat("chat-7")).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+
+        List<EarlierValue> earlier = made().task().earlierValues();
+        assertThat(earlier).extracting(e -> e.value() + " " + e.through()).containsExactly(
+                "ORD-55121 null", "C-2003 null", "ORD-55120 null", "PAY-90311 null",
+                "PAY-90314 ORD-55121",      // its record names the order; the customer only links to it
+                "C-2001 T-10482",           // through the ticket this message names
+                "SUB-7001 ORD-55120");
+        assertThat(earlier).filteredOn(e -> e.value().equals("PAY-90314")).singleElement()
+                .extracting(EarlierValue::request).as("the newest answer it came back in").isEqualTo(newest.id()
+                        .toString());
+        assertThat(earlier).noneMatch(EarlierValue::recipient);
+    }
+
+    @Test
+    @DisplayName("Build order step 113: at most 10 values from earlier answers are kept, the newest message's first; "
+            + "when what they brought back can't be read, only what the person typed is")
+    void cameBackBounded() {
+        var bindings = supportDesk();
+        storesNew();
+        readsAsOrder(List.of("T-10482"), List.of());
+        StoredTask newest = earlierRequest(TYPED, "ORD-55121");
+        StoredTask older = earlierRequest(TYPED, "ORD-55120");
+        earlierWere(newest, older);
+        Map<String, java.util.Set<String>> eight = new java.util.LinkedHashMap<>();
+        Map<String, java.util.Set<String>> four = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 12; i++) {
+            (i < 8 ? eight : four).put("SUB-" + (7000 + i), java.util.Set.of(i < 8 ? "ORD-55121" : "ORD-55120"));
+        }
+        var first = broughtBack(eight, Map.of());
+        var second = broughtBack(four, Map.of());
+        when(bindings.view("amitdev.local", newest.id())).thenReturn(first);
+        when(bindings.view("amitdev.local", older.id())).thenReturn(second);
+        bind(inChat("chat-7"));
+        assertThat(made().task().earlierValues()).filteredOn(e -> !e.typed()).hasSize(10)
+                .extracting(EarlierValue::value).startsWith("SUB-7000").endsWith("SUB-7009");
+
+        storesNew();
+        when(bindings.view(any(), any())).thenThrow(new IllegalStateException("database down"));
+        Map<String, Object> a = inChat("chat-7");
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, "6d1e5f2a-3b4c-4d5e-8f6a-7b8c9d0e1f2a"));
+        bind(a);
+        assertThat(made().task().earlierValues()).extracting(EarlierValue::value).containsExactly("ORD-55121",
+                "ORD-55120");
+    }
+
+    private static final CaptureInfo READ = new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v");
+
+    /** An earlier message that asked for a send to these recipients (none asked for: not to be done). */
+    private static StoredTask earlierSend(boolean asked, String... to) {
+        List<TaskSlot> recipients = new java.util.ArrayList<>();
+        for (String r : to) {
+            recipients.add(new TaskSlot(r, 0, r.length()));
+        }
+        TaskSpec spec = new TaskSpec(List.of(new com.ws.wsAgenticSecurityGateway.intent.model.Clause("send",
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND,
+                asked ? com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO
+                        : com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO_NOT,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN, List.of(), null, null, null, null,
+                List.of(), recipients, null, null)), List.of(), List.of(), null, READ.withTyped(TYPED));
+        StoredTask t = earlierRequest(TYPED);
+        var e = t.envelope();
+        return new StoredTask(t.id(), new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(e.v(), e.id(),
+                e.tenant(), e.owner(), e.turnId(), e.wordsS256(), spec, e.iat(), e.exp()), "ACTIVE", "trace");
+    }
+
+    /** The new message reads as these parts; what the person wrote for a recipient that is no address, or null. */
+    private void readsAsSend(String name, com.ws.wsAgenticSecurityGateway.intent.model.Clause... parts) {
+        TaskSpec spec = new TaskSpec(List.of(parts), List.of(), List.of(), null, READ);
+        when(capture.capture(anyString(), any(), any(), anyInt())).thenReturn(new IntentCaptureService.CaptureResult(
+                spec, "MODEL", 10, List.of(), Map.of(), name == null ? null : new TaskSlot(name, 0, name.length())));
+    }
+
+    private static com.ws.wsAgenticSecurityGateway.intent.model.Clause send(
+            com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity polarity, String... to) {
+        return new com.ws.wsAgenticSecurityGateway.intent.model.Clause("send",
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.SEND, polarity,
+                com.ws.wsAgenticSecurityGateway.intent.model.Clause.Mood.PLAIN, List.of(), null, null, null, null,
+                List.of(), java.util.Arrays.stream(to).map(r -> new TaskSlot(r, 0, r.length())).toList(), null, null);
+    }
+
+    private List<String> recipientsKept(String turn) {
+        Map<String, Object> a = inChat("chat-7");
+        a.put(RequestAttributeKeys.TURN_WORDS, TurnWords.fromValues(WORDS, turn));
+        assertThat(bind(a).outcome()).isEqualTo(WordsOutcome.Outcome.CREATED);
+        List<EarlierValue> earlier = made().task().earlierValues();
+        assertThat(earlier).allMatch(EarlierValue::recipient).allMatch(e -> e.through() == null);
+        return earlier.stream().map(EarlierValue::value).toList();
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a send that says no recipient, or only points at one, keeps who the earlier "
+            + "sends went to, each once, newest first, never the person; one that names someone, or asks for no send, "
+            + "keeps none")
+    void recipientsSealed() {
+        final var asked = com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO;
+        final var notAsked = com.ws.wsAgenticSecurityGateway.intent.model.Clause.Polarity.DO_NOT;
+        binder.setIntentFactsService(financeFacts());
+        StoredTask[] sends = {earlierSend(true, "Bob@example.com", "person@example.com"),
+                earlierSend(false, "eve@example.com"), earlierSend(true, "ann@example.com", "bob@example.com"),
+                earlierSend(true, "me")};
+        earlierWere(sends);
+
+        storesNew();
+        readsAsSend("her", send(asked));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000001")).containsExactly("Bob@example.com",
+                "ann@example.com");
+        storesNew();
+        readsAsSend(null, send(asked));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000002")).hasSize(2);
+        storesNew();
+        readsAsSend("the same address", send(asked));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000008")).as("the pack's own word for one")
+                .hasSize(2);
+        storesNew();
+        readsAsSend("Dana", send(asked));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000003")).as("someone by name").isEmpty();
+        storesNew();
+        readsAsSend(null, send(asked), send(asked, "carl@example.com"));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000004")).as("one part names someone").isEmpty();
+        storesNew();
+        readsAsSend(null, send(notAsked));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000005")).as("a send not to be done").isEmpty();
+        storesNew();
+        when(capture.capture(anyString(), any(), any(), anyInt())).thenReturn(new IntentCaptureService.CaptureResult(
+                modelSpec(), "MODEL", 10, List.of(), Map.of()));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000006")).as("a request that only reads").isEmpty();
+
+        storesNew();
+        earlierWere(earlierSend(true, "a@example.com", "b@example.com", "c@example.com"), earlierSend(true,
+                "d@example.com", "e@example.com", "f@example.com"));
+        readsAsSend(null, send(asked));
+        assertThat(recipientsKept("00000001-0000-4000-8000-000000000007")).containsExactly("a@example.com",
+                "b@example.com", "c@example.com", "d@example.com", "e@example.com");
+    }
+
     @Test
     @DisplayName("Build order step 75: a message that is one of the door's suggestions in force, word for word, counts "
             + "as typed whatever marks came with it; any other message is read by its marks")

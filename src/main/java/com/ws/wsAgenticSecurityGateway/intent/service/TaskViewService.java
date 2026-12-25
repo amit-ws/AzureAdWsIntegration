@@ -8,11 +8,14 @@ import com.ws.wsAgenticSecurityGateway.intent.wording.WordingRenderer;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
+import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskStep;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -160,6 +163,7 @@ public class TaskViewService {
         StopCause cause = causeOf(t, status);
         task.put("status", status);
         task.put("readCause", readCause(env.task()));
+        task.put("followsUp", followsUp(env.task())); // build order step 113
         // Step 23: why it stopped or ended, and a limit's number (as the gateway runs it now).
         task.put("stopCause", cause != null ? cause.code() : "ended".equals(status) ? END_TIME : null);
         task.put("stopLimit", cause != null ? cause.limit(properties) : null);
@@ -209,6 +213,51 @@ public class TaskViewService {
                 ? t.envelope().task().foundRecipients() : List.of());
         body.put("finish", finish);
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /** The most values from earlier messages the box lists by name; the rest are counted. */
+    static final int FOLLOWS_UP_LISTED = 6;
+
+    /**
+     * Build order step 113: what a request that leaves something open may go on with, for the person's own box: the
+     * values their earlier messages in the chat were about (named there, or come back in an answer to them), and that
+     * a send may go to someone those messages asked to send to (counted, never shown: its card shows who). Null for a
+     * request that says all it is about, and for one with nothing earlier.
+     */
+    static String followsUp(TaskSpec spec) {
+        if (spec == null) {
+            return null;
+        }
+        List<String> lines = new ArrayList<>();
+        List<String> about = !spec.leavesOpen() ? List.of()
+                : spec.earlierTargets().stream().map(EarlierValue::value).toList();
+        if (!about.isEmpty()) {
+            lines.add((!spec.targets().isEmpty() ? "Your message also points at something it doesn't name"
+                    : spec.offer().contains(OfferCause.UNNAMED) ? "Your message doesn't say which one you mean"
+                    : "Your message doesn't name anything to work on")
+                    + ", so it may use what your earlier messages were about: " + listed(about) + ".");
+        }
+        int people = spec.earlierRecipients().size();
+        if (people > 0) {
+            lines.add("Your message doesn't say who to send to, so it may go to " + (people == 1
+                    ? "someone an earlier message of yours asked to send to."
+                    : "one of the " + people + " people your earlier messages asked to send to."));
+        }
+        if (!lines.isEmpty() && (spec.mode() == TaskMode.WRITE || spec.sendAsked())) {
+            lines.add("Before anything is changed or sent, a card shows you " + (people == 0 ? "which one."
+                    : about.isEmpty() ? "who." : "which one, and who."));
+        }
+        return lines.isEmpty() ? null : String.join(" ", lines);
+    }
+
+    /** "A", "A and B", "A, B and C", with the ones past {@value #FOLLOWS_UP_LISTED} counted: "A, B, ... and 3 more". */
+    private static String listed(List<String> values) {
+        List<String> shown = new ArrayList<>(values.subList(0, Math.min(values.size(), FOLLOWS_UP_LISTED)));
+        if (values.size() > shown.size()) {
+            shown.add((values.size() - shown.size()) + " more");
+        }
+        return shown.size() < 2 ? String.join("", shown)
+                : String.join(", ", shown.subList(0, shown.size() - 1)) + " and " + shown.get(shown.size() - 1);
     }
 
     /**
@@ -498,7 +547,10 @@ public class TaskViewService {
         return wording.forDoor(p.tenant(), door != null && !door.isBlank() ? door : doorOf(p));
     }
 
-    /** The task's approvals, oldest first: what each is and where it stands. Never values or results. */
+    /**
+     * The task's approvals, oldest first: what each is and where it stands. Never the action's values or results; for a
+     * card the person closed because they meant another of their earlier values, that one ({@code askAgain}).
+     */
     private List<Map<String, Object>> approvals(ApprovalGuard.Person p, StoredTask t, Instant now) {
         List<Map<String, Object>> out = new ArrayList<>();
         // The words of the door the request came through (build order step 52), as its cards read everywhere.
@@ -549,6 +601,12 @@ public class TaskViewService {
                 String by = ApprovalService.withdrawnBy(o.hold());
                 if (by != null) {
                     a.put("withdrawnBy", by);
+                }
+                // Build order step 113: the one the person meant instead, so their app can offer asking again with it;
+                // not once their newer message ended the request, for they already moved on.
+                String meant = t.superseded() ? null : EarlierCard.meant(o.hold(), t.envelope());
+                if (meant != null) {
+                    a.put("askAgain", meant);
                 }
                 a.put("carriesCall", o.env().call() != null);
                 a.put("expiresAt", Instant.ofEpochSecond(o.env().exp()).toString());

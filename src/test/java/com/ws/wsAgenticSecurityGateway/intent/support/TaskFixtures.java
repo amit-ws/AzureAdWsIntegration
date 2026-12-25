@@ -55,7 +55,7 @@ public final class TaskFixtures {
     public static final String REVOKED = "REVOKED";
 
     /** The version of the capture checks that every task records today. */
-    public static final String VALIDATOR = "validator-v2";
+    public static final String VALIDATOR = "validator-v5";
 
     private TaskFixtures() {
     }

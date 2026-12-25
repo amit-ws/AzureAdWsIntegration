@@ -12,7 +12,8 @@ import java.util.List;
  * task check, fresh facts), and that re-check reserves the step, the repeat count and any room for unnamed values
  * again.
  *
- * @param v          format version: 6 since build order step 88 (a held step may also be a prompt or a resource read,
+ * @param v          format version: 7 since build order step 113 (it records the values from earlier messages a held
+ *                   step uses, and the one its card asks the person to pick); 6 since build order step 88 (a held step may also be a prompt or a resource read,
  *                   and a handover the other agent stopped partway has its own card); 5 since build order step 87 (a
  *                   held step may be a handover; it records the asking agent's own verified identity and the values
  *                   the person types again); 4 since build order step 74
@@ -46,6 +47,9 @@ import java.util.List;
  * @param exp        expires, epoch seconds
  * @param retypes    build order step 87: each value the person types again before the held step runs, in the card's
  *                   order, by a keyed fingerprint (never the value); empty for every other hold and in formats 1 to 4
+ * @param earlier    build order step 113: the values from the person's earlier messages the held step uses, and the
+ *                   one its card asks them to pick, by their places in the request's own list; null for a step that
+ *                   uses none, for every other hold and in formats 1 to 6
  */
 public record HoldEnvelope(
         int v,
@@ -69,10 +73,20 @@ public record HoldEnvelope(
         Add add,
         long iat,
         long exp,
-        List<Retype> retypes) {
+        List<Retype> retypes,
+        EarlierUse earlier) {
 
     public HoldEnvelope {
         retypes = retypes == null ? List.of() : List.copyOf(retypes);
+    }
+
+    /** A hold that uses no value from an earlier message: every hold before build order step 113. */
+    public HoldEnvelope(int v, String id, String tenant, Task task, Owner owner, String kind, String card,
+                        List<String> asks, List<String> askedBy, String reason, Capability capability, Actor actor,
+                        Call call, Flags flags, Label label, String retypeArg, String correlationId, String traceId,
+                        Add add, long iat, long exp, List<Retype> retypes) {
+        this(v, id, tenant, task, owner, kind, card, asks, askedBy, reason, capability, actor, call, flags, label,
+                retypeArg, correlationId, traceId, add, iat, exp, retypes, null);
     }
 
     /** A hold with no value to type again: every hold before build order step 87. */
@@ -81,7 +95,7 @@ public record HoldEnvelope(
                         Call call, Flags flags, Label label, String retypeArg, String correlationId, String traceId,
                         Add add, long iat, long exp) {
         this(v, id, tenant, task, owner, kind, card, asks, askedBy, reason, capability, actor, call, flags, label,
-                retypeArg, correlationId, traceId, add, iat, exp, List.of());
+                retypeArg, correlationId, traceId, add, iat, exp, List.of(), null);
     }
 
     public record Task(String id, String s256) {

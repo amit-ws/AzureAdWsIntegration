@@ -124,13 +124,15 @@ class ReaderReportServiceTest {
         List<Map<String, Object>> groups = (List<Map<String, Object>>) c.get("groups");
         assertThat(groups).extracting(g -> g.get("title")).containsExactly("Not to be done", "Values left out",
                 "Phrases that aren't a no", "Questions", "Questions, before who is asked about",
-                "Requests, not questions", "Asking about something", "Conditions");
+                "Requests, not questions", "Asking about something", "Conditions",
+                "Pointing at something said before", "Saying which one is meant");
         assertThat(groups).allSatisfy(g -> assertThat((List<String>) g.get("words")).isNotEmpty()
                 .doesNotHaveDuplicates());
         assertThat((List<String>) groups.get(0).get("words")).contains("don't", "never");
         assertThat((List<String>) groups.get(3).get("words")).contains("what", "did");
         assertThat((List<String>) groups.get(5).get("words")).contains("please", "can");
         assertThat((List<String>) groups.get(7).get("words")).contains("if", "only if", "once", "unless");
+        assertThat((List<String>) groups.get(8).get("words")).contains("it", "that", "her", "last");
         List<String> shown = new ArrayList<>();
         ReaderReportService.CUE_GROUPS.forEach(g -> shown.addAll(g.getValue()));
         assertThat(shown).doesNotHaveDuplicates()

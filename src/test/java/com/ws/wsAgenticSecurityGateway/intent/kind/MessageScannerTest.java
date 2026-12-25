@@ -650,6 +650,35 @@ class MessageScannerTest {
         }
 
         @Test
+        @DisplayName("step 113: a value only its input tells can be asked for too, once, and one the card settles "
+                + "another way is left out; what couldn't be checked stays so")
+        void withAndWithout() {
+            ValueKind company = TestKinds.finance().of(DoorKinds.TARGET).orElseThrow();
+            MessageScanner.Retype aapl = MessageScanner.retypeOf(company, "AAPL");
+            assertThat(aapl.kind()).isEqualTo("kind:company");
+            assertThat(aapl.words()).isEqualTo("a company");
+            assertThat(aapl.toString()).doesNotContain("AAPL");
+            assertThat(GATEWAY.typedKey(aapl.kind(), " aapl ", TestKinds.finance())).isEqualTo(aapl.key());
+
+            MessageScanner.Retypes one = MessageScanner.Retypes.NONE.with(aapl);
+            assertThat(one.values()).containsExactly(aapl);
+            assertThat(one.with(MessageScanner.retypeOf(company, "AAPL"))).isSameAs(one);
+            MessageScanner.Retypes two = one.with(MessageScanner.retypeOf(company, "MSFT"));
+            assertThat(two.values()).hasSize(2);
+            assertThat(two.without("kind:company", "AAPL").values()).extracting(MessageScanner.Retype::key)
+                    .containsExactly("MSFT");
+            assertThat(two.without("kind:record", "AAPL").values()).as("another kind's").hasSize(2);
+            assertThat(two.without(null, "AAPL")).isSameAs(two);
+            assertThat(two.without("kind:company", null)).isSameAs(two);
+            assertThat(MessageScanner.Retypes.NONE.values()).isEmpty();
+
+            MessageScanner.Retypes unsure = new MessageScanner.Retypes(List.of(aapl), true, true);
+            assertThat(unsure.with(two.values().get(1)).unchecked()).isTrue();
+            assertThat(unsure.without("kind:company", "AAPL").unkeyed()).isTrue();
+            assertThat(unsure.without("kind:company", "AAPL").typable()).isFalse();
+        }
+
+        @Test
         @DisplayName("a value's words read as the one meant")
         void theWords() {
             assertThat(MessageScanner.the("an account number")).isEqualTo("the account number");

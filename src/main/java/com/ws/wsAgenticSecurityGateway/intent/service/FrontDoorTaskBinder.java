@@ -3,6 +3,8 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.authConfig.service.AuthConfigService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
+import com.ws.wsAgenticSecurityGateway.intent.capture.Grammar;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
@@ -48,6 +50,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -157,6 +160,14 @@ public class FrontDoorTaskBinder {
         this.facts = facts;
     }
 
+    /** Build order step 113: what the answers to the person's earlier messages brought back. Optional, for tests. */
+    private volatile Bindings bindings;
+
+    @Autowired(required = false)
+    public void setBindings(Bindings bindings) {
+        this.bindings = bindings;
+    }
+
     /** Build order step 72: a newer message ends the old request. Optional, for tests. */
     private volatile NewerMessageService newer;
 
@@ -243,16 +254,22 @@ public class FrontDoorTaskBinder {
     static final int MOST_EARLIER_MESSAGES = 5;
     /** The most earlier values a request keeps (build order step 75). */
     static final int MOST_EARLIER_VALUES = 10;
+    /** The most values earlier answers brought back a request keeps (build order step 113). */
+    static final int MOST_EARLIER_BACK = 10;
+    /** The most people earlier sends went to a request keeps (build order step 113). */
+    static final int MOST_EARLIER_RECIPIENTS = 5;
 
     /**
      * Build order step 98: a send's recipient the person wrote as a name ("the finance team"), found through one of the
      * tenant's directory tools, becomes the recipient of each send part that has none, in the place of the name in
      * their words: sealed into the request, it counts as named and shows before any send. The request is unchanged
-     * when there's no such name, every send part has a recipient, or nothing is found. Never throws.
+     * when there's no such name, every send part has a recipient, or nothing is found. Words that only point at
+     * someone ("her") are no name to look up (build order step 113). Never throws.
      */
     private TaskSpec foundRecipient(String tenant, TaskSlot name, TaskSpec spec, DoorKinds kinds) {
         com.ws.wsAgenticSecurityGateway.intent.setup.Resolvers r = resolvers;
-        if (r == null || name == null || spec == null || spec.clauses() == null || spec.clauses().stream().noneMatch(
+        if (r == null || name == null || onlyPoints(name, kinds) || spec == null
+                || spec.clauses() == null || spec.clauses().stream().noneMatch(
                 c -> c != null && c.effect() == Clause.Effect.SEND
                         && (c.recipients() == null || c.recipients().isEmpty()))) {
             return spec;
@@ -270,22 +287,37 @@ public class FrontDoorTaskBinder {
     }
 
     /**
-     * Build order step 75: the values the person typed in their earlier messages of this conversation at this door, made
-     * in the last day, newest first: what each earlier request asked about, read from what the person typed, from
-     * their last {@value #MOST_EARLIER_MESSAGES} such messages, at most {@value #MOST_EARLIER_VALUES} values, each once.
-     * A value this request names or leaves out isn't one (it was said again, or ruled out), nor is one the door's kind
-     * for what a request is about no longer reads, and an earlier message read before typed text was marked, or with
-     * nothing typed in it, gives none. Never throws: when the earlier requests can't be read, there are none.
+     * What the person's earlier messages of this conversation at this door give a new request, made in the last day,
+     * newest first, from their last {@value #MOST_EARLIER_MESSAGES} such messages with something typed in them:
+     * <ul>
+     *   <li>the values those messages named, read from what the person typed (build order step 75), at most
+     *       {@value #MOST_EARLIER_VALUES};</li>
+     *   <li>the values their answers brought back through one of those, or through one this message names, in fields
+     *       the system writes (build order step 113), at most {@value #MOST_EARLIER_BACK}, each with the typed value it
+     *       came back through;</li>
+     *   <li>who their sends went to, when this message sends something and only points at who to, or doesn't say
+     *       (build order step 113), at most {@value #MOST_EARLIER_RECIPIENTS}, never the person themself.</li>
+     * </ul>
+     * Each value once. A value this request names or leaves out isn't one (it was said again, or ruled out), nor is
+     * one the door's kind no longer reads, and an earlier message read before typed text was marked, or with nothing
+     * typed in it, gives none. Never throws: when the earlier requests can't be read, there are none.
+     *
+     * @param name     a recipient the person wrote that is no address, or null
+     * @param ownEmail the person's own address, or null
      */
     private List<EarlierValue> earlierValues(String tenant, String sub, String idp, String azp, String conversation,
-                                             Long sentAt, String turnId, TaskSpec spec, DoorKinds kinds) {
+                                             Long sentAt, String turnId, TaskSpec spec, TaskSlot name, String ownEmail,
+                                             DoorKinds kinds) {
         try {
             DoorKinds k = kinds != null ? kinds : DoorKinds.NONE;
             Set<String> said = new HashSet<>();
+            // Every typed value an answer's values may trace to, as this request writes it.
+            Map<String, String> typed = new LinkedHashMap<>();
             for (TaskTarget t : spec.targets()) {
                 String key = t != null && t.value() != null ? k.key(DoorKinds.TARGET, t.value()) : null;
                 if (key != null) {
                     said.add(key);
+                    typed.putIfAbsent(key, t.value());
                 }
             }
             if (spec.excluded() != null) {
@@ -295,42 +327,146 @@ public class FrontDoorTaskBinder {
                                 .orElseGet(() -> k.key(DoorKinds.TARGET, x.value()));
                         if (key != null) {
                             said.add(key);
+                            typed.remove(key);
                         }
                     }
                 }
             }
             Instant now = Instant.now();
-            Map<String, EarlierValue> out = new LinkedHashMap<>();
-            int messages = 0;
+            List<StoredTask> messages = new ArrayList<>();
             for (StoredTask t : taskStore.earlierInConversation(tenant, sub, idp, azp, conversation, sentAt, turnId,
                     now.minus(NewerMessageService.LOOK_BACK), now)) {
                 TaskSpec before = t.envelope().task();
-                TypedWords typed = before != null && before.capture() != null ? before.capture().typed() : null;
-                if (typed == null || typed.marks() != TypedWords.Marks.MARKED || typed.typed() == 0) {
+                TypedWords words = before != null && before.capture() != null ? before.capture().typed() : null;
+                if (words == null || words.marks() != TypedWords.Marks.MARKED || words.typed() == 0) {
                     continue;
                 }
-                if (++messages > MOST_EARLIER_MESSAGES) {
+                messages.add(t);
+                if (messages.size() >= MOST_EARLIER_MESSAGES) {
                     break;
                 }
-                Long sent = t.envelope().seal() != null ? t.envelope().seal().sentAt() : null;
-                long at = sent != null ? Math.max(1L, sent / 1000L) : t.envelope().iat();
-                for (TaskTarget v : before.targets()) {
+            }
+            Map<String, EarlierValue> own = new LinkedHashMap<>();
+            for (StoredTask t : messages) {
+                for (TaskTarget v : t.envelope().task().targets()) {
                     String key = v != null && v.value() != null ? k.key(DoorKinds.TARGET, v.value()) : null;
-                    if (key == null || said.contains(key) || out.containsKey(key)) {
-                        continue;
-                    }
-                    out.put(key, new EarlierValue(v.value(), t.id().toString(), at));
-                    if (out.size() >= MOST_EARLIER_VALUES) {
-                        return List.copyOf(out.values());
+                    if (key != null && own.size() < MOST_EARLIER_VALUES && !said.contains(key)) {
+                        own.putIfAbsent(key, new EarlierValue(v.value(), t.id().toString(), sentAt(t)));
                     }
                 }
             }
-            return List.copyOf(out.values());
+            own.forEach((key, e) -> typed.putIfAbsent(key, e.value()));
+            List<EarlierValue> out = new ArrayList<>(own.values());
+            out.addAll(cameBack(tenant, messages, typed, said, k));
+            if (leavesWhoTo(spec, name, k)) {
+                out.addAll(wentTo(messages, ownEmail, k));
+            }
+            return List.copyOf(out);
         } catch (RuntimeException e) {
             log.warn("Front door: the person's earlier messages in the conversation couldn't be read ({}); the request "
                     + "has no earlier values", e.getClass().getSimpleName());
             return List.of();
         }
+    }
+
+    /** When an earlier message was sent, in epoch seconds: when the door received it, else when its request was made. */
+    private static long sentAt(StoredTask t) {
+        Long sent = t.envelope().seal() != null ? t.envelope().seal().sentAt() : null;
+        return sent != null ? Math.max(1L, sent / 1000L) : t.envelope().iat();
+    }
+
+    /**
+     * Build order step 113: the values the answers to these earlier messages brought back, as bound to their requests
+     * in fields the system writes, that trace to one of these typed values; each with the typed value it came back
+     * through: one it belongs to before one it only traces to, and one this message names before any other. A value the
+     * person typed themself, or one this message names or leaves out, isn't one. None when what the answers brought
+     * back can't be read.
+     */
+    private List<EarlierValue> cameBack(String tenant, List<StoredTask> messages, Map<String, String> typed,
+                                        Set<String> said, DoorKinds k) {
+        Bindings b = bindings;
+        if (b == null || typed.isEmpty()) {
+            return List.of();
+        }
+        try {
+            Map<String, EarlierValue> out = new LinkedHashMap<>();
+            for (StoredTask t : messages) {
+                Bindings.View view = b.view(tenant, t.id());
+                for (Bindings.Rooted v : view.rooted(DoorKinds.TARGET, typed.keySet())) {
+                    if (out.size() >= MOST_EARLIER_BACK) {
+                        return List.copyOf(out.values());
+                    }
+                    String key = k.key(DoorKinds.TARGET, v.shown());
+                    if (key == null || said.contains(key) || typed.containsKey(key)
+                            || v.shown().length() > TaskStore.MAX_EARLIER_VALUE) {
+                        continue;
+                    }
+                    Set<String> of = ValueTraces.belongsTo(key, v.roots(), view.records(DoorKinds.TARGET, key), k);
+                    String through = typed.entrySet().stream()
+                            .filter(e -> (of.isEmpty() ? v.roots() : of).contains(e.getKey()))
+                            .map(Map.Entry::getValue).findFirst().orElse(null);
+                    if (through != null) {
+                        out.putIfAbsent(key, new EarlierValue(v.shown(), t.id().toString(), sentAt(t), null, through));
+                    }
+                }
+            }
+            return List.copyOf(out.values());
+        } catch (RuntimeException e) {
+            log.warn("Front door: what the answers to the person's earlier messages brought back couldn't be read "
+                    + "({}); the request keeps only what they typed", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /**
+     * Build order step 113: whether the request sends something and leaves open who to: it has a send asked to be done,
+     * none of them names a recipient, and what the person wrote for one, if anything, only points at someone ("her").
+     */
+    private static boolean leavesWhoTo(TaskSpec spec, TaskSlot name, DoorKinds kinds) {
+        boolean asked = false;
+        for (Clause c : spec.clauses() == null ? List.<Clause>of() : spec.clauses()) {
+            if (c == null || c.effect() != Clause.Effect.SEND || !c.asked()) {
+                continue;
+            }
+            if (c.recipients() != null && !c.recipients().isEmpty()) {
+                return false;
+            }
+            asked = true;
+        }
+        return asked && (name == null || onlyPoints(name, kinds));
+    }
+
+    /** Whether what the person wrote for a recipient only points at someone ("her", "the same address"). */
+    private static boolean onlyPoints(TaskSlot name, DoorKinds kinds) {
+        return Grammar.english().points(name.value(), kinds == null ? Set.of() : kinds.nouns());
+    }
+
+    /**
+     * Build order step 113: who the sends these earlier messages asked for went to, as the person typed them or a
+     * directory tool found them, each address once; never the person themself.
+     */
+    private static List<EarlierValue> wentTo(List<StoredTask> messages, String ownEmail, DoorKinds k) {
+        Map<String, EarlierValue> out = new LinkedHashMap<>();
+        for (StoredTask t : messages) {
+            TaskSpec before = t.envelope().task();
+            for (Clause c : before.clauses() == null ? List.<Clause>of() : before.clauses()) {
+                if (c == null || c.effect() != Clause.Effect.SEND || !c.asked() || c.recipients() == null) {
+                    continue;
+                }
+                for (TaskSlot to : c.recipients()) {
+                    String who = to == null ? null : to.value();
+                    String key = who == null || k.isSelf(DoorKinds.RECIPIENT, who) ? null
+                            : k.key(DoorKinds.RECIPIENT, who);
+                    if (key != null && out.size() < MOST_EARLIER_RECIPIENTS
+                            && who.length() <= TaskStore.MAX_EARLIER_VALUE
+                            && !k.same(DoorKinds.RECIPIENT, who, ownEmail)) {
+                        out.putIfAbsent(key, new EarlierValue(who, t.id().toString(), sentAt(t),
+                                EarlierValue.RECIPIENT, null));
+                    }
+                }
+            }
+        }
+        return List.copyOf(out.values());
     }
 
     /** Stops the turn's request if the person pressed Stop before it existed (M1). Never throws. */
@@ -463,10 +599,13 @@ public class FrontDoorTaskBinder {
             // couldn't be read keeps none: nothing it asked for can be read, so nothing earlier can stand in for it.
             boolean read = captured.spec().capture() != null
                     && captured.spec().capture().method() != CaptureMethod.FALLBACK;
-            TaskSpec spec = conversation != null && read ? captured.spec().withEarlier(earlierValues(tenant, sub, idp,
-                    azp, conversation, sentAt, words.turnId(), captured.spec(), doorKinds)) : captured.spec();
             // Build order step 98: a send's recipient the person wrote as a name, found through a directory tool.
-            spec = read ? foundRecipient(tenant, captured.recipientName(), spec, doorKinds) : spec;
+            TaskSpec spec = read ? foundRecipient(tenant, captured.recipientName(), captured.spec(), doorKinds)
+                    : captured.spec();
+            if (conversation != null && read) {
+                spec = spec.withEarlier(earlierValues(tenant, sub, idp, azp, conversation, sentAt, words.turnId(),
+                        spec, captured.recipientName(), str(raw.get("email")), doorKinds));
+            }
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
                     spec, traceHint, capturedIn == IntentMode.WATCH,

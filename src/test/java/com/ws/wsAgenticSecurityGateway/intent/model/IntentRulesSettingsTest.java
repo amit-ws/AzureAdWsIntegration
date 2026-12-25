@@ -128,5 +128,13 @@ class IntentRulesSettingsTest {
             assertThat(IntentRules.cards(null, true)).containsExactly(HoldCard.POLICY);
             assertThat(IntentRules.cards(null, false)).isEmpty();
         }
+
+        @Test
+        @DisplayName("build order step 113: what the request itself asked of a step, strongest first, for a card another "
+                + "reason leads")
+        void onlyAsked() {
+            assertThat(IntentRules.onlyAsked()).containsExactly(HoldCard.CONDITION, HoldCard.QUESTION,
+                    HoldCard.CHANGE_IN_RESEARCH);
+        }
     }
 }

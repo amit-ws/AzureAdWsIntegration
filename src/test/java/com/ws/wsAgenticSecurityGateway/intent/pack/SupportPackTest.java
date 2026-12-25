@@ -61,7 +61,7 @@ class SupportPackTest {
             + "like the finance order, a refund is flagged as asking the person every time")
     void shipsClean() {
         PackFile p = pack();
-        assertThat(p.packVersion()).isEqualTo(2);
+        assertThat(p.packVersion()).isEqualTo(3);
         assertThat(p.items()).hasSizeLessThanOrEqualTo(PackFile.MAX_ITEMS);
         List<PackValidator.Finding> alone = PackValidator.check(p.items(), PackValidatorTest.GATEWAY, null);
         assertThat(PackValidatorTest.refusals(alone)).isEmpty();

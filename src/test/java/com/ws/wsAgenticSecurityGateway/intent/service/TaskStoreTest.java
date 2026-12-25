@@ -1779,6 +1779,47 @@ class TaskStoreTest {
             assertThatThrownBy(() -> made("t75-25", "sub-1", "agent-console", CHAT, 1_000L,
                     readSpec().withEarlier(eleven), NOW)).isInstanceOf(IllegalArgumentException.class);
 
+            // Build order step 113: what the answers brought back, and who the sends went to, each kind in its limit.
+            EarlierValue typed = new EarlierValue("ORD-1", other, 1L);
+            List<EarlierValue> full = new java.util.ArrayList<>();
+            for (int i = 0; i < 10; i++) {
+                full.add(i == 0 ? typed : new EarlierValue("V" + i, other, 1L));
+            }
+            for (int i = 0; i < 10; i++) {
+                full.add(new EarlierValue("PAY-" + i, other, 1L, null, "ORD-1"));
+            }
+            for (int i = 0; i < 5; i++) {
+                full.add(new EarlierValue(i == 0 ? "ORD-1" : "p" + i + "@example.com", other, 1L,
+                        EarlierValue.RECIPIENT, null)); // the same text may be both
+            }
+            TaskStore.Created most = made("t113-1", "sub-1", "agent-console", CHAT, 1_000L,
+                    readSpec().withEarlier(full), NOW);
+            TaskSpec kept = check(most.ref()).task().envelope().task();
+            assertThat(kept.earlierValues()).isEqualTo(full);
+            assertThat(kept.earlierTargets()).hasSize(20);
+            assertThat(kept.earlierRecipients()).hasSize(5);
+            for (EarlierValue tooMany : List.of(new EarlierValue("PAY-x", other, 1L, null, "ORD-1"),
+                    new EarlierValue("x@example.com", other, 1L, EarlierValue.RECIPIENT, null),
+                    new EarlierValue("V10", other, 1L))) {
+                List<EarlierValue> over = new java.util.ArrayList<>(full);
+                over.add(tooMany);
+                assertThatThrownBy(() -> made("t113-2", "sub-1", "agent-console", CHAT, 1_000L,
+                        readSpec().withEarlier(over), NOW)).isInstanceOf(IllegalArgumentException.class)
+                        .hasMessageContaining("at most 10 values from earlier messages, 10 their answers brought back "
+                                + "and 5 people their sends went to");
+            }
+            assertThatThrownBy(() -> made("t113-3", "sub-1", "agent-console", CHAT, 1_000L, readSpec().withEarlier(
+                    List.of(new EarlierValue("PAY-1", other, 1L, null, "ORD-1"))), NOW))
+                    .as("through a value the request doesn't have").isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("came through one the person typed");
+            assertThatThrownBy(() -> made("t113-4", "sub-1", "agent-console", CHAT, 1_000L, readSpec().withEarlier(
+                    List.of(typed, new EarlierValue("PAY-1", other, 1L, null, "ORD-1"),
+                            new EarlierValue("SUB-1", other, 1L, null, "PAY-1"))), NOW))
+                    .as("through another that came back").isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> made("t113-5", "sub-1", "agent-console", CHAT, 1_000L, readSpec().withEarlier(
+                    List.of(new EarlierValue("x".repeat(TaskStore.MAX_EARLIER_VALUE + 1), other, 1L))), NOW))
+                    .isInstanceOf(IllegalArgumentException.class);
+
             TaskStore.Created plain = made("t75-22", 3_000L, NOW);
             assertThat(rows.get(plain.ref().id()).getTaskJson()).doesNotContain("earlier").doesNotContain("cutFrom")
                     .doesNotContain("suggestion");

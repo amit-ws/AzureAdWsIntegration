@@ -47,6 +47,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
 import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -317,6 +318,7 @@ class ApprovalServiceTest {
         ((ObjectNode) tree.get("flags")).remove("pastedValue"); // nor, before build order step 74, a pasted-value flag
         tree.remove("retypes"); // nor, before build order step 87, values to type again
         ((ObjectNode) tree.get("actor")).remove("workload"); // or the asking agent's own identity
+        tree.remove("earlier"); // nor, before build order step 113, values from earlier messages
         tree.put("v", 1);
         String json = new String(CanonicalJson.bytes(tree), StandardCharsets.UTF_8);
         rows.get(old).setHoldJson(json);
@@ -1240,20 +1242,6 @@ class ApprovalServiceTest {
     }
 
     @Test
-    @DisplayName("Build order step 75: the values a card restates are its own that the request has only from earlier "
-            + "messages, in the card's order, each once; none for a request without earlier messages")
-    void earlierNamed() {
-        orderRequestWithEarlier("TSLA", "AAPL");
-        assertThat(ApprovalService.earlierNamed(envelope, List.of("MSFT", "AAPL", "TSLA", "AAPL"),
-                TestKinds.finance())).containsExactly("AAPL", "TSLA");
-        assertThat(ApprovalService.earlierNamed(envelope, List.of("MSFT"), TestKinds.finance())).isEmpty();
-        assertThat(ApprovalService.earlierNamed(envelope, List.of(), TestKinds.finance())).isEmpty();
-        assertThat(ApprovalService.earlierNamed(null, List.of("TSLA"), TestKinds.finance())).isEmpty();
-        orderRequest();
-        assertThat(ApprovalService.earlierNamed(envelope, List.of("MSFT"), TestKinds.finance())).isEmpty();
-    }
-
-    @Test
     @DisplayName("Build order step 75: an order for a company the person named only in an earlier message restates it, "
             + "first on its card, in the door's words; since build order step 90 the outside-content note is the "
             + "card's banner, not a warning")
@@ -1293,6 +1281,245 @@ class ApprovalServiceTest {
                 .orElseThrow();
         assertThat((List<?>) card.get("warnings")).first().isEqualTo("You named NVDA in an earlier message, not in "
                 + "this one. Check this is the company you mean.");
+    }
+
+    // ── Which one the person means (build order step 113) ─────────────────────────────────────────────────
+
+    /** The step uses the earlier value at this place, and the person's words could mean each of these. */
+    private static EarlierUse asks(int held, Integer... options) {
+        return new EarlierUse(List.of(new EarlierUse.Used(held, null)), new EarlierUse.Pick(null, "company", held,
+                List.of(options)));
+    }
+
+    /** An order for 10 of a company, held with what its checks found about earlier messages. */
+    private UUID earlierHold(String symbol, EarlierUse use, String... trueFacts) {
+        HoldRequest q = holdRequest(ORDER, new HashMap<>(Map.of("symbol", symbol, "side", "BUY", "quantity", 10)),
+                ORDER_SCHEMA, facts("WRITE", trueFacts), chain("advisor", true), false, AGENT_ID,
+                "intent-confirm-order");
+        q.hop().noteEarlierUse(use);
+        HoldOutcome o = holds.hold(q);
+        assertThat(o.holdId()).as(o.result().name()).isNotNull();
+        assertThat(store.verify(o.holdId()).hold().envelope().earlier()).isEqualTo(use);
+        return o.holdId();
+    }
+
+    private UUID earlierHold(String symbol, EarlierUse use) {
+        return earlierHold(symbol, use, IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.EARLIER_VALUE);
+    }
+
+    private ApprovalService.Reply pick(UUID id, String picked) {
+        return service.approve(person, id.toString(), null, List.of(), null, picked, Instant.now());
+    }
+
+    private void refusedAndWaiting(ApprovalService.Reply r, int status, String error, UUID id) {
+        assertThat(r.status()).as(error).isEqualTo(status);
+        assertThat(r.body()).containsEntry("error", error).containsEntry("stillWaiting", true);
+        assertThat(status(id)).as(error).isEqualTo(HoldStatus.PENDING);
+        verify(orchestrator, never()).runApproved(any(), any(), any());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> part(Map<String, Object> m, String key) {
+        return (Map<String, Object>) m.get(key);
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a card with one thing the person could mean restates it and asks nothing: it "
+            + "runs on Approve, and a stray pick changes nothing")
+    void earlierOnlyRestated() {
+        cardWords("advisor", TENANT);
+        orderRequestWithEarlier("TSLA");
+        UUID id = earlierHold("TSLA", new EarlierUse(List.of(new EarlierUse.Used(0, null)), null));
+        Map<String, Object> card = onlyCard();
+        assertThat(card).doesNotContainKey("pick").containsEntry("canRun", true)
+                .containsEntry("values", Map.of("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        assertThat((List<?>) card.get("warnings")).singleElement().isEqualTo("You named TSLA in an earlier message, "
+                + "not in this one. Check this is the company you mean.");
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(pick(id, "AAPL").status()).isEqualTo(200);
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+        assertThat(answerRecords()).singleElement().satisfies(m -> assertThat(m).doesNotContainKey("pick"));
+    }
+
+    /** The payloads of the answers recorded in line. */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> answerRecords() {
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit, atLeastOnce()).recordIntentApprovalNow(any(), eq(AuditEventType.INTENT_HOLD_ANSWERED), any(),
+                any(), any(), any(), any(), any(), any(), any(), payload.capture(), any(), any(), any());
+        return payload.getAllValues();
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a card that asks which one is meant is blind: whichever the step uses, it reads "
+            + "the same, apart from the part the page shows after the pick")
+    void pickIsBlind() throws Exception {
+        cardWords("advisor", TENANT);
+        orderRequestWithEarlier("TSLA", "AAPL", "MSFT");
+        List<String> blind = new ArrayList<>();
+        for (int held : new int[]{0, 1, 2}) {
+            rows.clear();
+            String symbol = List.of("TSLA", "AAPL", "MSFT").get(held);
+            earlierHold(symbol, asks(held, 0, 1, 2));
+            Map<String, Object> card = new LinkedHashMap<>(onlyCard());
+            Map<String, Object> pick = new LinkedHashMap<>(part(card, "pick"));
+            assertThat(card).containsEntry("values", null).containsEntry("roles", null).containsEntry("canRun", true)
+                    .containsEntry("note", null).containsEntry("answers", List.of("approve", "reject"));
+            assertThat((List<?>) card.get("warnings")).isEmpty();
+            assertThat(pick).containsEntry("question", "Which company do you mean?").containsEntry("held", symbol);
+            Map<String, Object> then = part(pick, "then");
+            assertThat(then).containsEntry("values", Map.of("symbol", symbol, "side", "BUY", "quantity", 10))
+                    .containsEntry("warnings", List.of("You named " + symbol + " in an earlier message, not in this "
+                            + "one. Check this is the company you mean."));
+            assertThat(part(then, "roles")).containsEntry("targets", List.of(symbol)).containsEntry("quantity", "10");
+            pick.remove("held");
+            pick.remove("then");
+            card.put("pick", pick);
+            for (String own : List.of("id", "ref", "heldAt", "expiresAt")) {
+                card.remove(own);
+            }
+            blind.add(new ObjectMapper().writeValueAsString(card));
+        }
+        assertThat(blind).hasSize(3).containsOnly(blind.get(0));
+        assertThat(blind.get(0)).contains("TSLA").contains("AAPL").contains("MSFT");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: nothing runs until the person picks one the card lists; with the one the step "
+            + "uses it runs once, and the record says so without the value")
+    void pickTheHeldOne() {
+        orderRequestWithEarlier("TSLA", "AAPL", "MSFT");
+        UUID id = earlierHold("AAPL", asks(1, 0, 1));
+        runs(ApprovedRun.Outcome.DONE, ok());
+        refusedAndWaiting(approve(id), 422, "Pick which company you mean first. Nothing was run.", id);
+        refusedAndWaiting(pick(id, "  "), 422, "Pick which company you mean first. Nothing was run.", id);
+        for (String notListed : List.of("MSFT", "NVDA", "the second one")) {
+            refusedAndWaiting(pick(id, notListed), 422, "That isn't one of the choices on this card. Nothing was run.",
+                    id);
+        }
+        ApprovalService.Reply r = pick(id, "aapl");
+        assertThat(r.status()).isEqualTo(200);
+        assertThat(r.body()).containsEntry("outcome", "done").doesNotContainKey("askAgain");
+        assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+        verify(orchestrator, times(1)).runApproved(any(), any(), any());
+        assertThat(answerRecords()).singleElement().satisfies(m -> {
+            assertThat(m).containsEntry("answer", "APPROVE").containsEntry("pick", "HELD");
+            assertThat(m.toString()).doesNotContain("AAPL").doesNotContain("TSLA");
+        });
+    }
+
+    @Test
+    @DisplayName("Build order step 113: picking another one closes the card and runs nothing, as saying no does, from "
+            + "Approve or Decline; the person is told how to go on, and no record or log carries a value")
+    @SuppressWarnings("unchecked")
+    void pickAnother() throws Exception {
+        orderRequestWithEarlier("TSLA", "AAPL");
+        for (boolean byDecline : new boolean[]{false, true}) {
+            rows.clear();
+            org.mockito.Mockito.clearInvocations(audit);
+            UUID id = earlierHold("TSLA", asks(0, 0, 1));
+            ApprovalService.Reply r = byDecline ? service.decline(person, id.toString(), "AAPL", Instant.now())
+                    : pick(id, "AAPL");
+            assertThat(r.status()).isEqualTo(200);
+            assertThat(r.body()).containsEntry("outcome", "picked_other").containsEntry("askAgain", "AAPL")
+                    .containsEntry("message", "This was for TSLA, so it won't run. Send your request again and name "
+                            + "AAPL.").containsEntry("ref", ApprovalService.ref(id));
+            assertThat(status(id)).isEqualTo(HoldStatus.REJECTED);
+            assertThat(rows.get(id).getStatusReason()).doesNotContain("AAPL").doesNotContain("TSLA");
+            verify(orchestrator, never()).runApproved(any(), any(), any());
+            assertThat(answerRecords()).singleElement().satisfies(m -> {
+                assertThat(m).containsEntry("answer", "REJECT").containsEntry("pick", "OTHER");
+                assertThat(m.toString()).doesNotContain("AAPL").doesNotContain("TSLA");
+            });
+            assertThat(service.status(person, id.toString(), Instant.now()).body()).containsEntry("status", "declined")
+                    .containsEntry("askAgain", "AAPL")
+                    .containsEntry("message", "You meant a different one, so it didn't run.");
+            List<Map<String, Object>> recent = (List<Map<String, Object>>) service.list(person, Instant.now()).body()
+                    .get("recent");
+            assertThat(recent).singleElement().satisfies(m -> {
+                assertThat(m).containsEntry("label", "Not the one you meant").containsEntry("status", "declined");
+                assertThat(new ObjectMapper().writeValueAsString(m)).doesNotContain("AAPL").doesNotContain("TSLA");
+            });
+            ApprovalService.Reply late = pick(id, "TSLA");
+            assertThat(late.status()).isEqualTo(409);
+            assertThat(late.body()).containsEntry("error", "This was already declined.");
+        }
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("AAPL")
+                || e.getFormattedMessage().contains("TSLA"));
+    }
+
+    @Test
+    @DisplayName("Build order step 113: Decline always works: with the step's own value, one the card doesn't list or "
+            + "none, it is a plain no")
+    void declineWithAnyPick() {
+        orderRequestWithEarlier("TSLA", "AAPL", "MSFT");
+        for (String picked : new String[]{null, "", "TSLA", "MSFT", "something else"}) {
+            rows.clear();
+            UUID id = earlierHold("TSLA", asks(0, 0, 1));
+            ApprovalService.Reply r = service.decline(person, id.toString(), picked, Instant.now());
+            assertThat(r.body()).as(String.valueOf(picked)).containsEntry("outcome", "declined")
+                    .containsEntry("message", "Declined. It won't run.").doesNotContainKey("askAgain");
+            assertThat(status(id)).isEqualTo(HoldStatus.REJECTED);
+            assertThat(service.status(person, id.toString(), Instant.now()).body())
+                    .containsEntry("message", "You declined it. It won't run.").doesNotContainKey("askAgain");
+        }
+        UUID plain = quoteHold();
+        assertThat(service.decline(person, plain.toString(), "TSLA", Instant.now()).body())
+                .as("a card that asks nothing").containsEntry("outcome", "declined");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: the pick comes before anything typed again: another one closes the card without "
+            + "it, the step's own still has to be typed")
+    void pickThenTypeAgain() {
+        cardWords("advisor", TENANT);
+        orderRequestWithEarlier("TSLA", "AAPL");
+        state.markOutsideContentRead("alphavantage_NEWS_SENTIMENT");
+        UUID id = earlierHold("TSLA", asks(0, 0, 1));
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("retype", Map.of("field", "quantity", "what", "quantity", "because", "outside"));
+        assertThat((String) card.get("outside")).contains("outside content");
+        runs(ApprovedRun.Outcome.DONE, ok());
+        refusedAndWaiting(service.approve(person, id.toString(), "10", Instant.now()), 422,
+                "Pick which company you mean first. Nothing was run.", id);
+        refusedAndWaiting(pick(id, "TSLA"), 422, "Type the quantity to confirm this action.", id);
+        assertThat(service.approve(person, id.toString(), "10", List.of(), null, "TSLA", Instant.now()).status())
+                .isEqualTo(200);
+        UUID second = earlierHold("AAPL", asks(1, 0, 1));
+        assertThat(pick(second, "TSLA").body()).containsEntry("outcome", "picked_other");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a step whose earlier values can't be read (the request was changed, or its list is "
+            + "shorter than the hold says) can't be approved from its card, which says why; it can be declined")
+    void earlierUnreadable() {
+        cardWords("advisor", TENANT);
+        String why = "What this action uses from your earlier messages can't be read right now, so it can't be run from "
+                + "here. You can decline it.";
+        orderRequestWithEarlier("TSLA");
+        UUID asked = earlierHold("TSLA", asks(0, 0, 1));
+        Map<String, Object> card = onlyCard();
+        assertThat(card).containsEntry("canRun", false).containsEntry("note", why).containsEntry("pick", null)
+                .containsEntry("values", null).containsEntry("roles", null);
+        refusedAndWaiting(pick(asked, "TSLA"), 409, why, asked);
+        assertThat(service.decline(person, asked.toString(), "AAPL", Instant.now()).body())
+                .containsEntry("outcome", "declined");
+
+        rows.clear();
+        UUID said = earlierHold("TSLA", new EarlierUse(List.of(new EarlierUse.Used(4, null)), null));
+        assertThat(onlyCard()).containsEntry("canRun", false).containsEntry("note", why);
+        refusedAndWaiting(approve(said), 409, why, said);
+
+        taskIs(TaskCheck.Result.EDITED);
+        assertThat(onlyCard()).containsEntry("canRun", false).containsEntry("note", why)
+                .containsEntry("request", null);
+        taskIs(TaskCheck.Result.VALID);
+        rows.clear();
+        service.setCardWords(null, null, null);
+        UUID fine = earlierHold("TSLA", new EarlierUse(List.of(new EarlierUse.Used(0, null)), null));
+        assertThat(onlyCard()).as("the request is read for this alone").containsEntry("canRun", true);
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(approve(fine).status()).isEqualTo(200);
     }
 
     /** A request that names no company the app knows, with the names the person typed that no alias matched. */
@@ -2383,6 +2610,73 @@ class ApprovalServiceTest {
                 facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED), chain("advisor", true), false, AGENT_ID,
                 "intent-confirm-order");
         assertThat(onlyCard()).containsEntry("conditions", null);
+    }
+
+    @Test
+    @DisplayName("step 113: a card another reason leads still says, first, that the request only asked about the step, "
+            + "asked for it on a condition (named) or asked only for information; never for a tool nobody reviewed, nor "
+            + "for a request that couldn't be read")
+    void onlyAskedOnAnyCard() {
+        cardWords("advisor", TENANT);
+        envelope = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP, "agent-console",
+                EMAIL), "turn", "w", parts(onCondition(CHANGE_PART, "BUY", "if it drops below 150", "AAPL")),
+                envelope.iat(), envelope.exp());
+        taskIs(TaskCheck.Result.VALID);
+        String input = "This uses an input of the tool nobody has reviewed";
+        String question = "Your request only asked about this.";
+
+        Map<String, Object> f = facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.QUESTION_OR_CONDITION,
+                IntentFacts.UNCOVERED_INPUT);
+        f.put(IntentFacts.STEP_MOOD, "CONDITION");
+        Map<String, Object> card = cardOf(f, 1);
+        assertThat(card).containsEntry("title", input).containsEntry("conditions", List.of("if it drops below 150"));
+        assertThat(warned(card)).startsWith("Your request asked for this only on a condition.");
+
+        f.put(IntentFacts.STEP_MOOD, "QUESTION");
+        f.put(IntentFacts.CHANGE_IN_READ_ONLY, true);
+        card = cardOf(f, 2);
+        assertThat(card).containsEntry("title", input).containsEntry("conditions", null);
+        assertThat(warned(card)).startsWith(question).doesNotContain(
+                "This places an order, but your request was research-only.");
+
+        // An administrator's rule, or a handover, that leads says it too.
+        f.remove(IntentFacts.UNCOVERED_INPUT);
+        card = cardOf(f, 3);
+        assertThat(card).containsEntry("title", "Your request only asked about this");
+        assertThat(warned(card)).as("the title says it").doesNotContain(question);
+        f.put(IntentFacts.HANDOVER_ASK, true);
+        assertThat(warned(cardOf(f, 4))).startsWith(question);
+
+        Map<String, Object> research = facts("WRITE", IntentFacts.CHANGE_IN_READ_ONLY, IntentFacts.UNCOVERED_INPUT);
+        assertThat(warned(cardOf(research, 5))).startsWith("This places an order, but your request was "
+                + "research-only.").doesNotContain(question);
+        research.put(IntentFacts.FALLBACK, true);
+        assertThat(warned(cardOf(research, 6))).as("not read: nothing it asked is claimed").doesNotContain(
+                "This places an order, but your request was research-only.");
+
+        f.put(IntentFacts.UNLABELLED, true);
+        assertThat(warned(cardOf(f, 7))).as("what an unreviewed tool does isn't known").doesNotContain(question);
+
+        Map<String, Object> text = facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.UNCOVERED_INPUT,
+                IntentFacts.FREE_TEXT_VALUE);
+        assertThat(warned(cardOf(text, 8))).startsWith("This step's text carries an address or an amount your request "
+                + "doesn't include.");
+        assertThat(warned(cardOf(facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.UNCOVERED_INPUT), 9)))
+                .noneMatch(w -> w.startsWith("This step's text") || w.startsWith("Your request"));
+    }
+
+    /** The one waiting card of an order held with these facts, declined again afterwards. */
+    private Map<String, Object> cardOf(Map<String, Object> f, int quantity) {
+        UUID id = hold(ORDER, new HashMap<>(Map.of("symbol", "AAPL", "side", "BUY", "quantity", quantity)),
+                ORDER_SCHEMA, f, chain("advisor", true), false, AGENT_ID, IntentRules.QUESTION_OR_CONDITION);
+        Map<String, Object> card = onlyCard();
+        rows.get(id).setStatus("REJECTED");
+        return card;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> warned(Map<String, Object> card) {
+        return (List<String>) card.get("warnings");
     }
 
     @Test

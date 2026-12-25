@@ -244,7 +244,7 @@ class FormQualityTest {
         }
         assertThat(q.result(version).status()).isEqualTo(FormQuality.Status.MEASURED);
         assertThat(q.result(version).exact()).isEqualTo(12);
-        assertThat(q.result("form-v1/other").status()).isEqualTo(FormQuality.Status.NOT_MEASURED);
+        assertThat(q.result("form-v2/other").status()).isEqualTo(FormQuality.Status.NOT_MEASURED);
 
         PackStore.DoorForms bare = new PackStore.DoorForms(FORMS.parts(), FORMS.pack(), FORMS.actions(), null,
                 FORMS.cues(), ITEMS.stream().filter(i -> i.section() != PackSection.EXAMPLE).toList());

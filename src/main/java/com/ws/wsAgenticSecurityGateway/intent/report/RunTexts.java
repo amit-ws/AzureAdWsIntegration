@@ -164,6 +164,10 @@ final class RunTexts {
         if ("held".equals(outcome) && "added, not run".equals(holdEnd)) {
             return "Not sent: the person added the value it waited on; the assistant has to ask again";
         }
+        // Build order step 113: the card asked which one the person meant, and they picked another.
+        if ("held".equals(outcome) && RunSteps.MEANT_ANOTHER.equals(holdEnd)) {
+            return "Not sent: the person meant a different one than it used";
+        }
         // Build order step 72: the person's newer message.
         if ("held".equals(outcome) && "replaced".equals(holdEnd)) {
             return "Not sent: replaced by the person's newer request for the same action";
@@ -473,17 +477,18 @@ final class RunTexts {
     }
 
     /**
-     * Build order step 75: a step that used a value the person named only in an earlier message of the chat, and, when
-     * it waited for the person, that its card restated it. Null for any other step.
+     * Build order step 75: a step that used something the person's message doesn't name but an earlier one of the chat
+     * led to (since build order step 113 also what came back in an answer, or who a send went to), and, when it waited
+     * for the person, that its card said so, or asked which one they meant. Null for any other step.
      */
-    static String earlierValue(boolean earlier, String decision) {
+    static String earlierValue(boolean earlier, String decision, boolean asked) {
         if (!earlier) {
             return null;
         }
-        return "REQUIRE_APPROVAL".equals(decision)
-                ? "It used a value the person named only in an earlier message of the chat, so its card restated it "
-                + "before anything ran."
-                : "It used a value the person named only in an earlier message of the chat.";
+        String said = "It used something from the person's earlier messages in the chat that this one doesn't name";
+        return !"REQUIRE_APPROVAL".equals(decision) ? said + "."
+                : asked ? said + ", and more than one fitted, so its card asked which one they meant before anything ran."
+                : said + ", so its card said so before anything ran.";
     }
 
     /**
@@ -527,10 +532,31 @@ final class RunTexts {
         return parts.isEmpty() ? null : String.join(" ", parts);
     }
 
-    /** Build order step 75: the values a request kept from the person's earlier messages, in a line. */
-    static String earlierLine(List<String> values) {
-        return "From the person's earlier messages in the chat: " + String.join(", ", values) + ". Kept as context "
-                + "only: a step that uses one is restated to the person before it runs.";
+    /** Build order step 75: what a request kept from the person's earlier messages, in a line. */
+    static String earlierLine(List<String> named, int more, int cameBack, int people) {
+        return "From the person's earlier messages in the chat: " + earlierKept(named, more, cameBack, people)
+                + ". Kept as context: a look-up may use it, and a change or a send that does says so on its card before "
+                + "it runs.";
+    }
+
+    /**
+     * Build order step 113: what the person's earlier messages (or one of them) gave a request, in words: what they
+     * named, how many values came back in answers to them and how many people they asked to send to. Only what the person
+     * typed is shown; values that came back and addresses are counted.
+     */
+    static String earlierKept(List<String> named, int more, int cameBack, int people) {
+        List<String> parts = new ArrayList<>(named);
+        if (more > 0) {
+            parts.add(String.format(Locale.ROOT, "%,d more", more));
+        }
+        if (cameBack > 0) {
+            parts.add(count(cameBack, "value") + " that came back in " + (cameBack == 1 ? "an answer" : "answers"));
+        }
+        if (people > 0) {
+            parts.add(people == 1 ? "1 person to send to" : people + " people to send to");
+        }
+        return parts.size() < 2 ? String.join("", parts)
+                : String.join(", ", parts.subList(0, parts.size() - 1)) + " and " + parts.get(parts.size() - 1);
     }
 
     /** A count in words, grouped by thousands as the other report lines are: "1 character", "6,427 characters". */
@@ -648,8 +674,13 @@ final class RunTexts {
                 yield StopCause.recordLine(cause, stopLimit(payload)) + (cause == StopCause.ADMIN ? byAdmin(payload) : "");
             }
             case INTENT_HOLD_ANSWERED -> switch (answer) {
-                case "APPROVE" -> "The person approved a held step";
-                case "REJECT" -> "The person declined a held step";
+                // Build order step 113: a card may ask first which one of their earlier values the person means.
+                case "APPROVE" -> "HELD".equals(payload.path("pick").asText(""))
+                        ? "The person picked the one they meant and approved a held step"
+                        : "The person approved a held step";
+                case "REJECT" -> "OTHER".equals(payload.path("pick").asText(""))
+                        ? "The person meant a different one than a held step used, so it was closed"
+                        : "The person declined a held step";
                 case "CONTINUE" -> "The person let the request go on past its step allowance";
                 case "STOP" -> "The person stopped the request";
                 default -> "The person answered a question";

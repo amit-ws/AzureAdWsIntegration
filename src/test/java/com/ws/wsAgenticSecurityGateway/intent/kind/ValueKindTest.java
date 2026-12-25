@@ -40,6 +40,10 @@ class ValueKindTest {
         return TestKinds.kind(TestKinds.FINANCE, key);
     }
 
+    static ValueKind support(String key) {
+        return TestKinds.kind(TestKinds.SUPPORT, key);
+    }
+
     static ValueKind kind(String body) {
         try {
             return PackKinds.kind("k", "A kind", JSON.readTree(body));
@@ -263,6 +267,41 @@ class ValueKindTest {
     }
 
     @Nested
+    @DisplayName("The types a kind tells its values apart by (build order step 113)")
+    class Types {
+
+        @Test
+        @DisplayName("A value's type is told by how it begins; one that fits none, and any value of a kind without "
+                + "types, has none")
+        void typeOf() {
+            ValueKind record = TestKinds.kind(TestKinds.SUPPORT, "record");
+            assertThat(record.types()).containsOnlyKeys("ticket", "order", "payment", "subscription", "customer");
+            assertThat(record.typeOf(key(record, "ord-55121"))).contains("order");
+            assertThat(record.typeOf("PAY-90314")).contains("payment");
+            assertThat(record.typeOf("C-2001")).contains("customer");
+            assertThat(record.typeOf("T-10482")).contains("ticket");
+            assertThat(record.typeOf("X-1")).isEmpty();
+            assertThat(record.typeOf("")).isEmpty();
+            assertThat(record.typeOf(null)).isEmpty();
+            assertThat(finance("company").types()).isEmpty();
+            assertThat(finance("company").typeOf("AAPL")).isEmpty();
+            assertThatThrownBy(() -> record.types().put("refund", "R-")).isInstanceOf(
+                    UnsupportedOperationException.class);
+        }
+
+        @Test
+        @DisplayName("When two beginnings fit, the longer one tells the type, whichever order the pack lists them in")
+        void longestBeginning() {
+            for (String types : List.of("{\"case\": \"C\", \"case file\": \"CF\"}",
+                    "{\"case file\": \"CF\", \"case\": \"C\"}")) {
+                ValueKind k = kind("{\"shape\": \"^CF?[0-9]{4}$\", \"types\": " + types + "}");
+                assertThat(k.typeOf("CF1234")).contains("case file");
+                assertThat(k.typeOf("C1234")).contains("case");
+            }
+        }
+    }
+
+    @Nested
     @DisplayName("What it says and how strong it is")
     class Plain {
 
@@ -412,6 +451,55 @@ class ValueKindTest {
                 }
                 assertThat(key(booking, "bkg" + padded)).as(padded).isEqualTo("BKG" + n);
             }
+        }
+    }
+
+    @Nested
+    @DisplayName("What a kind's own words say, and whether words write a code (build order step 113)")
+    class OwnWords {
+
+        @Test
+        @DisplayName("Its own words are its title's, its plural's, what it calls a value and its types', one by one, "
+                + "with an \"s\" and without; a title that doesn't name one value gives none")
+        void nouns() {
+            assertThat(support("record").nouns()).contains("ticket", "tickets", "order", "orders", "payment",
+                    "subscription", "customer", "customers", "record", "records", "support", "number")
+                    .doesNotContain("a", "of", "or", "T-", "ord");
+            assertThat(finance("company").nouns()).contains("company", "companies", "stock", "stocks", "ticker",
+                    "symbol").doesNotContain("order");
+            assertThat(finance("shares").nouns()).contains("share", "shares").doesNotContain("of");
+            assertThat(support("reply-audience").nouns()).as("'Who a reply on a ticket goes to' names no one value")
+                    .isEmpty();
+            assertThatThrownBy(() -> support("record").nouns().add("refund")).isInstanceOf(
+                    UnsupportedOperationException.class);
+        }
+
+        @Test
+        @DisplayName("Words write a code with any separators, in any letter case, or by its number alone; never by "
+                + "part of a number, a longer one, or another code's number")
+        void writes() {
+            ValueKind record = support("record");
+            for (String words : List.of("ORD-55120", "refund ord-55120, please", "ORD 55120", "ord55120", "ORD_55120.",
+                    "order 55120", "order #55120", "55120", "(55120)", "order:55120")) {
+                assertThat(record.writes(words, "ORD-55120")).as(words).isTrue();
+            }
+            for (String words : new String[]{null, "", "that order", "order 5512", "order 551201", "155120",
+                    "PAY-55120", "ORD-551201", "XORD-55120", "ORD-5512 0x", "order 055120"}) {
+                assertThat(record.writes(words, "ORD-55120")).as(String.valueOf(words)).isFalse();
+            }
+            assertThat(record.writes("ORD-55120", null)).isFalse();
+            assertThat(record.writes("ORD-55120", "--")).isFalse();
+            assertThat(travel("flight").writes("move flight 202", "AI 202")).isTrue();
+            assertThat(travel("flight").writes("move AI2020", "AI 202")).isFalse();
+            // A booking's zeros don't count, so the message may write them or not.
+            for (String words : List.of("BKG-0045", "bkg45", "booking 0045", "booking 45")) {
+                assertThat(travel("booking").writes(words, "BKG045")).as(words).isTrue();
+            }
+            assertThat(travel("booking").writes("BKG450", "BKG045")).isFalse();
+            // A code with no number is written by its letters.
+            assertThat(finance("company").writes("buy aapl", "AAPL")).isTrue();
+            assertThat(finance("company").writes("buy Apple", "AAPL")).isFalse();
+            assertThat(travel("travel-date").writes("next Friday", "2026-12-25")).as("not a code").isTrue();
         }
     }
 

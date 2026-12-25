@@ -362,6 +362,15 @@ public final class IntentRules {
         return out;
     }
 
+    /**
+     * The cards that say what the request itself asked of a change or a send, strongest first (build order step 113):
+     * asked for only on a condition, only asked about, and made in a request for information.
+     */
+    public static List<HoldCard> onlyAsked() {
+        Card asked = BY_ID.get(QUESTION_OR_CONDITION).card();
+        return List.of(asked.instead(), asked.card(), BY_ID.get(CHANGE_IN_READ_ONLY).card().card());
+    }
+
     /** Whether a policy id belongs to one of the gateway's own intent rules (by the reserved prefix). */
     public static boolean isIntentRule(String policyId) {
         return policyId != null && policyId.startsWith(PREFIX);

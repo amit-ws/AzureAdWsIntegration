@@ -263,6 +263,18 @@ class ApprovalQueueServiceTest {
     }
 
     @Test
+    void aCardClosedForAnotherOneSaysThePersonMeantIt() {
+        Held other = held(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.REJECTED, "sub-alice",
+                advisorId.toString(), true, 300, 60, StoredHold.pickedOther(1));
+        when(holds.findTop50ByWsTenantNameAndStatusChangedAtAfterOrderByStatusChangedAtDesc(eq(TENANT), any()))
+                .thenReturn(List.of(other.row()));
+        waitingRows();
+        assertThat(list(queue.overview(TENANT, ZoneOffset.UTC, NOW), "recent")).singleElement().satisfies(m ->
+                assertThat(m).containsEntry("status", "declined").containsEntry("message",
+                        "The person meant a different one than this used, so it didn't run."));
+    }
+
+    @Test
     void aCardThePersonsNewerMessageClosedOrReplacedSaysSo() {
         Held closed = held(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.CANCELLED, "sub-alice", advisorId.toString(),
                 false, 300, 60, StoredHold.WITHDRAWN_NO_LONGER_NEEDED);

@@ -155,16 +155,20 @@ class TaskSpecTest {
         }
 
         @Test
-        @DisplayName("build order steps 75, 78 and 98: a request with earlier values, names it couldn't match and a "
-                + "recipient found in a directory keeps them, each with its message or its place in the words, and "
-                + "reads back to the same record with nothing filled in")
+        @DisplayName("build order steps 75, 78, 98 and 113: a request with earlier values (typed, come back in an "
+                + "answer, or who a send went to), names it couldn't match and a recipient found in a directory keeps "
+                + "them, each with its message or its place in the words, and reads back to the same record")
         void earlierRoundTrip() throws Exception {
             Clause read = new Clause(null, Clause.Effect.READ, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(AI202),
                     null, null, null, null, List.of(), List.of(), null, null);
             Clause send = new Clause(null, Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(),
                     null, null, null, null, List.of(), List.of(), null, null);
             TaskSpec s = new TaskSpec(List.of(read, send), List.of(), List.of(), List.of(), MODEL)
-                    .withEarlier(List.of(new EarlierValue("BA 117", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L)))
+                    .withEarlier(List.of(new EarlierValue("BA 117", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L),
+                            new EarlierValue("BKG0042", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13", 1_766_300_000L, null,
+                                    "BA 117"),
+                            new EarlierValue("ann@example.com", "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a13",
+                                    1_766_300_000L, EarlierValue.RECIPIENT, null)))
                     .withUnmatched(List.of(new TaskSlot("Skyways", 7, 14)))
                     .withFoundRecipient("the finance team", new TaskSlot("finance@example.com", 30, 46));
             byte[] bytes = CanonicalJson.bytes(s);
@@ -177,11 +181,29 @@ class TaskSpecTest {
                     .isEqualTo("finance@example.com");
             assertThat(tree.get("earlier").get(0).fieldNames()).toIterable()
                     .containsExactly("at", "request", "value");
+            assertThat(tree.get("earlier").get(1).fieldNames()).toIterable()
+                    .containsExactly("at", "request", "through", "value");
+            assertThat(tree.get("earlier").get(2).fieldNames()).toIterable()
+                    .containsExactly("at", "request", "role", "value");
             assertThat(tree.get("unmatched").get(0).fieldNames()).toIterable()
                     .containsExactly("end", "start", "value");
-            TaskSpec back = strict.readValue(bytes, TaskSpec.class);
+            // Each says only what it is: TaskStore fills the rest with none before its strict read (build order step
+            // 113), so the bytes of a value the person typed stay as they were before that step.
+            for (JsonNode e : tree.get("earlier")) {
+                ObjectNode one = (ObjectNode) e;
+                for (String field : List.of("role", "through")) {
+                    if (!one.has(field)) {
+                        one.putNull(field);
+                    }
+                }
+            }
+            TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
-            assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117");
+            assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117", "BKG0042",
+                    "ann@example.com");
+            assertThat(back.earlierTargets()).extracting(EarlierValue::value).containsExactly("BA 117", "BKG0042");
+            assertThat(back.earlierTargets()).extracting(EarlierValue::typed).containsExactly(true, false);
+            assertThat(back.earlierRecipients()).extracting(EarlierValue::value).containsExactly("ann@example.com");
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
             assertThat(back.unmatchedNames()).extracting(TaskSlot::value).containsExactly("Skyways");
             assertThat(back.foundRecipients()).containsExactly("finance@example.com");

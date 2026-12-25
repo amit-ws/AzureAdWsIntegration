@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "support",
-  "packVersion": 2,
-  "about": "The customer support config pack, version 2, written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 3,
+  "about": "The customer support config pack, version 3, written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -12,7 +12,8 @@
         "plural": "support records",
         "shape": "^(?:T|ORD|PAY|SUB|C)-[0-9]{4,8}$",
         "capitals": true,
-        "valueName": "ticket, order, payment, subscription or customer number"
+        "valueName": "ticket, order, payment, subscription or customer number",
+        "types": {"ticket": "T-", "order": "ORD-", "payment": "PAY-", "subscription": "SUB-", "customer": "C-"}
       },
       "needs": []
     },

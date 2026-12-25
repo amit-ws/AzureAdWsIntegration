@@ -150,8 +150,10 @@ public final class IntentValueCatalog {
         e.add(yesNo(IntentFacts.PASTED_VALUE, "How many a change is for, or who a send goes to, isn't something the "
                 + "person typed, and their message had pasted text in it or came from an app that doesn't say what "
                 + "was typed. The person types it on the card to confirm it."));
-        e.add(yesNo(IntentFacts.EARLIER_VALUE, "The step uses something the person named only in an earlier message of "
-                + "the same chat, not in this request. Their card says so before it runs."));
+        e.add(yesNo(IntentFacts.EARLIER_VALUE, "The step uses something the request has only from the person's earlier "
+                + "messages in the same chat: something they named, something an answer to one of them brought back, or "
+                + "who one of them was to be sent to. A change or a send says so on its card before it runs; a look-up "
+                + "runs."));
         e.add(new Entry(IntentFacts.BOUND_VALUES, NUMBER, List.of(),
                 "How many of the values the step acts on came back in an earlier read of the request, in a field the "
                         + "system writes, instead of from the person's words (0 when it uses only what the request "

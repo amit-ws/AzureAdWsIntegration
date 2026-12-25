@@ -153,7 +153,8 @@ public final class RelationDrafter {
     /**
      * The kind of value a field carries, or null when none fits or more than one does. A declared format decides
      * first: an email address or a date matches the one kind of that format; then the name, whose words must end with
-     * a kind's name or key ("customerOrderId" ends with "order"), for a kind whose values the field's type can hold.
+     * a kind's name or key, or one of the types it tells its values apart by ("customerOrderId" ends with "order"), for
+     * a kind whose values the field's type can hold.
      */
     public static Match match(Field field, Collection<ValueKind> kinds) {
         if (field == null || kinds == null || kinds.isEmpty()) {
@@ -203,7 +204,10 @@ public final class RelationDrafter {
         };
     }
 
-    /** Whether the field's name, less any words that only say it is a reference, ends with the kind's name or key. */
+    /**
+     * Whether the field's name, less any words that only say it is a reference, ends with the kind's name or key, or
+     * with one of its types (build order step 113: a support record is an order, a payment or a ticket).
+     */
     static boolean named(String name, ValueKind k) {
         List<String> words = meaningful(words(name));
         if (words.isEmpty()) {
@@ -211,7 +215,8 @@ public final class RelationDrafter {
         }
         // the kind's own name as its pack titles it (never the stand-in a kind with no title has), or its key
         return endsWith(words, meaningful(words(ValueKind.oneOfTitle(k.title()))))
-                || endsWith(words, meaningful(words(k.key())));
+                || endsWith(words, meaningful(words(k.key())))
+                || k.types().keySet().stream().anyMatch(type -> endsWith(words, meaningful(words(type))));
     }
 
     private static boolean endsWith(List<String> words, List<String> tail) {

@@ -77,7 +77,10 @@ public final class PackFile {
     public static final Set<String> FORMATS = ValueKind.Format.wires();
     /** The fields only a kind with a shape (a code) may have. */
     static final Set<String> CODE_FIELDS = Set.of("capitals", "separators", "zeroPadding", "nameMayBeRead",
-            "valueName");
+            "valueName", "types");
+    /** The most types a kind may tell its values apart by, and what names one (build order step 113). */
+    static final int TYPES_MOST = 20;
+    static final Pattern TYPE_WORD = Pattern.compile("[a-z](?:[a-z -]{0,28}[a-z])?");
     /** The most choices a kind may have, and the most other words for one choice. */
     static final int CHOICES_MOST = 50;
     static final int CHOICE_WORDS_MOST = 20;
@@ -314,7 +317,7 @@ public final class PackFile {
             case KIND -> {
                 onlyFields(b, at, Set.of("plural", "shape", "format", "capitals", "separators", "zeroPadding",
                         "nameMayBeRead", "valueName", "digitsBeforePointMost", "currency", "choices", "selfWords",
-                        "words"));
+                        "words", "types"));
                 line(b, "plural", at, 80, true);
                 // Build order step 77: what a value of a code is called, for the request reader ("the order number").
                 line(b, "valueName", at, 60, false);
@@ -688,6 +691,9 @@ public final class PackFile {
                         + "space, dash, dot, slash, underscore and colon (\"" + ValueKind.SEPARATOR_CHARS + "\").");
             }
         }
+        if (b.has("types")) {
+            types(b.get("types"), b, at);
+        }
         if (b.has("digitsBeforePointMost") && !Set.of("number", "integer", "money").contains(format)) {
             throw new IllegalArgumentException(at + ": \"digitsBeforePointMost\" belongs to a number, a whole number "
                     + "or an amount of money.");
@@ -711,6 +717,40 @@ public final class PackFile {
         }
         if (b.has("selfWords") && !"email".equals(format)) {
             throw new IllegalArgumentException(at + ": \"selfWords\" belongs to an email address.");
+        }
+    }
+
+    /**
+     * A kind's types (build order step 113): 1 to 20 plain words, each with how the values of that type begin, written
+     * as the kind reads them (in capitals when it reads capitals, without the separators it leaves out).
+     */
+    private static void types(JsonNode t, ObjectNode b, String at) {
+        if (!t.isObject() || t.isEmpty() || t.size() > TYPES_MOST) {
+            throw new IllegalArgumentException(at + ": \"types\" must name 1 to " + TYPES_MOST + " types, each with "
+                    + "how its values begin.");
+        }
+        boolean capitals = b.path("capitals").asBoolean(false);
+        String separators = text(b, "separators") == null ? "" : text(b, "separators");
+        Set<String> seen = new HashSet<>();
+        for (Iterator<Map.Entry<String, JsonNode>> it = t.fields(); it.hasNext(); ) {
+            Map.Entry<String, JsonNode> e = it.next();
+            if (!TYPE_WORD.matcher(e.getKey()).matches()) {
+                throw new IllegalArgumentException(at + ": a type is named by 1 to 30 small letters, spaces or dashes "
+                        + "(\"" + e.getKey() + "\" isn't).");
+            }
+            String begins = e.getValue().isTextual() ? e.getValue().textValue() : "";
+            boolean ok = !begins.isEmpty() && begins.length() <= 20;
+            for (int i = 0; ok && i < begins.length(); i++) {
+                char c = begins.charAt(i);
+                ok = c > ' ' && c < 127 && separators.indexOf(c) < 0 && !(capitals && c >= 'a' && c <= 'z');
+            }
+            if (!ok) {
+                throw new IllegalArgumentException(at + ": the type \"" + e.getKey() + "\" needs how its values begin: "
+                        + "1 to 20 characters, written as the kind reads them.");
+            }
+            if (!seen.add(begins)) {
+                throw new IllegalArgumentException(at + ": two types begin with \"" + begins + "\".");
+            }
         }
     }
 

@@ -139,11 +139,13 @@ public final class ValueKind {
     private final Strength strength;
     private final String strengthWhy;
     private final String plural;
+    private final Map<String, String> types;
+    private final Set<String> nouns;
 
     private ValueKind(String key, String title, Format format, String shapeText, boolean capitals, String separators,
                       boolean zeroPadding, boolean nameMayBeRead, int digitsBefore, String currency,
                       Map<String, List<String>> choices, Set<String> selfWords, Strength strength,
-                      String strengthWhy, String plural) {
+                      String strengthWhy, String plural, Map<String, String> types, String valueName) {
         this.key = key;
         this.title = title;
         this.format = format;
@@ -180,6 +182,8 @@ public final class ValueKind {
         this.strength = strength == null ? Strength.WEAK : strength;
         this.strengthWhy = strengthWhy;
         this.plural = plural == null || plural.isBlank() ? null : plural.strip();
+        this.types = types == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(types));
+        this.nouns = nouns(title, this.plural, valueName, this.types.keySet());
     }
 
     /**
@@ -234,10 +238,17 @@ public final class ValueKind {
         }
         Set<String> self = new LinkedHashSet<>();
         body.path("selfWords").forEach(w -> self.add(w.asText()));
+        Map<String, String> types = new LinkedHashMap<>();
+        if (format == Format.CODE) {
+            for (Iterator<Map.Entry<String, JsonNode>> it = body.path("types").fields(); it.hasNext(); ) {
+                Map.Entry<String, JsonNode> e = it.next();
+                types.put(e.getKey(), e.getValue().asText());
+            }
+        }
         return new ValueKind(key, title, format, shape, body.path("capitals").asBoolean(false),
                 text(body, "separators"), body.path("zeroPadding").asBoolean(false),
                 body.path("nameMayBeRead").asBoolean(false), digits, format == Format.MONEY ? currency : null, choices,
-                self, strength, strengthWhy, text(body, "plural"));
+                self, strength, strengthWhy, text(body, "plural"), types, text(body, "valueName"));
     }
 
     /** Whether the gateway knows this ISO 4217 code and its minor unit. */
@@ -649,6 +660,104 @@ public final class ValueKind {
         // An initialism keeps its capitals; any other word starts small, as it reads mid-sentence.
         return rest.length() > 1 && Character.isUpperCase(rest.charAt(1)) ? rest
                 : Character.toLowerCase(rest.charAt(0)) + rest.substring(1);
+    }
+
+    /** The types its pack tells its values apart by, each with how its values begin; empty for none (step 113). */
+    public Map<String, String> types() {
+        return types;
+    }
+
+    /**
+     * What a value of this kind is, when its pack tells its values apart by how they begin ("order" for ORD-55120, in a
+     * kind that covers tickets, orders and payments; build order step 113): the longest beginning that fits. Empty when
+     * the kind has no types, or the value fits none of them.
+     *
+     * @param valueKey the value's key, as {@link #read} gives it
+     */
+    public Optional<String> typeOf(String valueKey) {
+        String word = null;
+        int longest = 0;
+        if (valueKey != null) {
+            for (Map.Entry<String, String> t : types.entrySet()) {
+                if (t.getValue().length() > longest && valueKey.startsWith(t.getValue())) {
+                    word = t.getKey();
+                    longest = t.getValue().length();
+                }
+            }
+        }
+        return Optional.ofNullable(word);
+    }
+
+    /** The fewest letters one of the pack's words for a value has: shorter ones ("of", "or") only join others. */
+    private static final int NOUN_LEAST = 3;
+
+    /**
+     * The words its pack uses for its values (build order step 113), one by one, in small letters, with an "s" and
+     * without: its title's when that names one value, its plural's, what it calls a value, and its types' ("ticket",
+     * "tickets"). They say what sort of thing is meant, never which one.
+     */
+    public Set<String> nouns() {
+        return nouns;
+    }
+
+    private static Set<String> nouns(String title, String plural, String valueName, Set<String> types) {
+        List<String> from = new ArrayList<>(types);
+        if (valueName != null) {
+            from.add(valueName);
+        }
+        String one = oneOfTitle(title);
+        if (one != null) {
+            from.add(one);
+            if (plural != null) {
+                from.add(plural);
+            }
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (String text : from) {
+            for (String w : text.toLowerCase(Locale.ROOT).split("[^\\p{L}]+")) {
+                if (w.length() >= NOUN_LEAST) {
+                    out.add(w);
+                    out.add(w.endsWith("s") ? w.substring(0, w.length() - 1) : w + "s");
+                }
+            }
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
+    /** A code made of letters and then one number, whose number people also write by itself ("ticket 10482"). */
+    private static final Pattern LETTERS_THEN_NUMBER = Pattern.compile("\\p{L}+([0-9]+)");
+
+    /**
+     * Whether these words write this code (build order step 113), so a code they don't write is never taken for one the
+     * person named: with any separators and in any letter case, or, for a code of letters and then one number, by its
+     * number alone ("ticket 10482" writes T-10482; "ticket 1048" and "PAY-10482" don't). Leading zeros count unless
+     * the kind says they don't. True for any other kind of value: people write a date or a number in too many ways to
+     * tell here.
+     *
+     * @param shown the code, as {@link #read} shows it
+     */
+    public boolean writes(String words, String shown) {
+        if (format != Format.CODE) {
+            return true;
+        }
+        String code = shown == null ? "" : unpadded(shown.replaceAll("[^\\p{L}\\p{N}]", ""));
+        if (words == null || code.isEmpty()) {
+            return false;
+        }
+        String said = unpadded(words);
+        List<String> letters = code.codePoints().mapToObj(c -> Pattern.quote(Character.toString(c))).toList();
+        if (Pattern.compile("(?<![\\p{L}\\p{N}])" + String.join("[ \\-./_:]?", letters) + "(?![\\p{L}\\p{N}])",
+                Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(said).find()) {
+            return true;
+        }
+        Matcher m = LETTERS_THEN_NUMBER.matcher(code);
+        return m.matches() && Pattern.compile("(?<![\\p{L}\\p{N}])(?<!\\p{L}[-./_])" + m.group(1)
+                + "(?![\\p{L}\\p{N}])").matcher(said).find();
+    }
+
+    /** The text with no zeros before its numbers when this kind says they don't count, else as it is. */
+    private String unpadded(String text) {
+        return zeroPadding ? text.replaceAll("(?<![0-9])0+(?=[0-9])", "") : text;
     }
 
     public Format format() {

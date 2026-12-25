@@ -68,9 +68,10 @@ public final class CaptureValidator {
      * v2.2 (build order step 68): what the person only asked about, or asked for only on a condition, is kept as such;
      * a number in a condition is never the quantity; and a change counts only with one of the door's words for a
      * change. v3 (build order step 78): every value quotes the person's words; names through approved aliases. v4
-     * (build order step 79): the words for a send, a direction and a comparison come from the door's config pack.
+     * (build order step 79): the words for a send, a direction and a comparison come from the door's config pack. v5
+     * (build order step 113): a word that only points at something said before ("it") names nothing.
      */
-    public static final String VERSION = "validator-v4";
+    public static final String VERSION = "validator-v5";
 
     /** The most values one request may leave out; more can't be kept, so the request is unsure (the store's limit). */
     static final int MOST_EXCLUDED = 50;
@@ -88,6 +89,23 @@ public final class CaptureValidator {
 
     /** Why a recipient the person wrote was left out: neither one of the kind's words for them nor a value of it. */
     public static final String NOT_A_RECIPIENT = "recipient: not a word for the person or a value of its kind";
+    /**
+     * Build order step 113: why a value the model tied to words that only point at something said before ("it", "that
+     * one") isn't kept: the request refers to a value it doesn't name, whatever value the model wrote for it.
+     */
+    static final String ONLY_POINTS = "target: its words only point at something said before";
+    /** Build order step 113: why a code the model gave isn't kept when the message doesn't write it. */
+    static final String NOT_WRITTEN = "target: the message doesn't write this code";
+    /** Before a value written as a whole word or phrase. */
+    private static final String WHOLE = "(?<![\\p{L}\\p{N}])";
+    /** Words that say what pointing words mean, then only spaces, quotes, a bracket, a colon or a comma. */
+    private static final String MEANS = "(?<![\\p{L}\\p{N}])(?:" + Grammar.english().clarifiers().stream()
+            .map(p -> p.stream().map(w -> Pattern.quote(w).replace("'", "\\E['\u2019]\\Q"))
+                    .collect(java.util.stream.Collectors.joining("\\s+")))
+            .collect(java.util.stream.Collectors.joining("|")) + ")[\\s:,(\"'\u201c\u2018]+";
+    /** One value written right after such words, as far as a space, a quote, a bracket, a comma or a semicolon. */
+    private static final Pattern MEANT_ONE = Pattern.compile(MEANS + "([^\\s()\\[\\]<>\"'\u201c\u201d\u2018\u2019,;]+)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     /** Build order step 98: the longest name a recipient written as a name may be, to be found in a directory. */
     static final int RECIPIENT_NAME_MOST = 80;
 
@@ -228,6 +246,16 @@ public final class CaptureValidator {
                 }
             }
         }
+        // Build order step 113: words that only point at someone ("her", "the same address"), or no one at all, with who
+        // is meant written right after ("send it to her (I mean ana@example.com)"): that one, never a guess.
+        if (sendAsked && recipient == null && (o.recipient() == null
+                || recipientName != null && namesNone(recipientName.value(), k.nouns()))) {
+            recipient = meantRecipient(words, k);
+            if (recipient != null && recipientName != null) {
+                recipientName = null;
+                drops.remove(drops.size() - 1); // the words that point, now settled
+            }
+        }
 
         // The places in the words that are values of the door's kind for what a request is about, quoted as written
         // (a flight "AI 202", a ticket "T-0042"): their digits belong to the value, not to an amount, so they are
@@ -264,7 +292,7 @@ public final class CaptureValidator {
         notQuantities.addAll(kindValuePlaces);
         notQuantities.addAll(amountPlaces);
         // The words read once before the change's slots (build order step 68), by the same scanner as below.
-        ClauseScanner.Result early = earlyRead(words, o.targets(), targetKind, k.zone(), d);
+        ClauseScanner.Result early = earlyRead(words, o.targets(), targetKind, k, d);
         // A change counts only if the message has one of the door's words for a change, said or ruled out: the model
         // has been seen to read a send as a change. A door whose config pack lists no such words keeps the model's
         // reading.
@@ -310,10 +338,14 @@ public final class CaptureValidator {
             }
         }
 
+        // The door's own words for its values, which never say which one is meant (build order step 113).
+        Set<String> nouns = k.nouns();
         Map<String, TaskTarget> targets = new LinkedHashMap<>();
         // Every way the person wrote each value ("Paris", "PAR"), for the negation part to find each place it is named.
         Map<String, Set<String>> quotes = new LinkedHashMap<>();
         boolean anyDropped = false;
+        // Build order step 113: whether a value the model gave only had words that point at something said before.
+        boolean pointed = false;
         // Build order step 78: the names the person typed that no approved alias matched, each where they typed it.
         List<TaskSlot> unmatched = new ArrayList<>();
         List<int[]> taken = new ArrayList<>();
@@ -330,14 +362,20 @@ public final class CaptureValidator {
             // task.
             String raw = t.value().trim();
             if (targetKind != null && targetKind.nameMayBeRead()) {
-                anyDropped |= named(words, t, k, d, targetKind, taken, targets, quotes, unmatched, drops);
+                if (named(words, t, k, d, targetKind, nouns, taken, targets, quotes, unmatched, drops)) {
+                    boolean only = ONLY_POINTS.equals(drops.get(drops.size() - 1));
+                    pointed |= only;
+                    anyDropped |= !only;
+                }
                 continue;
             }
             Optional<ValueKind.Read> read = targetKind == null ? Optional.empty()
                     : targetKind.readAsWritten(raw, k.zone());
             if (read.isEmpty()) {
-                drops.add("target: not a value of its kind");
-                anyDropped = true;
+                boolean only = namesNone(t.quote(), nouns) && find(words, t.quote()) != null;
+                drops.add(only ? ONLY_POINTS : "target: not a value of its kind");
+                pointed |= only;
+                anyDropped |= !only;
                 continue;
             }
             String value = read.get().shown();
@@ -351,10 +389,24 @@ public final class CaptureValidator {
                 continue;
             }
             String quoted = words.substring(span[0], span[1]);
-            String none = namesNothing(raw, quoted, d);
+            String quote = t.quote();
+            String none = namesNothing(raw, quoted, d, nouns);
+            int[] said = ONLY_POINTS.equals(none) ? meant(words, raw, taken, k, targetKind) : null;
+            if (none == null && !targetKind.writes(quoted, value)) {
+                // A code the quoted words don't write is the model's own guess, unless the message writes it elsewhere.
+                said = written(words, new int[]{0, words.length()}, WHOLE, raw, taken, k, targetKind);
+                none = NOT_WRITTEN;
+            }
+            if (said != null) {
+                span = said;
+                quoted = words.substring(span[0], span[1]);
+                quote = quoted;
+                none = null;
+            }
             if (none != null) {
                 drops.add(none);
-                anyDropped = true;
+                pointed |= none.equals(ONLY_POINTS);
+                anyDropped |= !none.equals(ONLY_POINTS);
                 continue;
             }
             TaskTarget.Provenance prov = quoted.equals(raw)
@@ -366,7 +418,7 @@ public final class CaptureValidator {
                     || (existing.prov() != TaskTarget.Provenance.LITERAL && prov == TaskTarget.Provenance.LITERAL)) {
                 targets.put(key, target);
             }
-            quotes.computeIfAbsent(key, x -> new java.util.LinkedHashSet<>()).add(t.quote());
+            quotes.computeIfAbsent(key, x -> new java.util.LinkedHashSet<>()).add(quote);
         }
 
         // Why the request is open, each reason by name (build order step 64). A comparison in the words opens it even
@@ -375,7 +427,7 @@ public final class CaptureValidator {
         if (targets.isEmpty()) {
             offer.add(OfferCause.NOTHING_NAMED);
         }
-        if (o.unnamedTargets()) {
+        if (o.unnamedTargets() || pointed) {
             offer.add(OfferCause.UNNAMED);
         }
         if (anyDropped) {
@@ -523,7 +575,7 @@ public final class CaptureValidator {
      * @return whether the model's value was dropped, so the request may offer to add values
      */
     private static boolean named(String words, CaptureOutput.Target t, DoorKinds k, DoorWords d, ValueKind kind,
-                                 List<int[]> taken,
+                                 Set<String> nouns, List<int[]> taken,
                                  Map<String, TaskTarget> targets, Map<String, Set<String>> quotes,
                                  List<TaskSlot> unmatched, List<String> drops) {
         String raw = t.value().trim();
@@ -534,22 +586,28 @@ public final class CaptureValidator {
             return true;
         }
         String quoted = words.substring(span[0], span[1]);
+        String quote = t.quote();
         Resolved found = resolve(quoted, k, kind);
         if (found == null) {
             // A quote that says more than the value (the model quoted "ABC and 20"): the model's value as the kind
             // writes it, or one of its approved names, written inside the quote.
             int[] inner = inside(words, span, raw, k, kind);
-            if (inner != null) {
-                span = inner;
+            int[] said = inner == null && namesNone(quoted, nouns) ? meant(words, raw, taken, k, kind) : null;
+            if (inner != null || said != null) {
+                span = inner != null ? inner : said;
                 quoted = words.substring(span[0], span[1]);
+                quote = said != null ? quoted : quote;
                 found = resolve(quoted, k, kind);
             }
         }
         if (found == null) {
-            String why = namesNothing(raw, quoted, d);
+            String why = namesNothing(raw, quoted, d, nouns);
             if (why == null && d.opens(quoted)) {
                 // Words that refer to values the person didn't name ("its biggest competitor") are no name.
                 why = "target: its words refer to values the request doesn't name";
+            }
+            if (why == null && namesNone(quoted, nouns)) {
+                why = ONLY_POINTS; // the model copied the words themselves ("it") as the value
             }
             drops.add(why != null ? why : "target: no approved alias for the name");
             String name = ValueAliases.name(quoted);
@@ -574,7 +632,7 @@ public final class CaptureValidator {
                 || (existing.prov() != TaskTarget.Provenance.LITERAL && prov == TaskTarget.Provenance.LITERAL)) {
             targets.put(key, target);
         }
-        quotes.computeIfAbsent(key, x -> new java.util.LinkedHashSet<>()).add(t.quote());
+        quotes.computeIfAbsent(key, x -> new java.util.LinkedHashSet<>()).add(quote);
         return false;
     }
 
@@ -597,6 +655,56 @@ public final class CaptureValidator {
      * that gives a value, or null. Never for a stand-in or a value that isn't one of the kind.
      */
     private static int[] inside(String words, int[] span, String raw, DoorKinds k, ValueKind kind) {
+        return written(words, span, WHOLE, raw, List.of(), k, kind);
+    }
+
+    /**
+     * Build order step 113: where the person wrote what their pointing words mean, right after words that say so
+     * ("cancel it (I mean ABC)"): the model's value as its kind writes it, or one of its approved names. Null when it
+     * isn't written there: a value the model ties to words that only point is otherwise its own guess.
+     */
+    private static int[] meant(String words, String raw, List<int[]> taken, DoorKinds k, ValueKind kind) {
+        return written(words, new int[]{0, words.length()}, MEANS, raw, taken, k, kind);
+    }
+
+    /**
+     * Build order step 113: who the person says a send is for, right after words that say who is meant ("I mean
+     * ana@example.com"): a value of the recipient's kind, or a word for themself, as they wrote it. Null when there is
+     * none, or when the message writes any other such value: then they haven't said which.
+     */
+    private static TaskSlot meantRecipient(String words, DoorKinds k) {
+        Optional<ValueKind> kind = k.of(DoorKinds.RECIPIENT);
+        TaskSlot found = null;
+        Matcher m = MEANT_ONE.matcher(words);
+        while (kind.isPresent() && m.find()) {
+            int end = m.end(1);
+            while (end > m.start(1) + 1 && words.charAt(end - 1) == '.') {
+                end--; // the sentence's full stop, not the address's
+            }
+            String text = words.substring(m.start(1), end);
+            boolean self = kind.get().isSelf(text);
+            if (!self && !k.valid(DoorKinds.RECIPIENT, text)) {
+                continue;
+            }
+            TaskSlot said = new TaskSlot(self ? kind.get().selfWords().iterator().next() : text, m.start(1), end);
+            if (found != null && !found.value().equalsIgnoreCase(said.value())) {
+                return null;
+            }
+            found = found == null ? said : found;
+        }
+        if (found != null) {
+            for (MessageScanner.Place p : kindPlaces(words, k, DoorKinds.RECIPIENT, List.of())) {
+                if (!words.substring(p.start(), p.end()).equalsIgnoreCase(found.value())) {
+                    return null;
+                }
+            }
+        }
+        return found;
+    }
+
+    /** Where, in this part of the words, the model's value is written after {@code before}, outside what is taken. */
+    private static int[] written(String words, int[] span, String before, String raw, List<int[]> taken, DoorKinds k,
+                                 ValueKind kind) {
         if (raw.isEmpty() || STAND_INS.contains(raw.toUpperCase(Locale.ROOT))) {
             return null;
         }
@@ -609,12 +717,13 @@ public final class CaptureValidator {
         ways.add(raw);
         ways.addAll(k.aliases().namesOf(kind.key(), modelRead.get().shown()));
         for (String way : ways) {
-            String regex = "(?<![\\p{L}\\p{N}])" + Pattern.quote(way).replace(" ", "\\E\\s+\\Q")
-                    + "(?![\\p{L}\\p{N}])";
+            String regex = before + "(" + Pattern.quote(way).replace(" ", "\\E\\s+\\Q")
+                    + ")(?![\\p{L}\\p{N}])";
             Matcher m = Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(quoted);
             while (m.find()) {
-                int[] at = {span[0] + m.start(), span[0] + m.end()};
-                if (resolve(words.substring(at[0], at[1]), k, kind) != null) {
+                int[] at = {span[0] + m.start(1), span[0] + m.end(1)};
+                if (taken.stream().noneMatch(x -> at[0] < x[1] && x[0] < at[1])
+                        && resolve(words.substring(at[0], at[1]), k, kind) != null) {
                     return at;
                 }
             }
@@ -695,14 +804,17 @@ public final class CaptureValidator {
      * word inside a value is never read as an action or a condition.
      */
     private ClauseScanner.Result earlyRead(String words, List<CaptureOutput.Target> targets, ValueKind kind,
-                                           ZoneId zone, DoorWords d) {
+                                           DoorKinds k, DoorWords d) {
+        ZoneId zone = k.zone();
         List<ClauseScanner.Value> values = new ArrayList<>();
         if (kind != null) {
+            Set<String> nouns = k.nouns();
             for (CaptureOutput.Target t : targets) {
                 Optional<ValueKind.Read> read = kind.readAsWritten(t.value().trim(), zone);
                 int[] span = find(words, t.quote());
-                if (read.isPresent() && span != null
-                        && namesNothing(t.value().trim(), words.substring(span[0], span[1]), d) == null) {
+                String quoted = span == null ? null : words.substring(span[0], span[1]);
+                if (read.isPresent() && span != null && namesNothing(t.value().trim(), quoted, d, nouns) == null
+                        && (kind.nameMayBeRead() || kind.writes(quoted, read.get().shown()))) {
                     values.add(new ClauseScanner.Value(read.get().key(), new TaskTarget(read.get().shown(), span[0],
                             span[1], TaskTarget.Provenance.MAPPED), t.quote()));
                 }
@@ -715,11 +827,19 @@ public final class CaptureValidator {
      * Why a value the model tied to words that don't write it names nothing, or null when it may name one: a stand-in
      * the model wrote for a value it couldn't tell, or words the door's config pack lists as referring to values the
      * person didn't name (a comparison), so the model's own pick of such a value never counts as named by the person.
-     * A value the person wrote as such is never dropped here. Found in build order step 70's live check.
+     * A value the person wrote as such is never dropped here. Found in build order step 70's live check. Since build
+     * order step 113 also words that only point at something said before ("it", "that one"), or only say what sort of
+     * thing is meant in the door's own words ("the ticket"): the model reads one message, so a value it gives for them
+     * is its own guess.
+     *
+     * @param nouns the door's own words for its values
      */
-    static String namesNothing(String raw, String quoted, DoorWords door) {
+    static String namesNothing(String raw, String quoted, DoorWords door, Set<String> nouns) {
         if (raw == null || quoted == null || quoted.equals(raw)) {
             return null;
+        }
+        if (namesNone(quoted, nouns)) {
+            return ONLY_POINTS;
         }
         if (STAND_INS.contains(raw.toUpperCase(Locale.ROOT))) {
             return "target: a stand-in for a value the model couldn't tell";
@@ -728,6 +848,11 @@ public final class CaptureValidator {
             return "target: its words refer to values the request doesn't name";
         }
         return null;
+    }
+
+    /** Build order step 113: whether these words only point at something said before, so they name nothing. */
+    private static boolean namesNone(String quoted, Set<String> nouns) {
+        return Grammar.english().namesNone(quoted, nouns);
     }
 
     private static TaskSlot recipient(String words, String quote, List<String> drops, DoorKinds kinds) {

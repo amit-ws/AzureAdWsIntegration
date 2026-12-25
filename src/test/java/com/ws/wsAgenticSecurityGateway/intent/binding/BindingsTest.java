@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.MAP;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -56,6 +57,9 @@ class BindingsTest {
     /** The fields two admins marked as written by the system; related_ticket is the customer's. */
     private static final Set<String> WRITTEN = Set.of("tickets[].ticket_id", "tickets[].parent_ticket",
             "tickets[].customer_email", "tickets[].amount", "tickets[].currency");
+
+    /** A read of a ticket the person typed. */
+    private static final Map<String, Set<String>> OWN = Map.of("T-1001", Set.of("T-1001"));
 
     private static JsonNode shape() {
         try {
@@ -103,8 +107,7 @@ class BindingsTest {
                 + "once, binds; the looked-up ticket itself is the request's own; a customer's field never binds")
         void binds() {
             List<Bindings.Found> found = Bindings.found(shape(), answer(
-                    ticket("T-2000", "T-1001", "T-3000", "pat@example.com", 40)), DESK, WRITTEN, Set.of("T-1001"),
-                    true);
+                    ticket("T-2000", "T-1001", "T-3000", "pat@example.com", 40)), DESK, WRITTEN, OWN, true);
             assertThat(why(found)).containsExactly(
                     Map.entry("target T-2000 tickets[].ticket_id", "BOUND"),
                     Map.entry("target T-3000 tickets[].related_ticket", "CUSTOMER_WRITTEN"),
@@ -125,7 +128,7 @@ class BindingsTest {
             List<Bindings.Found> found = Bindings.found(shape(), answer(
                     ticket("T-2001", "T-1999", null, null, null),
                     ticket("T-2002", "T-1001", null, null, null),
-                    ticket("T-2002", "T-1001", null, null, null)), DESK, WRITTEN, Set.of("T-1001"), true);
+                    ticket("T-2002", "T-1001", null, null, null)), DESK, WRITTEN, OWN, true);
             assertThat(why(found)).containsExactly(
                     Map.entry("target T-2001 tickets[].ticket_id", "OWNER"),
                     Map.entry("target T-2002 tickets[].ticket_id", "DUPLICATE"),
@@ -133,12 +136,134 @@ class BindingsTest {
         }
 
         @Test
+        @DisplayName("build order step 113: what a read of several values brought back traces to the one its record "
+                + "names; a record naming none of them, or two that came through different typed values, binds nothing; "
+                + "values that all came through one typed value trace to it")
+        void rootsOfSeveral() {
+            Map<String, Set<String>> two = new java.util.LinkedHashMap<>();
+            two.put("T-1001", Set.of("T-1001"));
+            two.put("T-1002", Set.of("T-1002"));
+            List<Bindings.Found> found = Bindings.found(shape(), answer(
+                    ticket("T-2001", "T-1001", null, null, null),
+                    ticket("T-2002", "T-1002", null, null, null),
+                    ticket("T-2003", null, null, "pat@example.com", null)), DESK, WRITTEN, two, true);
+            assertThat(why(found)).containsExactly(
+                    Map.entry("target T-2001 tickets[].ticket_id", "BOUND"),
+                    Map.entry("target T-2002 tickets[].ticket_id", "BOUND"),
+                    Map.entry("target T-2003 tickets[].ticket_id", "OWNER"),
+                    Map.entry("recipient pat@example.com tickets[].customer_email", "OWNER"));
+            assertThat(found).extracting(Bindings.Found::roots)
+                    .containsExactly(Set.of("T-1001"), Set.of("T-1002"), Set.of(), Set.of());
+            // a record naming both can't say which typed value its other values belong to
+            assertThat(why(Bindings.found(shape(), answer(ticket("T-1002", "T-1001", null, "pat@example.com", null)),
+                    DESK, WRITTEN, two, true)))
+                    .containsExactly(Map.entry("recipient pat@example.com tickets[].customer_email", "OWNER"));
+            Map<String, Set<String>> one = new java.util.LinkedHashMap<>();
+            one.put("T-1001", Set.of("T-1001"));
+            one.put("T-1500", Set.of("T-1001"));
+            List<Bindings.Found> through = Bindings.found(shape(),
+                    answer(ticket("T-2003", null, null, null, null)), DESK, WRITTEN, one, true);
+            assertThat(why(through)).containsExactly(Map.entry("target T-2003 tickets[].ticket_id", "BOUND"));
+            assertThat(through.get(0).roots()).containsExactly("T-1001");
+        }
+
+        /** What an order system says it returns: an order, the one it replaces, and up to 40 more fields. */
+        private JsonNode orderShape(String... more) {
+            com.fasterxml.jackson.databind.node.ObjectNode shape = JSON.createObjectNode().put("type", "object");
+            com.fasterxml.jackson.databind.node.ObjectNode props = shape.putObject("properties");
+            for (String field : List.of("order_id", "customer_id", "payment_id", "status", "total", "currency")) {
+                props.putObject(field).put("type", "string");
+            }
+            props.putObject("replaces").put("type", "object").putObject("properties").putObject("order_id")
+                    .put("type", "string");
+            for (String field : more) {
+                props.putObject(field).put("type", "string");
+            }
+            return shape;
+        }
+
+        private Set<String> allOf(JsonNode shape) {
+            Set<String> out = new java.util.LinkedHashSet<>();
+            com.ws.wsAgenticSecurityGateway.intent.setup.RelationDrafter.fields(shape).fields()
+                    .forEach(f -> out.add(f.path()));
+            return out;
+        }
+
+        private Map<String, Object> order() {
+            Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("status", "delivered");
+            out.put("order_id", "ORD-55121");
+            out.put("customer_id", "C-2003");
+            out.put("payment_id", "PAY-90314");
+            out.put("total", "42.50");
+            out.put("currency", "USD");
+            return out;
+        }
+
+        private static final Map<String, Set<String>> THE_ORDER = Map.of("ORD-55121", Set.of("ORD-55121"));
+
+        @Test
+        @DisplayName("build order step 113: an order's payment and customer bind through the order, each with the whole "
+                + "record; a record naming two orders keeps both, though their fields have one name")
+        void recordKeepsEveryNumber() {
+            DoorKinds support = TestKinds.support();
+            List<Bindings.Found> found = Bindings.found(orderShape(), order(), support, allOf(orderShape()), THE_ORDER,
+                    true);
+            assertThat(why(found)).containsExactly(Map.entry("target C-2003 customer_id", "BOUND"),
+                    Map.entry("target PAY-90314 payment_id", "BOUND"));
+            assertThat(found.get(1).recordValues()).isEqualTo(Map.of("order_id", "ORD-55121", "customer_id", "C-2003",
+                    "payment_id", "PAY-90314", "total", "42.50", "currency", "USD", "status", "delivered"));
+
+            Map<String, Object> two = order();
+            two.put("replaces", Map.of("order_id", "ORD-55099"));
+            List<Bindings.Found> both = Bindings.found(orderShape(), two, support, allOf(orderShape()), THE_ORDER,
+                    true);
+            assertThat(why(both)).containsEntry("target PAY-90314 payment_id", "BOUND");
+            assertThat(both).filteredOn(f -> f.key().equals("PAY-90314")).singleElement().satisfies(f ->
+                    assertThat(f.recordValues()).containsEntry("order_id", "ORD-55121")
+                            .containsEntry("replaces.order_id", "ORD-55099"));
+        }
+
+        @Test
+        @DisplayName("build order step 113: a record too large to keep whole keeps its amounts and their currency first, "
+                + "then its record numbers, every one or none, then the rest")
+        void recordPastTheMostKept() {
+            DoorKinds support = TestKinds.support();
+            String[] notes = java.util.stream.IntStream.range(0, 30).mapToObj(i -> "note_" + i).toArray(String[]::new);
+            Map<String, Object> wordy = new java.util.LinkedHashMap<>();
+            for (String n : notes) {
+                wordy.put(n, "x".repeat(80));
+            }
+            wordy.putAll(order());
+            JsonNode shape = orderShape(notes);
+            Map<String, String> kept = Bindings.found(shape, wordy, support, allOf(shape), THE_ORDER, true).stream()
+                    .filter(f -> f.key().equals("PAY-90314")).findFirst().orElseThrow().recordValues();
+            assertThat(kept).containsAllEntriesOf(Map.of("order_id", "ORD-55121", "customer_id", "C-2003",
+                    "payment_id", "PAY-90314", "total", "42.50", "currency", "USD"));
+            assertThat(kept).hasSizeLessThanOrEqualTo(Bindings.RECORD_FIELDS_MOST).hasSizeGreaterThan(6);
+            assertThat(kept.entrySet().stream().mapToInt(e -> e.getKey().length() + e.getValue().length() + 6).sum())
+                    .isLessThanOrEqualTo(Bindings.RECORD_TEXT_MOST);
+
+            String[] orders = java.util.stream.IntStream.range(0, 30).mapToObj(i -> "past" + i + "_order_id")
+                    .toArray(String[]::new);
+            Map<String, Object> many = order();
+            for (int i = 0; i < orders.length; i++) {
+                many.put(orders[i], "ORD-" + (40000 + i));
+            }
+            JsonNode wide = orderShape(orders);
+            Map<String, String> some = Bindings.found(wide, many, support, allOf(wide), THE_ORDER, true).stream()
+                    .filter(f -> f.key().equals("PAY-90314")).findFirst().orElseThrow().recordValues();
+            assertThat(some).as("some of its numbers would look like all of them").containsOnlyKeys("total",
+                    "currency", "status");
+        }
+
+        @Test
         @DisplayName("a read the agent could steer, or one that acted on no value of the request, binds nothing")
         void steeredOrUntraced() {
             Map<String, Object> one = answer(ticket("T-2000", "T-1001", null, null, null));
-            assertThat(why(Bindings.found(shape(), one, DESK, WRITTEN, Set.of("T-1001"), false)))
+            assertThat(why(Bindings.found(shape(), one, DESK, WRITTEN, OWN, false)))
                     .containsEntry("target T-2000 tickets[].ticket_id", "NOT_FIXED");
-            assertThat(why(Bindings.found(shape(), one, DESK, WRITTEN, Set.of(), true)))
+            assertThat(why(Bindings.found(shape(), one, DESK, WRITTEN, Map.of(), true)))
                     .containsEntry("target T-2000 tickets[].ticket_id", "NO_TRACE")
                     .containsEntry("target T-1001 tickets[].parent_ticket", "NO_TRACE");
         }
@@ -148,23 +273,23 @@ class BindingsTest {
                 + "nothing is found")
         void nothingMarked() {
             Map<String, Object> one = answer(ticket("T-2000", "T-1001", null, null, null));
-            assertThat(why(Bindings.found(shape(), one, DESK, Set.of(), Set.of("T-1001"), true)).values())
+            assertThat(why(Bindings.found(shape(), one, DESK, Set.of(), OWN, true)).values())
                     .containsOnly("CUSTOMER_WRITTEN");
-            assertThat(Bindings.found(shape(), one, DoorKinds.NONE, WRITTEN, Set.of("T-1001"), true)).isEmpty();
-            assertThat(Bindings.found(JSON.createObjectNode(), one, DESK, WRITTEN, Set.of("T-1001"), true)).isEmpty();
-            assertThat(Bindings.found(shape(), null, DESK, WRITTEN, Set.of("T-1001"), true)).isEmpty();
+            assertThat(Bindings.found(shape(), one, DoorKinds.NONE, WRITTEN, OWN, true)).isEmpty();
+            assertThat(Bindings.found(JSON.createObjectNode(), one, DESK, WRITTEN, OWN, true)).isEmpty();
+            assertThat(Bindings.found(shape(), null, DESK, WRITTEN, OWN, true)).isEmpty();
         }
 
         @Test
         @DisplayName("a value that isn't of the field's kind is no value; one answer brings at most so many")
         void notOfKindAndCapped() {
             assertThat(Bindings.found(shape(), answer(ticket("ticket two thousand", "T-1001", null, null, null)),
-                    DESK, WRITTEN, Set.of("T-1001"), true)).isEmpty();
+                    DESK, WRITTEN, OWN, true)).isEmpty();
             List<Map<String, Object>> many = new ArrayList<>();
             for (int i = 0; i < 60; i++) {
                 many.add(ticket("T-" + (3000 + i), "T-1001", null, null, null));
             }
-            assertThat(Bindings.found(shape(), Map.of("tickets", many), DESK, WRITTEN, Set.of("T-1001"), true))
+            assertThat(Bindings.found(shape(), Map.of("tickets", many), DESK, WRITTEN, OWN, true))
                     .hasSize(Bindings.MOST_PER_ANSWER);
         }
     }
@@ -225,6 +350,7 @@ class BindingsTest {
 
         private final List<IntentBindingEntity> saved = new ArrayList<>();
         private Bindings bindings;
+        private SecretCryptoService crypto;
 
         @BeforeEach
         @SuppressWarnings("unchecked")
@@ -235,7 +361,7 @@ class BindingsTest {
                 return inv.getArgument(0);
             });
             when(repo.findByWsTenantNameAndTaskIdOrderBySeqAsc(TENANT, TASK)).thenAnswer(inv -> List.copyOf(saved));
-            SecretCryptoService crypto = mock(SecretCryptoService.class);
+            crypto = mock(SecretCryptoService.class);
             when(crypto.purposeKey("key-1", BindingChain.PURPOSE)).thenReturn(KEY);
             when(crypto.encryptWith(eq("key-1"), eq(TENANT), anyString()))
                     .thenAnswer(inv -> "sealed:" + inv.getArgument(2));
@@ -254,7 +380,79 @@ class BindingsTest {
 
         private int read(Map<String, Object> answer) {
             return bindings.observe(TENANT, TASK, "helpdesk", "find_tickets", "corr-1", FIND,
-                    Map.of("ticket", "T-1001"), SHAPE, answer, DESK, Set.of("T-1001"));
+                    Map.of("ticket", "T-1001"), SHAPE, answer, DESK, OWN);
+        }
+
+        private int readThrough(Map<String, Set<String>> via, Map<String, Object> answer) {
+            return bindings.observe(TENANT, TASK, "helpdesk", "find_tickets", "corr-2", FIND,
+                    Map.of("ticket", "T-1001"), SHAPE, answer, DESK, via);
+        }
+
+        @Test
+        @DisplayName("build order step 113: a bound value keeps which typed values it came through; one it came "
+                + "through by two reads keeps both; asked about other typed values, it traces to none")
+        void keepsRoots() {
+            read(answer(ticket("T-2000", "T-1001", "T-3000", "pat@example.com", 40)));
+            Bindings.View view = bindings.view(TENANT, TASK);
+            assertThat(view.roots(DoorKinds.TARGET, "T-2000", List.of("T-9999", "T-1001"))).containsExactly("T-1001");
+            assertThat(view.roots(DoorKinds.RECIPIENT, "pat@example.com", List.of("T-1001"))).containsExactly("T-1001");
+            assertThat(view.roots(DoorKinds.TARGET, "T-2000", List.of("T-9999"))).isEmpty();
+            assertThat(view.roots(DoorKinds.TARGET, "T-3000", List.of("T-1001"))).as("only seen").isEmpty();
+            assertThat(view.roots(DoorKinds.TARGET, "T-2000", null)).isEmpty();
+            assertThat(view.rooted(DoorKinds.TARGET, List.of("T-1001")))
+                    .containsExactly(new Bindings.Rooted("T-2000", Set.of("T-1001")));
+            assertThat(view.rooted(DoorKinds.TARGET, List.of("T-9999"))).isEmpty();
+            assertThat(view.rooted(DoorKinds.TARGET, List.of("T-1001")).toString()).doesNotContain("T-2000");
+
+            // read again through a ticket typed earlier, by way of one that came back from it
+            assertThat(readThrough(Map.of("T-1500", Set.of("T-1400")),
+                    answer(ticket("T-2000", "T-1500", null, null, 40)))).isEqualTo(1);
+            Bindings.View both = bindings.view(TENANT, TASK);
+            assertThat(both.cut()).isZero();
+            assertThat(both.roots(DoorKinds.TARGET, "T-2000", List.of("T-1400", "T-1001")))
+                    .containsExactly("T-1400", "T-1001");
+            assertThat(both.roots(DoorKinds.TARGET, "T-2000", List.of("T-1500"))).as("not typed").isEmpty();
+            assertThat(both.rooted(DoorKinds.TARGET, List.of("T-1400", "T-1001")))
+                    .containsExactly(new Bindings.Rooted("T-2000", Set.of("T-1001", "T-1400")));
+            assertThat(saved).extracting(IntentBindingEntity::getRootMatches)
+                    .noneMatch(m -> m != null && (m.contains("T-1001") || m.contains("T-1400")));
+            assertThat(bindings.boundForPerson(TENANT, TASK)).extracting(m -> m.get("value"))
+                    .containsExactly("T-2000", "pat@example.com");
+        }
+
+        @Test
+        @DisplayName("build order step 113: a value brought back twice has both its records, so a second read can't "
+                + "leave the first one's amount out; when one can't be opened any more, none are given")
+        void everyRecord() {
+            read(answer(ticket("T-2000", "T-1001", null, null, 40)));
+            readThrough(Map.of("T-1500", Set.of("T-1400")), answer(ticket("T-2000", "T-1500", null, null, 45)));
+            Bindings.View view = bindings.view(TENANT, TASK);
+            assertThat(view.records(DoorKinds.TARGET, "T-2000")).extracting(r -> r.get("amount"))
+                    .containsExactly("40", "45");
+            assertThat(view.records(DoorKinds.TARGET, "T-9999")).isEmpty();
+            when(crypto.decryptIfEncrypted(TENANT, saved.get(1).getRecordText())).thenReturn(null);
+            assertThat(bindings.view(TENANT, TASK).records(DoorKinds.TARGET, "T-2000")).isNull();
+            when(crypto.decryptIfEncrypted(TENANT, saved.get(1).getRecordText())).thenReturn("{\"amount\":");
+            assertThat(bindings.view(TENANT, TASK).records(DoorKinds.TARGET, "T-2000")).as("not JSON").isNull();
+        }
+
+        @Test
+        @DisplayName("a value bound before build order step 113 says nothing of what it came through, so it traces to "
+                + "no typed value; what it came through changed outside the gateway cuts the chain")
+        void rootsOfOlderAndChangedRows() {
+            read(answer(ticket("T-2000", "T-1001", null, null, 40)));
+            IntentBindingEntity row = saved.get(0);
+            String roots = row.getRootMatches();
+            assertThat(roots).isNotBlank();
+            row.setRootMatches(null);
+            row.setLink(BindingChain.link(KEY, row, null)); // as it was sealed before the step
+            Bindings.View older = bindings.view(TENANT, TASK);
+            assertThat(older.cut()).isZero();
+            assertThat(older.bound(DoorKinds.TARGET, "T-2000")).isTrue();
+            assertThat(older.roots(DoorKinds.TARGET, "T-2000", List.of("T-1001"))).isEmpty();
+            assertThat(older.rooted(DoorKinds.TARGET, List.of("T-1001"))).isEmpty();
+            row.setRootMatches(roots);
+            assertThat(bindings.view(TENANT, TASK).cut()).isEqualTo(1);
         }
 
         @Test
@@ -274,8 +472,9 @@ class BindingsTest {
             assertThat(view.seen(DoorKinds.TARGET, "T-3000")).contains(Bindings.NotBound.CUSTOMER_WRITTEN);
             assertThat(view.seen(DoorKinds.TARGET, "T-2000")).isEmpty();
             assertThat(view.seen(DoorKinds.TARGET, "T-9999")).isEmpty();
-            assertThat(view.record(DoorKinds.TARGET, "T-2000")).containsEntry("amount", "40");
-            assertThat(view.record(DoorKinds.TARGET, "T-3000")).isEmpty();
+            assertThat(view.records(DoorKinds.TARGET, "T-2000")).hasSize(1).first().asInstanceOf(MAP)
+                    .containsEntry("amount", "40").containsEntry("parent_ticket", "T-1001");
+            assertThat(view.records(DoorKinds.TARGET, "T-3000")).as("only seen").isEmpty();
             assertThat(view.toString()).doesNotContain("T-2000");
 
             Bindings.Trail trail = bindings.trail(TENANT, TASK);

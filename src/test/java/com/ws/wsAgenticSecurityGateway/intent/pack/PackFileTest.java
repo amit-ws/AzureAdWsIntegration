@@ -235,6 +235,34 @@ class PackFileTest {
                 "Item KIND shares: its format must be one of " + PackFile.FORMATS + ".");
         refusedEdit(r -> body(r, "KIND", "shares").put("format", "date"),
                 "Item KIND shares: \"digitsBeforePointMost\" belongs to a number, a whole number or an amount of money.");
+        // A kind's types (build order step 113).
+        refusedEdit(r -> body(r, "KIND", "company").putObject("types"),
+                "Item KIND company: \"types\" must name 1 to 20 types, each with how its values begin.");
+        refusedEdit(r -> body(r, "KIND", "company").put("types", "order"),
+                "Item KIND company: \"types\" must name 1 to 20 types, each with how its values begin.");
+        refusedEdit(r -> {
+            ObjectNode types = body(r, "KIND", "company").putObject("types");
+            for (char c = 'a'; c < 'a' + 21; c++) {
+                types.put("type " + c, String.valueOf(Character.toUpperCase(c)));
+            }
+        }, "Item KIND company: \"types\" must name 1 to 20 types, each with how its values begin.");
+        refusedEdit(r -> body(r, "KIND", "company").putObject("types").put("Order", "O"),
+                "Item KIND company: a type is named by 1 to 30 small letters, spaces or dashes (\"Order\" isn't).");
+        for (String begins : new String[]{"", "o", "O 1", "\u00d6", "X".repeat(21)}) {
+            refusedEdit(r -> body(r, "KIND", "company").putObject("types").put("order", begins),
+                    "Item KIND company: the type \"order\" needs how its values begin: 1 to 20 characters, written as "
+                            + "the kind reads them.");
+        }
+        refusedEdit(r -> body(r, "KIND", "company").put("separators", "-").putObject("types").put("order", "O-"),
+                "Item KIND company: the type \"order\" needs how its values begin: 1 to 20 characters, written as the "
+                        + "kind reads them.");
+        refusedEdit(r -> body(r, "KIND", "company").putObject("types").put("order", 7),
+                "Item KIND company: the type \"order\" needs how its values begin: 1 to 20 characters, written as the "
+                        + "kind reads them.");
+        refusedEdit(r -> body(r, "KIND", "company").putObject("types").put("order", "O").put("refund", "O"),
+                "Item KIND company: two types begin with \"O\".");
+        refusedEdit(r -> body(r, "KIND", "shares").putObject("types").put("order", "O"),
+                "Item KIND shares: \"types\" belongs to a kind with a shape, not one with a format.");
         // Each format's own fields, and only those (build order step 61).
         refusedEdit(r -> body(r, "KIND", "shares").put("separators", "-"),
                 "Item KIND shares: \"separators\" belongs to a kind with a shape, not one with a format.");

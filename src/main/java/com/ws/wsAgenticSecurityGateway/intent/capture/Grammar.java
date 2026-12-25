@@ -40,7 +40,7 @@ public final class Grammar {
     /** Where the English cue words live. */
     public static final String ENGLISH = "intent/engine/grammar-en.json";
 
-    static final int FORMAT = 2;
+    static final int FORMAT = 3;
     private static final Pattern PHRASE = Pattern.compile("[a-z&][a-z'&-]{0,29}(?: [a-z&][a-z'&-]{0,29}){0,3}");
     private static final Pattern WORD = Pattern.compile("[a-z&][a-z'&-]{0,29}");
     private static final ObjectMapper MAPPER = JsonMapper.builder()
@@ -57,7 +57,8 @@ public final class Grammar {
                    List<String> requestModals, List<String> subjects, List<String> addressees, List<String> leadIns,
                    List<String> politeOpeners, List<String> embeddedQuestions, List<String> askingWords,
                    List<String> conditions, List<String> conditionEnds, Integer reach, Integer quantifierReach,
-                   Integer conditionReach) {
+                   Integer conditionReach, List<String> pointers, List<String> choosers,
+                   List<String> clarifiers) {
     }
 
     private final String source;
@@ -75,6 +76,9 @@ public final class Grammar {
     private final Set<String> fillers;
     private final Set<String> listWords;
     private final Set<String> notNames;
+    private final Set<String> pointers;
+    private final Set<String> choosers;
+    private final List<List<String>> clarifiers;
     private final Set<String> grammarWords;
     private final int reach;
     private final int quantifierReach;
@@ -110,6 +114,9 @@ public final class Grammar {
         this.fillers = Set.copyOf(f.fillers());
         this.listWords = Set.copyOf(f.listWords());
         this.notNames = Set.copyOf(f.notNames());
+        this.pointers = Set.copyOf(f.pointers());
+        this.choosers = Set.copyOf(f.choosers());
+        this.clarifiers = phrases(f.clarifiers());
         Set<String> all = new HashSet<>();
         for (List<String> list : List.of(f.negators(), f.excluders(), f.quantifiedExcluders(), f.universal(),
                 f.notNegations(), f.answers(), f.neutralizers(), f.opinionWords(), f.fillers(), f.boundaries(),
@@ -226,6 +233,9 @@ public final class Grammar {
         check(f.fillers(), "fillers", WORD, problems);
         check(f.listWords(), "listWords", WORD, problems);
         check(f.notNames(), "notNames", WORD, problems);
+        check(f.pointers(), "pointers", WORD, problems); // build order step 113
+        check(f.choosers(), "choosers", WORD, problems);
+        check(f.clarifiers(), "clarifiers", PHRASE, problems);
         if (f.negators() != null && f.excluders() != null) {
             for (String n : f.negators()) {
                 if (f.excluders().contains(n)) {
@@ -384,6 +394,59 @@ public final class Grammar {
         return notNames.contains(word);
     }
 
+    /** As {@link #points(String, Set)}, with none of a door's own words. */
+    public boolean points(String words) {
+        return points(words, Set.of());
+    }
+
+    /**
+     * Build order step 113: whether these words only point at something said before ("it", "that one", "both of them"),
+     * so they name nothing: at least one of them points, and every other one only comes before or between such words,
+     * picks one among several ("the last one"), or is one of the door's own words for what sort of thing is meant
+     * ("that ticket").
+     *
+     * @param nouns the door's own words for its values, in small letters
+     */
+    public boolean points(String words, Set<String> nouns) {
+        return namesNone(words, nouns, false);
+    }
+
+    /**
+     * Build order step 113: whether these words name no value: they only point at something said before, or only say
+     * what sort of thing is meant in the door's own words ("the ticket").
+     *
+     * @param nouns the door's own words for its values, in small letters
+     */
+    public boolean namesNone(String words, Set<String> nouns) {
+        return namesNone(words, nouns, true);
+    }
+
+    private boolean namesNone(String words, Set<String> nouns, boolean nounsAlone) {
+        if (words == null) {
+            return false;
+        }
+        boolean any = false;
+        for (String w : words.replace('\u2019', '\'').toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}']+")) {
+            if (w.isEmpty()) {
+                continue;
+            }
+            if (pointers.contains(w)) {
+                any = true;
+            } else if (!fillers.contains(w) && !choosers.contains(w) && !listWords.contains(w)) {
+                if (nouns == null || !nouns.contains(w)) {
+                    return false;
+                }
+                any |= nounsAlone;
+            }
+        }
+        return any;
+    }
+
+    /** Build order step 113: phrases that say what pointing words mean when a value comes right after ("I mean"). */
+    List<List<String>> clarifiers() {
+        return clarifiers;
+    }
+
     /** Whether a word is one of the grammar's own words (any list), which never names a value. */
     boolean grammarWord(String word) {
         return grammarWords.contains(word);
@@ -482,6 +545,9 @@ public final class Grammar {
         out.put("embeddedQuestions", List.copyOf(file.embeddedQuestions()));
         out.put("askingWords", List.copyOf(file.askingWords()));
         out.put("conditions", List.copyOf(file.conditions()));
+        out.put("pointers", List.copyOf(file.pointers()));
+        out.put("choosers", List.copyOf(file.choosers()));
+        out.put("clarifiers", List.copyOf(file.clarifiers()));
         return out;
     }
 

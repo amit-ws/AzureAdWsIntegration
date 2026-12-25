@@ -26,6 +26,8 @@ public final class TestKinds {
 
     /** The finance demo's config pack, as the gateway ships it. */
     public static final String FINANCE = "intent/packs/finance/pack.json";
+    /** The support config pack, as the gateway ships it: records told apart by how they begin (step 113). */
+    public static final String SUPPORT = "intent/packs/support/pack.json";
     /** The support desk test pack: tickets, sums of money, customers' email addresses. */
     public static final String SUPPORT_DESK = "intent/testpacks/support-desk/pack.json";
     /** The travel desk test pack: a kind of every format. */
@@ -44,6 +46,11 @@ public final class TestKinds {
     /** Every door has the finance demo's kinds. */
     public static ValueKinds financeEverywhere() {
         return ValueKinds.always(finance());
+    }
+
+    /** The support pack's kinds: support records, sums of money, who a reply goes to. */
+    public static DoorKinds support() {
+        return of(SUPPORT);
     }
 
     /** The support desk test pack's kinds. */

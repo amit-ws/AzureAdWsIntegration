@@ -89,6 +89,14 @@ public class IntentBindingEntity {
     @Column(name = "record_text", length = 4096)
     private String recordText;
 
+    /**
+     * For a bound value (build order step 113): the keyed matches of the values the person typed that it traces to,
+     * through the reads that brought it back, one space between two; null for a value only seen, and for one bound
+     * before then, which traces to none.
+     */
+    @Column(name = "root_matches", length = 640)
+    private String rootMatches;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

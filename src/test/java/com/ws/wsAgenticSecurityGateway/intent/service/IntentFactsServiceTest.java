@@ -43,6 +43,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskRef;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
+import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskState;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
@@ -3711,7 +3713,7 @@ class IntentFactsServiceTest {
             + "goes on to every other check and asks, saying so; a company never named, or a request that couldn't be "
             + "read, is refused as before")
     void earlierValueChange() {
-        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL), "AAPL"));
+        givenTask(withEarlier(spec(TaskMode.WRITE, true, "BUY", "10", false, null, CaptureMethod.MODEL), "AAPL"));
         Map<String, Object> f = facts(buyAapl());
         assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
                 .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
@@ -3743,12 +3745,41 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("Build order step 113: a change uses a company from an earlier message only when this one leaves open "
+            + "what it is about: a message that names another company, says nothing is left open, or has a name that "
+            + "couldn't be read never reaches back, not even one that also says 'it'")
+    void earlierOnlyWhenLeftOpen() {
+        givenTask(withEarlier(spec(TaskMode.WRITE, true, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT"),
+                "AAPL"));
+        Map<String, Object> f = facts(buyAapl());
+        assertThat(f).as("'buy 10 of it and MSFT'").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED")
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat((String) f.get(IntentFacts.REASON)).contains("AAPL").contains("MSFT");
+
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL), "AAPL"));
+        assertThat(facts(buyAapl())).as("nothing left open").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED")
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+
+        for (OfferCause unread : List.of(OfferCause.DROPPED, OfferCause.NOT_READ)) {
+            taskId = UUID.randomUUID();
+            TaskSpec open = spec(TaskMode.WRITE, true, "BUY", "10", false, null, CaptureMethod.MODEL);
+            givenTask(withEarlier(new TaskSpec(open.clauses(), open.excluded(), open.ceilings(),
+                    List.of(OfferCause.NOTHING_NAMED, unread), open.capture()), "AAPL"));
+            assertThat(facts(buyAapl())).as("a name the gateway couldn't read: %s", unread)
+                    .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+        }
+    }
+
+    @Test
     @DisplayName("Build order step 75: a send carrying a company the person named only in an earlier message, to the "
             + "recipient they asked for, asks and says so; to anyone else it asks with the recipient typed again too "
             + "(build order step 91); with a company never named it is refused")
     void earlierValueSend() {
         labelSendQuote();
-        givenTask(withEarlier(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), "AAPL"));
+        givenTask(withEarlier(spec(TaskMode.READ, true, null, null, true, "me", CaptureMethod.MODEL), "AAPL"));
         Map<String, Object> f = facts(tool(SEND_QUOTE, args("to", "me", "symbol", "AAPL")));
         assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
                 .containsEntry(IntentFacts.ANY_SEND, true);
@@ -3758,21 +3789,38 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.NEW_RECIPIENT, true);
         assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "MSFT"))))
                 .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+
+        // Build order step 113: a message naming a company says what the send is about.
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.READ, false, null, null, true, "me", CaptureMethod.MODEL, "TSLA"), "AAPL"));
         assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "TSLA"))))
                 .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(SEND_QUOTE, args("to", "me", "symbol", "AAPL")))).as("this message is about TSLA")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "SEND_NOT_NAMED")
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
     }
 
     @Test
-    @DisplayName("Build order step 75: a read of a company the person named only in an earlier message is offered to "
-            + "add as any other, its card saying where it was named")
+    @DisplayName("Build order step 113: a read of a company the person named in an earlier message of the conversation "
+            + "runs without a card, marked as one, in any request that could be read; one they never named is offered "
+            + "to add as before")
     void earlierValueRead() {
         givenTask(withEarlier(research("TSLA"), "AAPL"));
-        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).containsEntry(IntentFacts.OFF_TASK, false)
-                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        Map<String, Object> f = facts(tool(QUOTE, args("symbol", "AAPL")));
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(blocking(f)).as("it runs").isEmpty();
         assertThat(facts(tool(QUOTE, args("symbol", "MSFT")))).containsEntry(IntentFacts.ADD_OFFERED, true)
                 .containsEntry(IntentFacts.EARLIER_VALUE, false);
         assertThat(facts(tool(QUOTE, args("symbol", "TSLA")))).containsEntry(IntentFacts.ADD_OFFERED, false)
                 .containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(facts(tool(NEWS, args("tickers", "AAPL,MSFT")))).as("only the one never named is asked about")
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.READ, false, null, null, false, null, CaptureMethod.FALLBACK), "AAPL"));
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).as("a request that couldn't be read uses none")
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
     }
 
     @Test
@@ -3797,11 +3845,15 @@ class IntentFactsServiceTest {
                 }
             }
             boolean change = random.nextBoolean();
+            boolean open = random.nextInt(3) > 0;
+            if (open && random.nextBoolean()) {
+                named.clear(); // "buy 10 of it": the message names no company at all
+            }
             CaptureMethod method = readable ? CaptureMethod.MODEL : CaptureMethod.FALLBACK;
             TaskSpec base = change
-                    ? spec(TaskMode.WRITE, false, random.nextBoolean() ? "BUY" : null,
+                    ? spec(TaskMode.WRITE, open, random.nextBoolean() ? "BUY" : null,
                             random.nextBoolean() ? "10" : null, false, null, method, named.toArray(String[]::new))
-                    : spec(TaskMode.READ, false, null, null, true, "me", method, named.toArray(String[]::new));
+                    : spec(TaskMode.READ, open, null, null, true, "me", method, named.toArray(String[]::new));
             String company = companies[random.nextInt(companies.length)];
             Map<String, Object> input = change
                     ? args("symbol", company, "side", random.nextBoolean() ? "BUY" : "SELL", "quantity", 10)
@@ -3820,6 +3872,8 @@ class IntentFactsServiceTest {
             if (Boolean.TRUE.equals(now.get(IntentFacts.EARLIER_VALUE))) {
                 used++;
                 assertThat(earlier).as(what).contains(company);
+                assertThat(open && readable && named.isEmpty()).as("only a message that names no company, and says so, "
+                        + "reaches back (build order step 113): %s", what).isTrue();
                 assertThat(after).as(what).containsAnyOf(IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.ANY_SEND);
                 assertThat(denies(after)).as(what).isFalse();
             }
@@ -4804,10 +4858,19 @@ class IntentFactsServiceTest {
     private void givenBindings() {
         bound = mock(Bindings.View.class);
         when(bound.seen(any(), any())).thenReturn(Optional.empty());
-        when(bound.record(any(), any())).thenReturn(Map.of());
+        when(bound.records(any(), any())).thenReturn(List.of());
         Bindings b = mock(Bindings.class);
         when(b.view(TENANT, taskId)).thenReturn(bound);
         service.setBindings(b);
+    }
+
+    /** A read of the request brought back this value, through this one the person typed (build order step 113). */
+    private void brought(String key, String root) {
+        when(bound.bound(DoorKinds.TARGET, key)).thenReturn(true);
+        when(bound.roots(eq(DoorKinds.TARGET), eq(key), any())).thenAnswer(i -> {
+            java.util.Collection<String> typed = i.getArgument(2);
+            return typed.contains(root) ? java.util.Set.of(root) : java.util.Set.of();
+        });
     }
 
     /** A request that looks up TSLA, then changes what that points to: a read part, a change part naming no value. */
@@ -4832,15 +4895,28 @@ class IntentFactsServiceTest {
         Map<String, Object> sell = args("symbol", "MSFT", "side", "SELL", "quantity", "3");
         assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, true)
                 .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED").containsEntry(IntentFacts.BOUND_VALUES, 0L);
-        when(bound.bound(DoorKinds.TARGET, "MSFT")).thenReturn(true);
+        brought("MSFT", "TSLA");
         assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.BOUND_VALUES, 1L);
         assertThat(facts(tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", "3"))))
                 .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "DIRECTION_DIFFERS")
                 .containsEntry(IntentFacts.BOUND_VALUES, 0L);
-        givenTask(spec(TaskMode.WRITE, false, "SELL", "3", false, null, CaptureMethod.MODEL, "AAPL"));
+        List<Clause> parts = new ArrayList<>(research("TSLA").clauses());
+        parts.addAll(spec(TaskMode.WRITE, false, "SELL", "3", false, null, CaptureMethod.MODEL, "AAPL").clauses());
+        givenTask(new TaskSpec(parts, List.of(), List.of(), List.of(), capture(CaptureMethod.MODEL)));
+        Map<String, Object> apart = facts(tool(ORDER, sell));
+        assertThat(apart).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+        assertThat((String) apart.get(IntentFacts.REASON)).as("which value no part of the request covers")
+                .contains("MSFT");
+        // Build order step 113: "sell 3 TSLA" never covers a company a look-up went on to from there.
+        givenTask(spec(TaskMode.WRITE, false, "SELL", "3", false, null, CaptureMethod.MODEL, "TSLA"));
         assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, true)
-                .containsEntry(IntentFacts.REASON_CODE, "PARTS_DIFFER");
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+        // ... and a value that came back only through one this request doesn't have isn't the request's.
+        givenTask(spec(TaskMode.WRITE, true, "SELL", "3", false, null, CaptureMethod.MODEL));
+        assertThat(facts(tool(ORDER, sell))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.BOUND_VALUES, 0L);
     }
 
     @Test
@@ -4848,7 +4924,7 @@ class IntentFactsServiceTest {
     void boundValueRead() {
         givenBindings();
         givenTask(lookUpThen("SELL", "3"));
-        when(bound.bound(DoorKinds.TARGET, "MSFT")).thenReturn(true);
+        brought("MSFT", "TSLA");
         assertThat(facts(tool(QUOTE, args("symbol", "MSFT")))).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.ADD_OFFERED, false).containsEntry(IntentFacts.BOUND_VALUES, 1L);
     }
@@ -4964,10 +5040,11 @@ class IntentFactsServiceTest {
         givenTask(lookUpThen(null, null));
         fake.put(new ToolLabel(CapabilityType.TOOL, BOUND_REFUND, ToolEffect.WRITE, "symbol", false, null, "amount",
                 null, false, "n").withInputs(Map.of("currency", LabelRole.IGNORABLE), Map.of()));
-        when(bound.bound(DoorKinds.TARGET, "MSFT")).thenReturn(true);
+        brought("MSFT", "TSLA");
         assertThat(refundFacts("EUR 500.00", "EUR")).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.BOUND_VALUES, 1L);
-        when(bound.record(DoorKinds.TARGET, "MSFT")).thenReturn(Map.of("amount", "400.00", "currency", "EUR"));
+        when(bound.records(DoorKinds.TARGET, "MSFT")).thenReturn(List.of(Map.of("amount", "400.00", "currency",
+                "EUR")));
         assertThat(refundFacts("EUR 300.00", "EUR")).containsEntry(IntentFacts.OFF_TASK, false)
                 .containsEntry(IntentFacts.BOUND_VALUES, 1L);
         assertThat(refundFacts("EUR 400.00", "EUR")).containsEntry(IntentFacts.OFF_TASK, false);
@@ -4979,6 +5056,334 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
         assertThat(refundFacts("three hundred", "EUR")).containsEntry(IntentFacts.OFF_TASK, true)
                 .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a value that came back in several records agrees with every one of them, "
+            + "whatever order they came back in; one whose records can't be read any more moves no money")
+    void everyRecordCounts() {
+        givenBindings();
+        givenTask(lookUpThen(null, null));
+        fake.put(new ToolLabel(CapabilityType.TOOL, BOUND_REFUND, ToolEffect.WRITE, "symbol", false, null, "amount",
+                null, false, "n").withInputs(Map.of("currency", LabelRole.IGNORABLE), Map.of()));
+        brought("MSFT", "TSLA");
+        Map<String, Object> small = Map.of("amount", "400.00", "currency", "EUR");
+        Map<String, Object> large = Map.of("amount", "900.00", "currency", "EUR");
+        for (List<Map<String, Object>> records : List.of(List.of(small, large), List.of(large, small),
+                List.of(Map.<String, Object>of(), small), List.of(Map.<String, Object>of("status", "paid"), large, small))) {
+            when(bound.records(DoorKinds.TARGET, "MSFT")).thenReturn(records);
+            assertThat(refundFacts("EUR 400.00", "EUR")).as("%s", records).containsEntry(IntentFacts.OFF_TASK, false);
+            assertThat(refundFacts("EUR 500.00", "EUR")).as("%s", records).containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_OVER");
+        }
+        when(bound.records(DoorKinds.TARGET, "MSFT")).thenReturn(null);
+        assertThat(refundFacts("EUR 1.00", "EUR")).as("a record that can't be read").containsEntry(
+                IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+    }
+
+    // ── Follow-ups in the same conversation (build order step 113) ───────────────────────────────────────
+
+    private static final String PAY_BACK = "billing_create_refund";
+    private static final String PAY_BACK_SCHEMA = "{\"properties\":{\"payment_id\":{},\"amount\":{}}}";
+    private static final String GET_ORDER = "commerce_get_order";
+    /** Earlier requests of the conversation. */
+    private static final String FIRST = "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a11";
+    private static final String SECOND = "6f1c2a8e-3b7d-4c55-9a10-2e4b6d8f0a12";
+
+    /** What the reads of this request and the earlier ones of the conversation brought back. */
+    private Bindings bindings;
+
+    /**
+     * A support desk: its records told apart by how they begin, as the support pack the gateway ships says, a refund of
+     * a payment and a look-up of an order. Its order system wrote ORD-55121 (payment PAY-90314), and its customer's
+     * other order ORD-55123 (payment PAY-90316).
+     */
+    private void givenSupportDesk() {
+        service.setKinds(ValueKinds.always(TestKinds.support()));
+        fake.put(new ToolLabel(CapabilityType.TOOL, PAY_BACK, ToolEffect.WRITE, "payment_id", false, null, "amount",
+                null, false, "n"));
+        fake.put(new ToolLabel(CapabilityType.TOOL, GET_ORDER, ToolEffect.READ, "order_id", false, null, null, null,
+                false, "n"));
+        bound = mock(Bindings.View.class);
+        when(bound.seen(any(), any())).thenReturn(Optional.empty());
+        bindings = mock(Bindings.class);
+        when(bindings.view(TENANT, taskId)).thenReturn(bound);
+        service.setBindings(bindings);
+    }
+
+    /** One order as the order system writes it. */
+    private static Map<String, Object> order(String order, String customer, String payment, String total) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("total", total);
+        out.put("currency", "USD");
+        out.put("order_id", order);
+        out.put("customer_id", customer);
+        out.put("payment_id", payment);
+        return out;
+    }
+
+    /** "Refund ...": a change part about these records; none leaves open what it is about ("refund that order"). */
+    private static TaskSpec refund(String... records) {
+        return spec(TaskMode.WRITE, records.length == 0, null, null, false, null, CaptureMethod.MODEL, records);
+    }
+
+    private static EarlierValue typedBefore(String value, String request) {
+        return new EarlierValue(value, request, 1_766_300_000L);
+    }
+
+    /** A value an earlier answer of the conversation brought back, through one the person typed. */
+    private static EarlierValue cameBack(String value, String request, String through) {
+        return new EarlierValue(value, request, 1_766_300_000L, null, through);
+    }
+
+    private static EarlierValue sentBefore(String address, String request) {
+        return new EarlierValue(address, request, 1_766_300_000L, EarlierValue.RECIPIENT, null);
+    }
+
+    private Hop payBack(String payment, String amount) {
+        return tool(PAY_BACK, args("payment_id", payment, "amount", amount));
+    }
+
+    private Map<String, Object> payBackFacts(Hop step) {
+        return facts(step, "support-billing", PAY_BACK_SCHEMA);
+    }
+
+    @Test
+    @DisplayName("Build order step 113: 'refund order ORD-55121' covers the payment on that order's own record, and "
+            + "asks as any change; never a payment a look-up went on to from there (another order of the same "
+            + "customer), nor one from a record that names two orders, and the refusal says which")
+    void orderCoversOnlyItsOwnPayment() {
+        givenSupportDesk();
+        givenTask(refund("ORD-55121"));
+        brought("PAY-90314", "ORD-55121");
+        when(bound.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(List.of(order("ORD-55121", "C-2003",
+                "PAY-90314", "42.50")));
+        Hop own = payBack("PAY-90314", "42.50");
+        assertThat(payBackFacts(own)).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.BOUND_VALUES, 1L).containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(own.earlierUse()).as("nothing from an earlier message").isNull();
+        assertThat(payBackFacts(payBack("PAY-90314", "42.51"))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_OVER");
+
+        brought("PAY-90316", "ORD-55121");
+        when(bound.records(DoorKinds.TARGET, "PAY-90316")).thenReturn(List.of(order("ORD-55123", "C-2003",
+                "PAY-90316", "18.00")));
+        Map<String, Object> other = payBackFacts(payBack("PAY-90316", "18.00"));
+        assertThat(other).as("the same customer's other order").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+        assertThat((String) other.get(IntentFacts.REASON)).contains("PAY-90316").contains("ORD-55121");
+
+        Map<String, Object> two = order("ORD-55121", "C-2003", "PAY-90314", "42.50");
+        two.put("replaces_order_id", "ORD-55123");
+        when(bound.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(List.of(two));
+        assertThat(payBackFacts(payBack("PAY-90314", "42.50"))).as("a record naming two orders says nothing")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+        when(bound.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(null);
+        assertThat(payBackFacts(payBack("PAY-90314", "42.50"))).as("a record that can't be read any more")
+                .containsEntry(IntentFacts.OFF_TASK, true);
+    }
+
+    @Test
+    @DisplayName("Build order step 113: 'refund that order' after two orders runs only on the person's card, which "
+            + "asks which order they mean: the payment stands for the order it is on, whether an earlier answer or "
+            + "this request's own look-up brought it back")
+    void thatOrderIsPicked() {
+        givenSupportDesk();
+        TaskSpec asked = refund().withEarlier(List.of(typedBefore("ORD-55120", FIRST), typedBefore("ORD-55121", SECOND),
+                cameBack("PAY-90311", FIRST, "ORD-55120"), cameBack("PAY-90314", SECOND, "ORD-55121")));
+        givenTask(asked);
+        Bindings.View second = mock(Bindings.View.class);
+        when(second.bound(DoorKinds.TARGET, "PAY-90314")).thenReturn(true);
+        when(second.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(List.of(order("ORD-55121", "C-2003",
+                "PAY-90314", "42.50")));
+        when(bindings.view(TENANT, UUID.fromString(SECOND))).thenReturn(second);
+        Hop step = payBack("PAY-90314", "42.50");
+        Map<String, Object> f = payBackFacts(step);
+        assertThat(f).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
+                .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true).containsEntry(IntentFacts.BOUND_VALUES, 0L);
+        assertThat(denies(blocking(f))).as("the person is asked").isFalse();
+        assertThat(step.earlierUse()).isEqualTo(new EarlierUse(List.of(new EarlierUse.Used(3, null)),
+                new EarlierUse.Pick(null, "order", 1, List.of(0, 1))));
+        assertThat(payBackFacts(payBack("PAY-90314", "100"))).as("more than that order's record says")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_OVER");
+        Hop unread = payBack("PAY-90311", "84.00");
+        assertThat(payBackFacts(unread)).as("its record can't be read any more: no money moves on it")
+                .containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+        assertThat(unread.earlierUse()).as("a refused step asks nothing").isNull();
+        assertThat(payBackFacts(payBack("PAY-90399", "1"))).as("a payment nobody ever saw")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+
+        // The same payment, brought back by this request's own look-up of the order.
+        taskId = UUID.randomUUID();
+        when(bindings.view(TENANT, taskId)).thenReturn(bound);
+        givenTask(refund().withEarlier(List.of(typedBefore("ORD-55120", FIRST), typedBefore("ORD-55121", SECOND))));
+        brought("PAY-90314", "ORD-55121");
+        when(bound.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(List.of(order("ORD-55121", "C-2003",
+                "PAY-90314", "42.50")));
+        assertThat(facts(tool(GET_ORDER, args("order_id", "ORD-55121")), "support-billing",
+                "{\"properties\":{\"order_id\":{}}}")).as("the look-up runs without a card")
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ADD_OFFERED, false);
+        Hop now = payBack("PAY-90314", "42.50");
+        assertThat(payBackFacts(now)).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.EARLIER_VALUE, true).containsEntry(IntentFacts.BOUND_VALUES, 1L);
+        assertThat(now.earlierUse()).isEqualTo(new EarlierUse(List.of(new EarlierUse.Used(1, "PAY-90314")),
+                new EarlierUse.Pick(null, "order", 1, List.of(0, 1))));
+    }
+
+    @Test
+    @DisplayName("Build order step 113: one earlier order leaves nothing to pick: the card only restates it; an order "
+            + "named in this message keeps the request to that one")
+    void oneEarlierOrderIsRestated() {
+        givenSupportDesk();
+        givenTask(refund().withEarlier(List.of(typedBefore("ORD-55121", FIRST))));
+        brought("PAY-90314", "ORD-55121");
+        when(bound.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(List.of(order("ORD-55121", "C-2003",
+                "PAY-90314", "42.50")));
+        Hop step = payBack("PAY-90314", "42.50");
+        assertThat(payBackFacts(step)).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(step.earlierUse()).isEqualTo(new EarlierUse(List.of(new EarlierUse.Used(0, "PAY-90314")), null));
+
+        taskId = UUID.randomUUID();
+        when(bindings.view(TENANT, taskId)).thenReturn(bound);
+        givenTask(refund("ORD-55120").withEarlier(List.of(typedBefore("ORD-55121", FIRST))));
+        assertThat(payBackFacts(payBack("PAY-90314", "42.50"))).as("'refund ORD-55120' never pays ORD-55121 back")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a value that came back through one the person said not to act on is ruled out "
+            + "with it")
+    void ruledOutThroughItsOrder() {
+        givenSupportDesk();
+        List<Clause> parts = new ArrayList<>(refund("ORD-55121").clauses());
+        parts.add(new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO_NOT, Clause.Mood.PLAIN,
+                List.of(new TaskTarget("ORD-55120", 0, 9, TaskTarget.Provenance.LITERAL)), null, null, null, null,
+                List.of(), List.of(), null, null));
+        parts.addAll(research("ORD-55120").clauses());
+        givenTask(new TaskSpec(parts, List.of(), List.of(), List.of(), capture(CaptureMethod.MODEL)));
+        brought("PAY-90311", "ORD-55120");
+        when(bound.records(DoorKinds.TARGET, "PAY-90311")).thenReturn(List.of(order("ORD-55120", "C-2001",
+                "PAY-90311", "84.00")));
+        assertThat(payBackFacts(payBack("PAY-90311", "84.00"))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "ASKED_NOT_TO");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: an agent handed work for an order may act on the payment that belongs to it, "
+            + "and on none of another order's; a value from an earlier message is handed on in its own place")
+    void handedOrderCoversItsPayment() {
+        givenSupportDesk();
+        givenTask(refund("ORD-55121", "ORD-55120"));
+        brought("PAY-90314", "ORD-55121");
+        when(bound.records(DoorKinds.TARGET, "PAY-90314")).thenReturn(List.of(order("ORD-55121", "C-2003",
+                "PAY-90314", "42.50")));
+        assertThat(payBackFacts(handed(payBack("PAY-90314", "42.50"), 2, 0))).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.NARROWED, true);
+        assertThat(payBackFacts(handed(payBack("PAY-90314", "42.50"), 2, 1))).as("handed the other order")
+                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "HANDED_NOT_CARRIED");
+
+        taskId = UUID.randomUUID();
+        when(bindings.view(TENANT, taskId)).thenReturn(bound);
+        givenTask(refund().withEarlier(List.of(typedBefore("ORD-55120", FIRST), typedBefore("ORD-55121", SECOND))));
+        assertThat(payBackFacts(handed(payBack("PAY-90314", "42.50"), 2, 1))).containsEntry(IntentFacts.OFF_TASK,
+                false).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(payBackFacts(handed(payBack("PAY-90314", "42.50"), 2, 0))).containsEntry(IntentFacts.OFF_TASK,
+                true).containsEntry(IntentFacts.REASON_CODE, "HANDED_NOT_CARRIED");
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a send that doesn't say who it goes to may go to someone an earlier send went "
+            + "to, with no typing again: its card restates who, or asks which when there were several; a message that "
+            + "names someone, or asks for no send, reaches back to no one")
+    void earlierRecipient() {
+        TaskSpec open = spec(TaskMode.READ, false, null, null, true, null, CaptureMethod.MODEL, "IBM");
+        givenTask(open.withEarlier(List.of(sentBefore("ann@example.com", FIRST))));
+        Hop one = tool(SEND, args("to", "Ann@Example.com", "body", "the summary"));
+        assertThat(facts(one)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false).containsEntry(IntentFacts.ANY_SEND, true);
+        assertThat(one.earlierUse()).isEqualTo(new EarlierUse(List.of(new EarlierUse.Used(0, null)), null));
+
+        taskId = UUID.randomUUID();
+        givenTask(open.withEarlier(List.of(typedBefore("AAPL", FIRST), sentBefore("ann@example.com", FIRST),
+                sentBefore("bob@example.com", SECOND))));
+        Hop two = tool(SEND, args("to", "bob@example.com", "body", "the summary"));
+        assertThat(facts(two)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(two.earlierUse()).isEqualTo(new EarlierUse(List.of(new EarlierUse.Used(2, null)),
+                new EarlierUse.Pick(EarlierValue.RECIPIENT, null, 2, List.of(1, 2))));
+        Hop stranger = tool(SEND, args("to", "x@evil.example", "body", "the summary"));
+        assertThat(facts(stranger)).containsEntry(IntentFacts.NEW_RECIPIENT, true)
+                .containsEntry(IntentFacts.EARLIER_VALUE, false);
+        assertThat(stranger.earlierUse()).isNull();
+
+        taskId = UUID.randomUUID();
+        givenTask(spec(TaskMode.READ, false, null, null, true, "ann@example.com", CaptureMethod.MODEL, "IBM")
+                .withEarlier(List.of(sentBefore("bob@example.com", SECOND))));
+        assertThat(facts(tool(SEND, args("to", "bob@example.com", "body", "x")))).as("this message says who")
+                .containsEntry(IntentFacts.NEW_RECIPIENT, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(research("IBM").withEarlier(List.of(sentBefore("bob@example.com", SECOND))));
+        assertThat(facts(tool(SEND, args("to", "bob@example.com", "body", "x")))).as("nobody asked to send anything")
+                .containsEntry(IntentFacts.SEND_NOT_ASKED, true).containsEntry(IntentFacts.EARLIER_VALUE, false);
+    }
+
+    @Test
+    @DisplayName("Build order step 113: once the request has read outside content, a value from an earlier message is "
+            + "confirmed by the person themself: picked, without seeing which the step uses, when they could have meant "
+            + "another, else typed again")
+    void earlierValueAfterOutsideContent() {
+        TaskSpec asked = spec(TaskMode.WRITE, true, "BUY", "10", false, null, CaptureMethod.MODEL);
+        givenTask(withEarlier(asked, "AAPL"));
+        Hop before = buyAapl();
+        assertThat(facts(before)).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(before.retypes()).isEmpty();
+        assertThat(before.earlierUse()).isEqualTo(new EarlierUse(List.of(new EarlierUse.Used(0, null)), null));
+
+        state().markOutsideContentRead(NEWS);
+        Hop after = buyAapl();
+        assertThat(facts(after)).containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(after.retypes()).containsExactly(new MessageScanner.Retype("kind:company", "AAPL", "a company"));
+        assertThat(after.earlierUse()).isEqualTo(before.earlierUse());
+
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(asked, "AAPL", "MSFT"));
+        EarlierUse picked = new EarlierUse(List.of(new EarlierUse.Used(0, null)),
+                new EarlierUse.Pick(null, "company", 0, List.of(0, 1)));
+        Hop two = buyAapl();
+        assertThat(facts(two)).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(two.retypes()).isEmpty();
+        assertThat(two.earlierUse()).isEqualTo(picked);
+        state().markOutsideContentRead(NEWS);
+        Hop afterTwo = buyAapl();
+        assertThat(facts(afterTwo)).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(afterTwo.retypes()).as("the pick says which, so it isn't typed too").isEmpty();
+        assertThat(afterTwo.earlierUse()).isEqualTo(picked);
+
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "AAPL"),
+                "MSFT"));
+        state().markOutsideContentRead(NEWS);
+        Hop own = buyAapl();
+        assertThat(facts(own)).containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(own.retypes()).as("a company this message names").isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 113: a read notes no earlier value for a card, and a step that uses none notes none")
+    void readsNoteNothing() {
+        givenTask(withEarlier(research("TSLA"), "AAPL"));
+        Hop read = tool(QUOTE, args("symbol", "AAPL"));
+        assertThat(facts(read)).containsEntry(IntentFacts.EARLIER_VALUE, true);
+        assertThat(read.earlierUse()).isNull();
+        taskId = UUID.randomUUID();
+        givenTask(withEarlier(spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "AAPL"),
+                "MSFT"));
+        Hop own = buyAapl();
+        facts(own);
+        assertThat(own.earlierUse()).isNull();
     }
 
     // ── Build order step 101: money totals that hold ─────────────────────────────────────────────────────

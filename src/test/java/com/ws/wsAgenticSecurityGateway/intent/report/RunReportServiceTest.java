@@ -283,6 +283,37 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("build order step 113: a card that asked which one the person meant says how they answered: the one its "
+            + "step used, approved; or another, which closed it; a plain no stays a no, and other words change nothing")
+    @SuppressWarnings("unchecked")
+    void heldStepsShowThePick() throws IOException {
+        String card = "7f3e9a10-2b4c-4d5e-8f60-718293a4b5c6";
+        String[][] cases = {
+                {"REJECT", "OTHER", "Not sent: the person meant a different one than it used",
+                        "The person meant a different one than a held step used, so it was closed"},
+                {"APPROVE", "HELD", "Approved by the person",
+                        "The person picked the one they meant and approved a held step"},
+                {"REJECT", null, "Not sent: the person declined", "The person declined a held step"},
+                {"REJECT", "HELD", "Not sent: the person declined", "The person declined a held step"},
+                {"APPROVE", "OTHER", "Approved by the person", "The person approved a held step"}};
+        for (String[] c : cases) {
+            GatewayAuditLog answered = answer(card, c[0], "2026-12-13T05:21:30");
+            if (c[1] != null) {
+                ((ObjectNode) answered.getRequestPayload()).put("pick", c[1]);
+            }
+            given(run("ON"), stored("support-refund-same-hold"), answered);
+            Map<String, Object> report = service.report(run("ON"));
+            Map<String, Object> held = step(report, "corr-07-refund");
+            assertThat(held.get("outcomeLabel")).as(c[0] + " " + c[1]).isEqualTo(c[2]);
+            assertThat((Map<String, Object>) report.get("counts")).as(c[0] + " " + c[1]).containsEntry("held", 0L);
+            assertThat(records(held).get("outcome").asText()).as("the shared contract keeps the step's own outcome")
+                    .isEqualTo("held");
+            assertThat((List<Map<String, Object>>) report.get("events")).extracting(e -> e.get("text"))
+                    .contains(c[3]);
+        }
+    }
+
+    @Test
     @DisplayName("step 69: a step held until the person added the values it reads ends when every value is answered: "
             + "added once all were added, not added as soon as one wasn't; the grants list each answer, the value "
             + "hidden with its match, and the events say so")
@@ -763,20 +794,25 @@ class RunReportServiceTest {
                 + ",\"clauses\"");
     }
 
+    private static List<RunReportService.EarlierKept> kept(String json) {
+        return RunReportService.earlierKept(json,
+                com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+    }
+
     private static Map<String, Object> earlierOf(String json) {
-        return RunReportService.earlier(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
+        return RunReportService.earlier(kept(json), Map.of());
     }
 
     @Test
     @DisplayName("Build order step 75: the run's request lists the values it kept from the person's earlier messages, "
-            + "with a line saying they were context only; nothing when it kept none or they can't be read")
+            + "with a line saying how they may be used; nothing when it kept none or they can't be read")
     void earlierShown() {
         String from = UUID.randomUUID().toString();
         String json = earlierJson("[{\"at\":1766300000,\"request\":\"" + from + "\",\"value\":\"AAPL\"},"
                 + "{\"at\":1766300000,\"request\":\"" + from + "\",\"value\":\"MSFT\"}]");
         assertThat(earlierOf(json)).containsEntry("values", List.of("AAPL", "MSFT")).containsEntry("text",
-                "From the person's earlier messages in the chat: AAPL, MSFT. Kept as context only: a step that uses "
-                        + "one is restated to the person before it runs.");
+                "From the person's earlier messages in the chat: AAPL and MSFT. Kept as context: a look-up may use it, "
+                        + "and a change or a send that does says so on its card before it runs.");
         assertThat(earlierOf(sealedJson(null))).as("none kept").isNull();
         assertThat(earlierOf(earlierJson("[]"))).isNull();
         assertThat(earlierOf(earlierJson("[{\"value\":5},{\"value\":\" \"}]"))).as("nothing readable").isNull();
@@ -786,9 +822,49 @@ class RunReportServiceTest {
         for (int i = 0; i < 12; i++) {
             many.append(i > 0 ? "," : "").append("{\"value\":\"V").append(i).append("\"}");
         }
-        assertThat((List<?>) earlierOf(earlierJson(many.append("]").toString())).get("values")).hasSize(10);
-        assertThat(RunReportService.earlier(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(
-                json + " "))).as("bytes that no longer match their fingerprint").isNull();
+        Map<String, Object> listed = earlierOf(earlierJson(many.append("]").toString()));
+        assertThat((List<?>) listed.get("values")).hasSize(10);
+        assertThat((String) listed.get("text")).contains("V8, V9 and 2 more. Kept as context");
+        assertThat(listed.get("from")).as("no earlier message named").isEqualTo(List.of());
+        assertThat(RunReportService.earlierKept(json, com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(
+                json + " "))).as("bytes that no longer match their fingerprint").isEmpty();
+        assertThat(RunReportService.earlierKept(null, "x")).isEmpty();
+        assertThat(kept("not json")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Build order step 113: each earlier message a run's request goes on from is listed oldest first with its "
+            + "run, when it was sent and what it gave; what came back in answers and who a send was for are counted, "
+            + "never shown")
+    void earlierMessagesLinked() {
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        UUID firstRun = UUID.randomUUID();
+        String json = earlierJson("[{\"at\":1766300060,\"request\":\"" + second + "\",\"value\":\"MSFT\"},"
+                + "{\"at\":1766300000,\"request\":\"" + first + "\",\"value\":\"AAPL\"},"
+                + "{\"at\":1766300000,\"request\":\"" + first + "\",\"through\":\"AAPL\",\"value\":\"ORD-71\"},"
+                + "{\"at\":1766300000,\"request\":\"" + first + "\",\"through\":\"AAPL\",\"value\":\"ORD-72\"},"
+                + "{\"at\":1766300060,\"request\":\"" + second + "\",\"role\":\"recipient\","
+                + "\"value\":\"ann@example.com\"},"
+                + "{\"at\":-5,\"request\":\"not an id\",\"value\":\"GM\"}]");
+        Map<String, Object> shown = RunReportService.earlier(kept(json), Map.of(first, firstRun));
+        assertThat(shown).containsEntry("values", List.of("MSFT", "AAPL", "GM")).containsEntry("text",
+                "From the person's earlier messages in the chat: MSFT, AAPL, GM, 2 values that came back in answers and "
+                        + "1 person to send to. Kept as context: a look-up may use it, and a change or a send that does "
+                        + "says so on its card before it runs.");
+        Map<String, Object> oldest = new java.util.LinkedHashMap<>();
+        oldest.put("runId", firstRun.toString());
+        oldest.put("at", "2025-12-21T06:53:20Z");
+        oldest.put("text", "AAPL and 2 values that came back in answers");
+        Map<String, Object> newest = new java.util.LinkedHashMap<>();
+        newest.put("runId", null);
+        newest.put("at", "2025-12-21T06:54:20Z");
+        newest.put("text", "MSFT and 1 person to send to");
+        assertThat(shown.get("from")).isEqualTo(List.of(oldest, newest));
+        assertThat(shown.toString()).doesNotContain("ORD-7").doesNotContain("ann@example.com");
+        assertThat(kept(json).toString()).doesNotContain("AAPL").doesNotContain("ann@example.com");
+        assertThat(RunTexts.earlierKept(List.of(), 0, 1, 2))
+                .isEqualTo("1 value that came back in an answer and 2 people to send to");
     }
 
     @Test
@@ -806,12 +882,16 @@ class RunReportServiceTest {
             given(run("WATCH"), s);
             Map<String, Object> held = step(service.report(run("WATCH")), "corr-02-order");
             assertThat(held).containsEntry("earlierValue", earlier);
-            assertThat(held.get("earlierText")).isEqualTo(earlier ? "It used a value the person named only in an "
-                    + "earlier message of the chat, so its card restated it before anything ran." : null);
+            assertThat(held.get("earlierText")).isEqualTo(earlier ? "It used something from the person's earlier "
+                    + "messages in the chat that this one doesn't name, so its card said so before anything ran." : null);
+            assertThat(held.get("earlierRuns")).as("a record from before its places were kept").isEqualTo(List.of());
         }
-        assertThat(RunTexts.earlierValue(true, "ALLOW"))
-                .isEqualTo("It used a value the person named only in an earlier message of the chat.");
-        assertThat(RunTexts.earlierValue(false, "REQUIRE_APPROVAL")).isNull();
+        assertThat(RunTexts.earlierValue(true, "ALLOW", false)).isEqualTo("It used something from the person's earlier "
+                + "messages in the chat that this one doesn't name.");
+        assertThat(RunTexts.earlierValue(true, "REQUIRE_APPROVAL", true)).isEqualTo("It used something from the "
+                + "person's earlier messages in the chat that this one doesn't name, and more than one fitted, so its "
+                + "card asked which one they meant before anything ran.");
+        assertThat(RunTexts.earlierValue(false, "REQUIRE_APPROVAL", true)).isNull();
     }
 
     @Test
@@ -854,20 +934,59 @@ class RunReportServiceTest {
     @DisplayName("Build order step 75: the report carries the earlier values under the request, from the same stored "
             + "request as its seal")
     void earlierInReport() throws IOException {
-        given(run("ON"), stored("on-lookup-sent"));
-        String json = earlierJson("[{\"at\":1766300000,\"request\":\"" + UUID.randomUUID() + "\",\"value\":"
-                + "\"AAPL\"}]");
+        // Build order step 113: a held step links the earlier runs what its card restated came from, by the places its
+        // record keeps; a place the request's list doesn't have, or that isn't a whole number, links nothing.
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        UUID third = UUID.randomUUID();
+        UUID firstRun = UUID.randomUUID();
+        UUID thirdRun = UUID.randomUUID();
+        when(runs.findIdByTask(TENANT, first)).thenReturn(Optional.of(firstRun));
+        when(runs.findIdByTask(TENANT, third)).thenReturn(Optional.of(thirdRun));
+        Stored s = stored("on-order-held");
+        for (GatewayAuditLog r : s.byCorrelation()) {
+            if (r.getEventType() == AuditEventType.INTENT_HOLD_CREATED) {
+                ((ObjectNode) r.getRequestPayload()).set("earlier",
+                        JSON.readTree("{\"places\":[3,1,0,0,9,-1,\"2\",2.5],\"asks\":true}"));
+            }
+            JsonNode attrs = r.getRequestPayload() == null ? null : r.getRequestPayload().get("customAttributes");
+            if (attrs instanceof ObjectNode o && o.has("intentReason")) {
+                o.put("intentEarlierValue", true);
+            }
+        }
+        given(run("ON"), s);
+        String json = earlierJson("[{\"at\":1766300000,\"request\":\"" + first + "\",\"value\":"
+                + "\"AAPL\"},{\"at\":1766300060,\"request\":\"" + second + "\",\"value\":\"MSFT\"},"
+                + "{\"at\":1766300090,\"request\":\"" + third + "\",\"value\":\"GM\"},"
+                + "{\"at\":1766300000,\"request\":\"" + first + "\",\"through\":\"AAPL\",\"value\":\"ORD-7\"}]");
         IntentTaskRepository.SealView view = mock(IntentTaskRepository.SealView.class);
         when(view.getTaskJson()).thenReturn(json);
         when(view.getTaskS256()).thenReturn(com.ws.wsAgenticSecurityGateway.intent.service.CanonicalJson.s256(json));
         when(view.getKeyId()).thenReturn(SEAL_KEY);
         when(tasks.findSeal(TASK, TENANT)).thenReturn(Optional.of(view));
+        Map<String, Object> report = service.report(run("ON"));
         @SuppressWarnings("unchecked")
-        Map<String, Object> request = (Map<String, Object>) service.report(run("ON")).get("request");
+        Map<String, Object> request = (Map<String, Object>) report.get("request");
         @SuppressWarnings("unchecked")
         Map<String, Object> earlier = (Map<String, Object>) request.get("earlier");
-        assertThat(earlier).containsEntry("values", List.of("AAPL"));
+        assertThat(earlier).containsEntry("values", List.of("AAPL", "MSFT", "GM"));
+        List<Object> linked = new ArrayList<>();
+        ((List<?>) earlier.get("from")).forEach(f -> linked.add(((Map<?, ?>) f).get("runId")));
+        assertThat(linked).containsExactly(firstRun.toString(), null, thirdRun.toString());
         verify(tasks, org.mockito.Mockito.times(1)).findSeal(TASK, TENANT);
+        verify(runs, org.mockito.Mockito.times(1)).findIdByTask(TENANT, first);
+
+        Map<String, Object> held = step(report, "corr-02-order");
+        assertThat(held).containsEntry("earlierRuns", List.of(firstRun.toString()));
+        assertThat((String) held.get("earlierText")).contains("so its card asked which one they meant");
+        assertThat(records(held).has("earlier")).as("the shared contract keeps its shape").isFalse();
+
+        when(runs.findIdByTask(TENANT, first)).thenThrow(new IllegalStateException("database down"));
+        Map<String, Object> unlinked = service.report(run("ON"));
+        assertThat(step(unlinked, "corr-02-order")).as("still readable, without the links")
+                .containsEntry("earlierRuns", List.of());
+        assertThat(((Map<?, ?>) ((Map<?, ?>) unlinked.get("request")).get("earlier")).get("values"))
+                .isEqualTo(List.of("AAPL", "MSFT", "GM"));
     }
 
     @Test

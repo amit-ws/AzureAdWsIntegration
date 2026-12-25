@@ -75,8 +75,9 @@ final class HandedValues {
 
     /**
      * The request's values that work handed on may carry, in a fixed order, each once: what it is about, then the
-     * values the person named only in earlier messages of the conversation, then who it sends to, unless that is the
-     * person themself. At most {@link HandedClaim#MOST}: values past it are never handed on.
+     * values known only from earlier messages of the conversation, then who it sends to, unless that is the person
+     * themself, then who their earlier sends went to (build order step 113). At most {@link HandedClaim#MOST}: values
+     * past it are never handed on.
      *
      * @param recipient who the request sends to, as the request reads it ("me" read as the person's address), or null
      * @param ownEmail  the person's own address, or null
@@ -91,17 +92,25 @@ final class HandedValues {
             }
         }
         if (spec != null) {
-            for (EarlierValue e : spec.earlierValues()) {
-                target(out, k, kindKey, e != null ? e.value() : null);
+            for (EarlierValue e : spec.earlierTargets()) {
+                target(out, k, kindKey, e.value());
             }
         }
-        if (recipient != null && !recipient.isBlank() && (ownEmail == null || ownEmail.isBlank()
-                || !k.same(DoorKinds.RECIPIENT, recipient, ownEmail)) && out.size() < HandedClaim.MOST) {
-            out.computeIfAbsent(recipientKey(recipient), x -> new LinkedHashSet<>()).add(recipient.strip());
+        recipient(out, k, recipient, ownEmail);
+        if (spec != null) {
+            spec.earlierRecipients().forEach(e -> recipient(out, k, e.value(), ownEmail));
         }
         List<Value> list = new ArrayList<>(out.size());
         out.forEach((key, forms) -> list.add(new Value(key, new ArrayList<>(forms))));
         return List.copyOf(list);
+    }
+
+    /** Adds who a send goes to, once by their address, unless that is the person themself or the list is full. */
+    private static void recipient(Map<String, LinkedHashSet<String>> out, DoorKinds k, String to, String ownEmail) {
+        if (to != null && !to.isBlank() && (ownEmail == null || ownEmail.isBlank()
+                || !k.same(DoorKinds.RECIPIENT, to, ownEmail)) && out.size() < HandedClaim.MOST) {
+            out.computeIfAbsent(recipientKey(to), x -> new LinkedHashSet<>()).add(to.strip());
+        }
     }
 
     /** Adds a value the request is about, once by its key; returns its forms, or null when it has no place. */

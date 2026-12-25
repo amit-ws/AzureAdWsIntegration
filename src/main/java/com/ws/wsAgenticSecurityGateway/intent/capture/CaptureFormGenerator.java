@@ -53,7 +53,7 @@ import java.util.Set;
 public final class CaptureFormGenerator {
 
     /** The generator's version, part of every generated form's version. */
-    public static final String VERSION = "form-v1";
+    public static final String VERSION = "form-v2";
     /** The most forms kept: one per door setup in use. */
     static final int CACHE_MOST = 64;
     /** The most words listed for an action in the instructions. */
@@ -412,9 +412,13 @@ public final class CaptureFormGenerator {
                     + "want something changed.\n");
         } else {
             p.append("- mode: \"CHANGE\" only if the person asks for this to be done now: ").append(or(changes))
-                    .append(". Asked for only if something happens first, it is \"CHANGE\" too. Questions are "
-                            + "\"READ\", even questions about doing it").append(readers)
-                    .append(". Use \"UNCLEAR\" only if you can't tell whether they want it done.\n");
+                    // Asked politely or without saying which one is asked all the same (build order step 113).
+                    .append(". It is \"CHANGE\" too when they ask politely (\"can you ...?\", \"please ...\"), when they "
+                            + "don't say which one they mean (\"... it\", \"... that one\") and when they ask for it "
+                            + "only if something happens first. Questions are \"READ\", even questions about doing it "
+                            + "(\"should we ...?\", \"did we ...?\")").append(readers)
+                    .append(". Use \"UNCLEAR\" only if you can't tell whether they want it done, never because they "
+                            + "don't say which one.\n");
         }
         if (d.target != null) {
             String one = one(d.target);

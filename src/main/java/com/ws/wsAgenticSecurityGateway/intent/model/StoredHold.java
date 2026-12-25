@@ -41,6 +41,18 @@ public record StoredHold(
      */
     public static final String WITHDRAWN_REPLACED = "replaced";
 
+    /**
+     * Build order step 113: how the reason of a card the person said no to begins when they meant another value of their
+     * earlier messages than its step used: these words, then the place of the one they meant in the request's own list
+     * of them (never the value).
+     */
+    private static final String PICKED_OTHER = "picked-other:";
+
+    /** The reason to close a card with when the person meant the earlier value at this place instead (step 113). */
+    public static String pickedOther(int place) {
+        return PICKED_OTHER + place;
+    }
+
     /** A hold whose reason for its status isn't known (or doesn't matter to the caller). */
     public StoredHold(UUID id, HoldKind kind, HoldCard card, HoldStatus status, UUID taskId, String callMac,
                       String publicName, String tenant, Instant expiresAt, HoldEnvelope envelope) {
@@ -50,6 +62,18 @@ public record StoredHold(
     /** Whether the hold was withdrawn because its request took a step while task checks were off. */
     public boolean withdrawnForIntentOff() {
         return status == HoldStatus.CANCELLED && WITHDRAWN_INTENT_OFF.equals(statusReason);
+    }
+
+    /**
+     * Build order step 113: the place, in the request's list of earlier values, of the one the person meant instead of the
+     * one the held step used; -1 for a card that wasn't closed that way.
+     */
+    public int pickedOther() {
+        if (status != HoldStatus.REJECTED || statusReason == null || !statusReason.startsWith(PICKED_OTHER)) {
+            return -1;
+        }
+        String place = statusReason.substring(PICKED_OTHER.length());
+        return place.matches("[0-9]{1,3}") ? Integer.parseInt(place) : -1;
     }
 
     /** Whether the hold is waiting and not yet past its expiry. */

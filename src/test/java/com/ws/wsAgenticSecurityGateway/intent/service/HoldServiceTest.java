@@ -307,6 +307,71 @@ class HoldServiceTest {
 
     // ── Holding a call ────────────────────────────────────────────────────────────────────────────────────
 
+    /** What the latest audit record of this kind says. */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> lastRecord(AuditEventType type) {
+        ArgumentCaptor<Map<String, Object>> payload = ArgumentCaptor.forClass(Map.class);
+        verify(audit, org.mockito.Mockito.atLeastOnce()).auditIntentHold(eq(type), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), payload.capture(), any(), any(), any(), any());
+        return payload.getValue();
+    }
+
+    @Test
+    @DisplayName("build order step 113: the values a held tool call uses from earlier messages are kept with it, as its "
+            + "own check found them, also when it goes past its allowance; a \"continue?\" question and work handed "
+            + "to another agent keep none")
+    void earlierValuesKept() {
+        com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse use =
+                new com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse(List.of(
+                        new com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse.Used(0, null)),
+                        new com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse.Pick(null, "company", 0,
+                                List.of(0, 1)));
+        Hop change = hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 10));
+        change.noteEarlierUse(use);
+        assertThat(service.hold(request(change, facts(IntentFacts.CHANGE_NOT_CONFIRMED),
+                IntentRules.CHANGE_NOT_CONFIRMED)).result()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(lastCreated().earlier()).isEqualTo(use);
+        assertThat(lastRecord(AuditEventType.INTENT_HOLD_CREATED)).as("its record says which, by place only")
+                .containsEntry("earlier", Map.of("places", List.of(0), "asks", true));
+        assertThat(service.hold(request(change, facts(IntentFacts.CHANGE_NOT_CONFIRMED),
+                IntentRules.CHANGE_NOT_CONFIRMED)).result()).isEqualTo(HoldOutcome.Result.SAME);
+        assertThat(lastRecord(AuditEventType.INTENT_HOLD_REUSED))
+                .containsEntry("earlier", Map.of("places", List.of(0), "asks", true));
+        Hop restated = hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 12));
+        restated.noteEarlierUse(new com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse(List.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse.Used(2, null),
+                new com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse.Used(0, "ORD-1")), null));
+        service.hold(request(restated, facts(IntentFacts.CHANGE_NOT_CONFIRMED), IntentRules.CHANGE_NOT_CONFIRMED));
+        assertThat(lastRecord(AuditEventType.INTENT_HOLD_CREATED))
+                .containsEntry("earlier", Map.of("places", List.of(2, 0), "asks", false));
+        assertThat(lastRecord(AuditEventType.INTENT_HOLD_CREATED).toString()).doesNotContain("ORD-1");
+
+        newTask();
+        Hop over = hop(CapabilityType.TOOL, ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", 11));
+        over.noteEarlierUse(use);
+        service.hold(request(over, facts(IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.BUDGET_REACHED),
+                IntentRules.CHANGE_NOT_CONFIRMED, IntentRules.CALL_BUDGET));
+        assertThat(lastCreated().kind()).isEqualTo(HoldKind.CALL);
+        assertThat(lastCreated().earlier()).isEqualTo(use);
+
+        newTask();
+        Hop question = hop(CapabilityType.TOOL, QUOTE, args("symbol", "TSLA"));
+        question.noteEarlierUse(use);
+        service.hold(request(question, facts(IntentFacts.BUDGET_REACHED), IntentRules.CALL_BUDGET));
+        assertThat(lastCreated().kind()).isEqualTo(HoldKind.BUDGET);
+        assertThat(lastCreated().earlier()).isNull();
+        assertThat(lastRecord(AuditEventType.INTENT_HOLD_CREATED)).doesNotContainKey("earlier");
+
+        newTask();
+        Hop handed = hop(CapabilityType.SKILL, "advisor.analyze", args("input", "about TSLA"));
+        handed.noteEarlierUse(use);
+        service.hold(request(handed, facts(IntentFacts.HANDOVER_ASK), IntentRules.HANDOVER_ASK));
+        assertThat(lastCreated().capabilityType()).isEqualTo("SKILL");
+        assertThat(lastCreated().earlier()).isNull();
+        assertThat(lastRecord(AuditEventType.INTENT_HOLD_CREATED)).doesNotContainKey("earlier");
+        assertThat(hop(CapabilityType.TOOL, QUOTE, args()).earlierUse()).isNull();
+    }
+
     @Test
     @DisplayName("the card is the first reason to ask: changed or unreviewed > order in research > order > send (to "
             + "someone the request didn't name first, build order step 91) > an approval rule")
@@ -489,6 +554,21 @@ class HoldServiceTest {
             assertThat(again.waiting()).isFalse();
             assertThat(again.detail()).contains("ref " + first.holdId());
         });
+    }
+
+    @Test
+    @DisplayName("Build order step 113: the same call after the person meant another value isn't asked again, and the "
+            + "assistant is told they will name the one they mean; never which")
+    void meantAnother() {
+        HoldOutcome first = holdTool(QUOTE, args("symbol", "TSLA"));
+        store.close(first.holdId(), HoldStatus.REJECTED, StoredHold.pickedOther(1));
+        HoldOutcome again = holdTool(QUOTE, args("symbol", "TSLA"));
+        assertThat(again.result()).isEqualTo(HoldOutcome.Result.DECLINED);
+        assertThat(again.detail()).isEqualTo("The person said this isn't the one they meant (ref " + first.holdId()
+                + "). It was not run and won't be. If they still want it, they will send their request again and name "
+                + "the one they mean.");
+        store.close(first.holdId(), HoldStatus.REJECTED, "declined by the person");
+        assertThat(holdTool(QUOTE, args("symbol", "TSLA")).detail()).startsWith("The person declined this action");
     }
 
     // ── Finishing the answer (build order step 71) ─────────────────────────────────────────────────────────

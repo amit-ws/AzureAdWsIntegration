@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
@@ -14,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
+import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
@@ -116,8 +118,12 @@ public class TaskStore implements TaskKeyIds {
     static final UUID NO_TASK = new UUID(0L, 0L);
     /** Why a request was ended by a newer message: kept in its status reason, sealed with its status (step 72). */
     public static final String END_NEWER_MESSAGE = "ended by a newer message";
-    /** The most values from the person's earlier messages a request keeps (build order step 75). */
+    /** The most values the person typed in their earlier messages that a request keeps (build order step 75). */
     static final int MOST_EARLIER = 10;
+    /** The most values the answers to those messages brought back that a request keeps (build order step 113). */
+    static final int MOST_EARLIER_BACK = 10;
+    /** The most people the sends of those messages went to that a request keeps (build order step 113). */
+    static final int MOST_EARLIER_RECIPIENTS = 5;
     /** The longest name a request keeps as one it couldn't match, in characters (build order step 78). */
     static final int MAX_UNMATCHED_NAME = 60;
     /** The longest value from an earlier message a request keeps, in characters (build order step 75). */
@@ -816,6 +822,20 @@ public class TaskStore implements TaskKeyIds {
         if (root != null && root.path("task") instanceof ObjectNode task && !task.has("earlier")) {
             task.putNull("earlier");
         }
+        // Build order step 113: an earlier value says what it is to a request, and what it came back through, only when
+        // it isn't one the person typed that a request was about (every earlier value before then).
+        if (root != null && root.path("task").path("earlier") instanceof ArrayNode values) {
+            for (JsonNode v : values) {
+                if (v instanceof ObjectNode one) {
+                    if (!one.has("role")) {
+                        one.putNull("role");
+                    }
+                    if (!one.has("through")) {
+                        one.putNull("through");
+                    }
+                }
+            }
+        }
         // Build order step 78: a request whose names all matched (and every request before then) leaves out the names
         // it couldn't match, so its bytes stay as they were.
         if (root != null && root.path("task") instanceof ObjectNode task && !task.has("unmatched")) {
@@ -1019,19 +1039,7 @@ public class TaskStore implements TaskKeyIds {
                 throw new IllegalArgumentException("Every reason the request may offer to add values is named once");
             }
         }
-        // Build order step 75: the values from the person's earlier messages, each from an earlier request.
-        if (spec.earlierValues().size() > MOST_EARLIER) {
-            throw new IllegalArgumentException("A request keeps at most " + MOST_EARLIER + " values from earlier "
-                    + "messages");
-        }
-        Set<String> earlier = new HashSet<>();
-        for (com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue e : spec.earlierValues()) {
-            if (e == null || e.value().length() > MAX_EARLIER_VALUE || !isId(e.request())
-                    || !earlier.add(e.value())) {
-                throw new IllegalArgumentException("Every value from an earlier message is named once, with the "
-                        + "request it came from");
-            }
-        }
+        validateEarlier(spec);
         // Build order step 78: the names no approved alias matched, each where the person typed it.
         if (spec.unmatchedNames().size() > MOST_VALUES) {
             throw new IllegalArgumentException("A request keeps at most " + MOST_VALUES + " names it couldn't match");
@@ -1042,6 +1050,46 @@ public class TaskStore implements TaskKeyIds {
                         + MAX_UNMATCHED_NAME + " characters");
             }
             requireSpan(n.start(), n.end(), words, "name it couldn't match");
+        }
+    }
+
+    /**
+     * Build order step 75: the values from the person's earlier messages, each from an earlier request. Since build
+     * order step 113 also who their sends went to, and the values their answers brought back: each of those with the
+     * typed value it came back through, which the request names or keeps too, so every one traces to typed words.
+     */
+    private static void validateEarlier(TaskSpec spec) {
+        Set<String> typed = new HashSet<>();
+        spec.targets().forEach(t -> typed.add(t.value()));
+        Set<String> once = new HashSet<>();
+        int own = 0;
+        int back = 0;
+        int to = 0;
+        for (EarlierValue e : spec.earlierValues()) {
+            if (e == null || e.value().length() > MAX_EARLIER_VALUE || !isId(e.request())
+                    || !once.add(e.recipient() + "|" + e.value())) {
+                throw new IllegalArgumentException("Every value from an earlier message is named once, with the "
+                        + "request it came from");
+            }
+            if (e.recipient()) {
+                to++;
+            } else if (e.typed()) {
+                own++;
+                typed.add(e.value());
+            } else {
+                back++;
+            }
+        }
+        if (own > MOST_EARLIER || back > MOST_EARLIER_BACK || to > MOST_EARLIER_RECIPIENTS) {
+            throw new IllegalArgumentException("A request keeps at most " + MOST_EARLIER + " values from earlier "
+                    + "messages, " + MOST_EARLIER_BACK + " their answers brought back and " + MOST_EARLIER_RECIPIENTS
+                    + " people their sends went to");
+        }
+        for (EarlierValue e : spec.earlierValues()) {
+            if (!e.typed() && !typed.contains(e.through())) {
+                throw new IllegalArgumentException("Every value an earlier answer brought back came through one the "
+                        + "person typed");
+            }
         }
     }
 
