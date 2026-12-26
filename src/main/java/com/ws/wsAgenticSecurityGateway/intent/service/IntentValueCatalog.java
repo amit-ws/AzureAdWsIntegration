@@ -165,6 +165,9 @@ public final class IntentValueCatalog {
                 + "spent, what waits for the person and this step together go past the amount the request names in "
                 + "that currency, or the request names no amount in it. A step that doesn't say how much it moves "
                 + "counts as the whole amount."));
+        e.add(yesNo(IntentFacts.PLAN_TO_CONFIRM, "The request has a short plan the person hasn't confirmed yet, so "
+                + "nothing of it runs and the person is asked to fill in and confirm the plan. The step's own checks "
+                + "come after that, so the other yes/no values about the step are all false."));
         e.add(yesNo(IntentFacts.LOOP, "The same assistant already tried this exact call the most times allowed."));
         e.add(new Entry(IntentFacts.LOOP_COUNT, NUMBER, List.of(),
                 "How many times this assistant has tried this exact call, this time included."));

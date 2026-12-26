@@ -6,16 +6,19 @@ import com.ws.wsAgenticSecurityGateway.capabilityRegistry.service.CapabilityRegi
 import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanMaker;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.pack.DoorPlans;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityType;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
@@ -92,6 +95,9 @@ public class SampleStepValues implements SampleRequestValues {
             IntentCaptureService.CaptureResult read = capture.captureSample(words, forms,
                     facts.kindsForDoor(tenant, door), limits.namedMost());
             TaskSpec spec = read.spec();
+            // Build order step 114: a message that needs a plan would run nothing until the person confirms it.
+            spec = spec.withPlan(PlanMaker.planFor(p != null && door != null ? p.plans(tenant, door) : DoorPlans.NONE,
+                    words, spec, facts.kindsForDoor(tenant, door), limits.namedMost()));
             Instant now = Instant.now();
             Duration ttl = limits.lifetime(spec.mode() == TaskMode.WRITE || spec.sendAsked());
             String id = UUID.randomUUID().toString();
@@ -110,7 +116,7 @@ public class SampleStepValues implements SampleRequestValues {
 
             Map<String, Object> values = facts.sampleFacts(hop, chain, tenant, envelope, inputSchema(step));
             // Worded as every screen words a request: the same plain pieces, never the person's words.
-            return new Sample(values, views.summary(envelope), appState, applies, note(spec, setting.mode()));
+            return new Sample(values, views.summary(envelope, PlanState.NOT_ASKED), appState, applies, note(spec, setting.mode()));
         } catch (RuntimeException e) {
             log.warn("Policy test run: the sample request couldn't be worked out ({})", e.getClass().getSimpleName());
             return new Sample(Map.of(), Map.of(), appState, applies,

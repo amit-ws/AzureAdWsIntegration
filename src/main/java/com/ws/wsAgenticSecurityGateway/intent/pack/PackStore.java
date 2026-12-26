@@ -96,6 +96,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     public static final String APPROVAL_NOT_IN_FORCE = "approval-not-in-force";
     /** A form that reads a part as a kind of value that isn't in force (build order step 61). */
     public static final String KIND_NOT_IN_FORCE = "kind-not-in-force";
+    /** Why a plan stopped: a request form one of its steps uses isn't in force (build order step 114). */
+    public static final String FORM_NOT_IN_FORCE = "form-not-in-force";
 
     static final String SYSTEM = "system";
     static final String DEV_ACTOR = "Automatic development setup";
@@ -119,6 +121,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             + "in force.";
     /** The sections whose items others wait for: approved first when approving several. */
     static final Set<String> FIRST_SECTIONS = Set.of(PackSection.APPROVAL.name(), PackSection.KIND.name());
+    static final String FORM_WAIT_REASON = "A plan is offered only while the request forms its steps use are in "
+            + "force.";
+    static final String FORM_WAITS_TEXT = "One of its steps uses the request form \"%s\", which isn't in force now, so "
+            + "this plan isn't offered.";
     static final String KIND_WAITS_TEXT = "It reads a part of a request as \"%s\", which isn't in force now, so this "
             + "door doesn't read that kind of request.";
     static final String FAILS_TEXT = "It fails the gateway's checks: %s";
@@ -372,6 +378,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private record SuggestionsFor(List<IntentPackItemEntity> rows, List<Suggestion> suggestions) {
     }
 
+    /** A door's plans in force, for one copy of its tenant's items (build order step 114). */
+    private record PlansFor(List<IntentPackItemEntity> rows, DoorPlans plans) {
+    }
+
     /**
      * One suggestion a door's pack has in force (build order step 75): what the person's app shows under its message
      * box, and the message it fills in. A message that is its text, word for word, counts as typed.
@@ -399,6 +409,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private final Map<String, KindsFor> kinded = new ConcurrentHashMap<>();
     private final Map<String, LimitsFor> limited = new ConcurrentHashMap<>();
     private final Map<String, SuggestionsFor> suggested = new ConcurrentHashMap<>();
+    private final Map<String, PlansFor> planned = new ConcurrentHashMap<>();
     private final Map<String, List<PackValidator.Finding>> checkedAlone = Collections.synchronizedMap(
             new LinkedHashMap<>(16, 0.75f, true) {
                 @Override
@@ -908,6 +919,141 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     }
 
     /**
+     * The plans a door's pack has in force, and each of its request forms in force as a step of its own (build order
+     * step 114): what the gateway can ask the person to fill in before a request runs. Worked out once for each copy of
+     * the tenant's items. Never throws: when the items can't be read and none were read before, the door has none.
+     */
+    public DoorPlans plans(String tenant, String door) {
+        if (tenant == null || tenant.isBlank() || door == null || door.isBlank()) {
+            return DoorPlans.NONE;
+        }
+        try {
+            List<IntentPackItemEntity> rows = rows(tenant);
+            String at = tenant + '\u0000' + door;
+            PlansFor held = planned.get(at);
+            if (held != null && held.rows() == rows) {
+                return held.plans();
+            }
+            DoorPlans l = plansOf(view(tenant, door, rows));
+            if (planned.size() >= KEPT_WORDING) {
+                planned.clear();
+            }
+            planned.put(at, new PlansFor(rows, l));
+            return l;
+        } catch (Exception e) {
+            warnRead(tenant, e);
+            return DoorPlans.NONE;
+        }
+    }
+
+    /**
+     * A door's plans in force, by key, and each request form in force as a step of its own (its action's title as the
+     * step's text). A part whose kind isn't in force, or whose action lists no ways, is left out of its step: nobody
+     * could fill it in. A plan one of whose forms can't be read is left out.
+     */
+    static DoorPlans plansOf(DoorPack p) {
+        Map<String, JsonNode> actions = new HashMap<>();
+        Map<String, String> actionTitles = new HashMap<>();
+        Map<String, JsonNode> forms = new LinkedHashMap<>();
+        Map<String, String> formTitles = new HashMap<>();
+        List<ItemView> plans = new ArrayList<>();
+        for (ItemView i : p.items()) {
+            if (i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                switch (i.section()) {
+                    case ACTION -> {
+                        actions.put(i.row().getItemKey(), MAPPER.readTree(i.row().getBody()));
+                        actionTitles.put(i.row().getItemKey(), i.row().getTitle());
+                    }
+                    case FORM -> {
+                        forms.put(i.row().getItemKey(), MAPPER.readTree(i.row().getBody()));
+                        formTitles.put(i.row().getItemKey(), i.row().getTitle());
+                    }
+                    case PLAN -> plans.add(i);
+                    default -> {
+                    }
+                }
+            } catch (Exception e) {
+                // Left out: an item that can't be read asks for nothing.
+            }
+        }
+        Map<String, ValueKind> kinds = kindsOf(p).byKey();
+        Map<String, DoorPlans.Step> byForm = new LinkedHashMap<>();
+        Map<String, DoorPlans.Step> byPart = new LinkedHashMap<>();
+        forms.forEach((key, body) -> {
+            String part = PackValidator.text(body, "part");
+            String action = PackValidator.text(body, "action");
+            if (part == null || !PackFile.PARTS.contains(part) || action == null) {
+                return;
+            }
+            DoorPlans.Step s = new DoorPlans.Step(part, action, actionTitles.getOrDefault(action,
+                    formTitles.get(key)), false, planFields(body, actions.get(action), kinds));
+            byForm.put(key, s);
+            byPart.putIfAbsent(part, s);
+        });
+        List<DoorPlans.Plan> out = new ArrayList<>();
+        for (ItemView i : plans) {
+            try {
+                JsonNode b = MAPPER.readTree(i.row().getBody());
+                List<String> phrases = new ArrayList<>();
+                b.path("words").forEach(w -> phrases.add(DoorPlans.plain(w.asText(""))));
+                List<DoorPlans.Step> steps = new ArrayList<>();
+                boolean whole = true;
+                for (JsonNode s : b.path("steps")) {
+                    DoorPlans.Step form = byForm.get(s.path("form").asText(""));
+                    if (form == null) {
+                        whole = false;
+                        break;
+                    }
+                    steps.add(new DoorPlans.Step(form.part(), form.action(), s.path("text").asText(form.text()),
+                            s.path("optional").asBoolean(false), form.fields()));
+                }
+                if (whole && !steps.isEmpty()) {
+                    out.add(new DoorPlans.Plan(i.row().getItemKey(), i.row().getTitle(), phrases, steps));
+                }
+            } catch (Exception e) {
+                // Left out.
+            }
+        }
+        out.sort(Comparator.comparing(DoorPlans.Plan::key));
+        return new DoorPlans(out, byPart);
+    }
+
+    /** The parts of a request one of a door's forms reads, as a plan's card asks for them. */
+    private static List<DoorPlans.Field> planFields(JsonNode form, JsonNode action, Map<String, ValueKind> kinds) {
+        List<DoorPlans.Field> out = new ArrayList<>();
+        for (JsonNode s : form.path("slots")) {
+            String role = PackValidator.text(s, "role");
+            PackCatalog.Role r = PackCatalog.ROLES.get(role);
+            if (r == null) {
+                continue;
+            }
+            String kindKey = PackValidator.text(s, "kind");
+            ValueKind kind = kindKey == null ? null : kinds.get(kindKey);
+            List<String> ways = new ArrayList<>();
+            if (r.kinded() == PackCatalog.Kinded.NONE) {
+                PackCatalog.ACTION_VALUES.forEach((field, of) -> {
+                    if (of.equals(role) && action != null) {
+                        action.path(field).fieldNames().forEachRemaining(ways::add);
+                    }
+                });
+            }
+            if (r.kinded() == PackCatalog.Kinded.REQUIRED ? kind == null : ways.isEmpty()) {
+                continue;
+            }
+            String label = PackValidator.text(s, "label");
+            out.add(new DoorPlans.Field(role, kindKey, PackValidator.text(s, "rule"),
+                    s.path("most").isInt() ? s.path("most").intValue()
+                            : DoorKinds.TARGET.equals(role) ? DoorPlans.MOST_NAMED : 1,
+                    label != null ? label : capital(DoorKinds.TARGET.equals(role) ? kind.one() : r.plain()),
+                    PackValidator.text(s, "type"), ways));
+        }
+        return out;
+    }
+
+    /**
      * One of a door's kinds of value to try values with (build order step 61), in any state but removed: an admin tries
      * a kind before approving it. Empty when the door has no such kind, or its body can't be read as one.
      */
@@ -1133,9 +1279,17 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     waitsSection, refs);
         }
         if (waits) {
-            boolean approval = missing.section() == PackSection.APPROVAL;
-            return new ItemView(r, base.section(), State.SUSPENDED, approval ? APPROVAL_NOT_IN_FORCE
-                    : KIND_NOT_IN_FORCE, String.format(approval ? WAITS_TEXT : KIND_WAITS_TEXT, missing.title()), false,
+            String cause = switch (missing.section()) {
+                case APPROVAL -> APPROVAL_NOT_IN_FORCE;
+                case FORM -> FORM_NOT_IN_FORCE;
+                default -> KIND_NOT_IN_FORCE;
+            };
+            String text = switch (missing.section()) {
+                case APPROVAL -> WAITS_TEXT;
+                case FORM -> FORM_WAITS_TEXT;
+                default -> KIND_WAITS_TEXT;
+            };
+            return new ItemView(r, base.section(), State.SUSPENDED, cause, String.format(text, missing.title()), false,
                     null, base.needs(), about, waitsFor, waitsKey, waitsSection, refs);
         }
         return new ItemView(r, base.section(), State.IN_FORCE, null, null, false, base.flagged(), base.needs(), about,
@@ -1144,13 +1298,15 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
 
     /** Whether an item stopped only because something it decides with isn't in force (it decides again by itself). */
     static boolean waitingCause(String cause) {
-        return APPROVAL_NOT_IN_FORCE.equals(cause) || KIND_NOT_IN_FORCE.equals(cause);
+        return APPROVAL_NOT_IN_FORCE.equals(cause) || KIND_NOT_IN_FORCE.equals(cause)
+                || FORM_NOT_IN_FORCE.equals(cause);
     }
 
     /**
      * Each of a door's items as an admin sees it, in the order given (the door's items that aren't removed). The
      * approval items and kinds of value come first, since a form or action that moves money with no amount decides
-     * only while its approval item is in force, and a form reads its parts only while the kinds it names are.
+     * only while its approval item is in force, and a form reads its parts only while the kinds it names are. Plans
+     * come last (build order step 114): a plan is offered only while the forms its steps use are in force.
      */
     List<ItemView> views(String tenant, List<IntentPackItemEntity> mine, LabelStore.TenantLabels deciding) {
         List<PackFile.Item> asItems = new ArrayList<>(mine.size());
@@ -1160,27 +1316,33 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         List<PackValidator.Finding> findings = checks(tenant, asItems, deciding);
         ItemView[] out = new ItemView[mine.size()];
         Map<String, ItemView> first = new HashMap<>();
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < 3; pass++) {
             for (int k = 0; k < mine.size(); k++) {
                 PackFile.Item it = asItems.get(k);
-                boolean dependent = it.section() == PackSection.FORM || it.section() == PackSection.ACTION;
-                if (dependent != (pass == 1)) {
+                int turn = switch (it.section()) {
+                    case FORM, ACTION -> 1;
+                    case PLAN -> 2;
+                    default -> 0;
+                };
+                if (turn != pass) {
                     continue;
                 }
+                boolean dependent = pass > 0;
                 List<PackValidator.Finding> about = findings.stream().filter(f -> f.about(it.section(), it.key()))
                         .toList();
                 List<Dependency> waitsOn = dependent ? dependencies(asItems, it, findings) : List.of();
                 ItemView v = itemView(mine.get(k), deciding, about, waitsOn, first);
-                if (!dependent) {
-                    first.put(it.section().name() + "/" + it.key(), v);
-                }
+                first.put(it.section().name() + "/" + it.key(), v);
                 out[k] = v;
             }
         }
         return List.of(out);
     }
 
-    /** The items a form or action decides only with: its approval item, then the kinds of value it reads. */
+    /**
+     * The items a form, an action or a plan decides only with: a form's or action's approval item, then the kinds of
+     * value a form reads; the request forms a plan's steps use.
+     */
     static List<Dependency> dependencies(List<PackFile.Item> items, PackFile.Item it,
                                          List<PackValidator.Finding> findings) {
         List<Dependency> out = new ArrayList<>();
@@ -1189,6 +1351,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             out.add(Dependency.of(asks));
         }
         PackValidator.kindsNamed(items, it).forEach(k -> out.add(Dependency.of(k)));
+        PackValidator.formsNamed(items, it).forEach(f -> out.add(Dependency.of(f)));
         return out;
     }
 
@@ -1333,6 +1496,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
     private static String waitReason(ItemView v, String ref) {
         if (ref != null && ref.startsWith(PackSection.KIND.name() + "/")) {
             return KIND_WAIT_REASON;
+        }
+        if (ref != null && ref.startsWith(PackSection.FORM.name() + "/")) {
+            return FORM_WAIT_REASON;
         }
         return v.checks().stream().filter(f -> PackValidator.NO_AMOUNT.equals(f.code()))
                 .map(PackValidator.Finding::text).findFirst().orElse("");
@@ -1553,9 +1719,10 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     inForce.add(v.section().name() + "/" + v.row().getItemKey());
                 }
             }
-            // What others wait for goes first: approval items and kinds of value, then the rest.
+            // What others wait for goes first: approval items and kinds of value, then the rest, plans last.
             List<IntentPackItemEntity> ordered = new ArrayList<>(mine);
-            ordered.sort(Comparator.comparing(r -> FIRST_SECTIONS.contains(r.getSection()) ? 0 : 1));
+            ordered.sort(Comparator.comparing(r -> FIRST_SECTIONS.contains(r.getSection()) ? 0
+                    : PackSection.PLAN.name().equals(r.getSection()) ? 2 : 1));
             for (IntentPackItemEntity r : ordered) {
                 if (!seen.containsKey(r.getId())) {
                     continue;
@@ -1597,7 +1764,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     continue;
                 }
                 if (waitingCause(v.cause())) {
-                    continue; // approved already: it decides again by itself now that what it waits for is in force
+                    // Approved already: it decides again by itself now that what it waits for is in force.
+                    inForce.add(r.getSection() + "/" + r.getItemKey());
+                    continue;
                 }
                 String refused = approveOne(r, deciding, at, adminSub, adminName, why);
                 if (refused != null) {
@@ -1605,9 +1774,7 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
                     continue;
                 }
                 changed.add(r);
-                if (FIRST_SECTIONS.contains(r.getSection())) {
-                    inForce.add(r.getSection() + "/" + r.getItemKey());
-                }
+                inForce.add(r.getSection() + "/" + r.getItemKey());
             }
             if (changed.isEmpty()) {
                 return skipped.isEmpty() ? new Refused(NOTHING_TO_APPROVE) : new Done(List.of(), skipped);
@@ -2291,6 +2458,9 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
         }
         if (KIND_NOT_IN_FORCE.equals(was)) {
             return "The kinds of value it reads are in force again.";
+        }
+        if (FORM_NOT_IN_FORCE.equals(was)) {
+            return "The request forms its steps use are in force again.";
         }
         return "Every label it relies on decides as when it was approved.";
     }

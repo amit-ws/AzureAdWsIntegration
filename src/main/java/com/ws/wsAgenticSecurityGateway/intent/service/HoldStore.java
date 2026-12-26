@@ -14,6 +14,9 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanAnswer;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentHoldRepository;
 import jakarta.annotation.PostConstruct;
@@ -55,7 +58,7 @@ import java.util.regex.Pattern;
  */
 @Slf4j
 @Service
-public class HoldStore {
+public class HoldStore implements PlanStates {
 
     /**
      * The sealed format written now: 7 since build order step 113 (a hold records the values from the person's earlier
@@ -88,6 +91,11 @@ public class HoldStore {
     static final String ARGS_WRAPPER = "args:";
     static final String PDP_WRAPPER = "pdp:";
     static final String ADD_WRAPPER = "add:";
+    static final String PLAN_WRAPPER = "plan:";
+    /** Stands where a value's key does in the identity of a request's one plan (build order step 114): no value has it. */
+    static final String PLAN_VALUE = "\u0000plan";
+    /** The longest answer to a plan a hold keeps, as canonical JSON (build order step 114). */
+    static final int MAX_PLAN_ANSWER = 65_536;
     /** The longest value to add a hold keeps, as canonical JSON (build order step 69). */
     static final int MAX_ADD_VALUE = 1024;
     static final int MAX_REASON = 256;
@@ -330,6 +338,78 @@ public class HoldStore {
         return new AddLedger(Collections.unmodifiableMap(out), rows.size(), chain.intact());
     }
 
+
+    /** The identity of a request's one plan among its holds (build order step 114): one plan card per request, for good. */
+    public String planKey(UUID taskId) {
+        return keys.addId(taskId, PLAN_VALUE);
+    }
+
+    /** Which plan a hold asks for: the fingerprint of the plan sealed in its request (build order step 114). */
+    static String planMark(RequestPlan plan) {
+        return CanonicalJson.s256(CanonicalJson.bytes(plan));
+    }
+
+    /**
+     * Where a request's plan stands (build order step 114), read fresh and checked: its hold must verify and be for this
+     * very plan. A plan the hold says was confirmed is only when its answer opens, matches the keyed fingerprint made
+     * with the person's yes, and the request's chain of answers checks out and keeps it: anything else was changed in
+     * the database, and confirms nothing.
+     */
+    @Override
+    public PlanState planState(UUID taskId, RequestPlan plan, Instant now) {
+        if (taskId == null || plan == null) {
+            return PlanState.NONE;
+        }
+        Optional<IntentHoldEntity> found = repository.findByTaskIdAndAddKey(taskId, planKey(taskId));
+        if (found.isEmpty()) {
+            return PlanState.NOT_ASKED;
+        }
+        IntentHoldEntity row = found.get();
+        HoldCheck c = check(row, false);
+        if (!c.isValid() || c.hold().kind() != HoldKind.PLAN || !taskId.equals(c.hold().taskId())
+                || !HoldKeys.same(keys.addValueId(row.getKeyId(), row.getId(), planMark(plan)),
+                c.hold().envelope().add().valueMac())) {
+            log.warn("Request {}: the card for its plan doesn't check out; the plan confirms nothing", taskId);
+            return new PlanState(PlanState.At.CHANGED, row.getId(), null, null, false);
+        }
+        StoredHold h = c.hold();
+        return switch (h.status()) {
+            case PENDING -> new PlanState(h.pendingAt(now) ? PlanState.At.WAITING : PlanState.At.ENDED, h.id(),
+                    h.expiresAt(), null, false);
+            case REJECTED -> new PlanState(PlanState.At.DECLINED, h.id(), h.expiresAt(), null, false);
+            case EXPIRED, CANCELLED -> new PlanState(PlanState.At.ENDED, h.id(), h.expiresAt(), null, false);
+            default -> planAnswer(h, row).map(a -> new PlanState(PlanState.At.CONFIRMED, h.id(), h.expiresAt(), a,
+                            h.status() == HoldStatus.DONE))
+                    .orElseGet(() -> new PlanState(PlanState.At.CHANGED, h.id(), h.expiresAt(), null, false));
+        };
+    }
+
+    /** What the person confirmed on a verified plan's hold, only when their yes to exactly it is really theirs. */
+    private Optional<PlanAnswer> planAnswer(StoredHold h, IntentHoldEntity row) {
+        String enc = row.getPlanAnswerEnc();
+        try {
+            if (enc != null && row.getAddGrantMac() != null && crypto.isEncryptedValue(enc)
+                    && Objects.equals(SecretCryptoService.keyIdOf(enc),
+                    row.getKeyId() == null ? KeyRing.OLD_KEY : row.getKeyId())) {
+                String plain = crypto.decryptIfEncrypted(row.getWsTenantName(), enc);
+                String json = plain != null && plain.startsWith(PLAN_WRAPPER) ? plain.substring(PLAN_WRAPPER.length())
+                        : null;
+                if (json != null && HoldKeys.same(keys.planGrantId(row.getKeyId(), h.id(), json), row.getAddGrantMac())) {
+                    GrantChain.Check chain = chains.check(h.taskId());
+                    if (chain.intact() && chain.answers().get(h.id()) == GrantChain.Answer.ADDED) {
+                        return Optional.of(READER.readValue(json, PlanAnswer.class));
+                    }
+                }
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            if (e instanceof org.springframework.dao.DataAccessException lost) {
+                throw lost; // not an answer about the plan: the database couldn't be read
+            }
+        }
+        log.warn("Hold {} says its plan was confirmed, but the answer doesn't match its seal; it confirms nothing",
+                h.id());
+        return Optional.empty();
+    }
 
     /** The task's waiting "continue?" question, if any, even if it's already past its expiry. */
     public Optional<StoredHold> pendingQuestion(UUID taskId) {
@@ -587,8 +667,8 @@ public class HoldStore {
      */
     public Optional<String> addValueJson(HoldCheck check) {
         if (check == null || !check.isValid() || check.hold().envelope() == null
-                || check.hold().envelope().add() == null) {
-            return Optional.empty();
+                || check.hold().envelope().add() == null || check.hold().kind() != HoldKind.ADD) {
+            return Optional.empty(); // a plan keeps its fingerprint there, which is no value to show (step 114)
         }
         return repository.findById(check.hold().id()).flatMap(row -> addValueFrom(check, row, false));
     }
@@ -631,7 +711,7 @@ public class HoldStore {
     /** As {@link #addValueJson(HoldCheck)}, from a hold already read and checked (lists). */
     Optional<String> addValueJsonFrom(HoldCheck check, IntentHoldEntity row) {
         if (check == null || !check.isValid() || check.hold().envelope() == null
-                || check.hold().envelope().add() == null || row == null
+                || check.hold().envelope().add() == null || check.hold().kind() != HoldKind.ADD || row == null
                 || !Objects.equals(row.getId(), check.hold().id())) {
             return Optional.empty();
         }
@@ -757,16 +837,63 @@ public class HoldStore {
     }
 
     /**
+     * A verified plan, confirmed by the person with what they filled in (build order step 114): PENDING to APPROVED,
+     * only before its sealed expiry, with their answer encrypted beside it and its keyed fingerprint, and kept as the
+     * next link of its request's chain of answers, in one transaction (the caller's, which also records the answer).
+     * True for the one caller that confirmed it. Throws {@link GrantChainStore.Changed}, changing nothing, when the
+     * request's chain doesn't check out.
+     */
+    @Transactional
+    public boolean confirmPlan(HoldCheck check, PlanAnswer answer, String reason, Instant now) {
+        StoredHold h = verified(check);
+        String json = answer == null ? null : new String(CanonicalJson.bytes(answer), StandardCharsets.UTF_8);
+        if (h.kind() != HoldKind.PLAN || json == null || json.length() > MAX_PLAN_ANSWER) {
+            throw new IllegalArgumentException("Only a plan is confirmed, with an answer of ordinary size");
+        }
+        IntentHoldEntity row = repository.findById(h.id())
+                .orElseThrow(() -> new IllegalArgumentException("No such hold"));
+        GrantChainStore.Next next = chains.lockNext(h.taskId());
+        if (next == null) {
+            throw new GrantChainStore.Changed(h.taskId());
+        }
+        LocalDateTime at = utc(now.getEpochSecond());
+        try {
+            boolean confirmed = repository.markPlanConfirmed(h.id(), cut(reason, MAX_REASON), at,
+                    utc(h.envelope().exp()), keys.planGrantId(row.getKeyId(), h.id(), json),
+                    crypto.encryptWith(row.getKeyId(), h.tenant(), PLAN_WRAPPER + json)) == 1;
+            if (confirmed) {
+                chains.append(next, h.id(), row.getAddKey(), GrantChain.Answer.ADDED, at);
+            }
+            return confirmed;
+        } finally {
+            forget(h.id());
+        }
+    }
+
+    /**
+     * The request goes on with the plan the person confirmed (build order step 114): APPROVED to DONE. True for the one
+     * step that went on first.
+     */
+    public boolean goOnWithPlan(UUID id, String reason, Instant now) {
+        try {
+            return id != null && repository.markPlanGoing(id, cut(reason, MAX_REASON), utc(now.getEpochSecond())) == 1;
+        } finally {
+            forget(id);
+        }
+    }
+
+    /**
      * A verified value to add, not added by the person: PENDING to REJECTED, only before its sealed expiry, kept as the
      * next link of its request's chain of answers (build order step 70) in one transaction. The answer counts whatever
      * the chain says: when the chain doesn't check out (no value counts as added in it then), the value is closed
-     * without joining it. True for the one caller that closed it.
+     * without joining it. True for the one caller that closed it. A plan the person doesn't go ahead with is closed the
+     * same way (build order step 114).
      */
     @Transactional
     public boolean markNotAdded(HoldCheck check, String reason, Instant now) {
         StoredHold h = verified(check);
-        if (h.kind() != HoldKind.ADD) {
-            throw new IllegalArgumentException("Only a value to add is left out");
+        if (h.kind() != HoldKind.ADD && h.kind() != HoldKind.PLAN) {
+            throw new IllegalArgumentException("Only a value to add or a plan is left out");
         }
         IntentHoldEntity row = repository.findById(h.id())
                 .orElseThrow(() -> new IllegalArgumentException("No such hold"));
@@ -780,12 +907,12 @@ public class HoldStore {
                     chains.append(next, h.id(), row.getAddKey(), GrantChain.Answer.NOT_ADDED, at);
                 } catch (GrantChainStore.Changed e) {
                     // Rows changed outside the gateway: the value is still left out; the chain no longer checks out.
-                    log.warn("Hold {}: counted as not added, but its request's record of answers was changed, so the "
-                            + "answer isn't kept in it", h.id());
+                    log.warn("Hold {}: the person's no counts, but its request's record of answers was changed, so it "
+                            + "isn't kept in it", h.id());
                 }
             } else if (closed) {
-                log.warn("Hold {}: counted as not added, but its request's record of answers doesn't check out, so the "
-                        + "answer isn't kept in it", h.id());
+                log.warn("Hold {}: the person's no counts, but its request's record of answers doesn't check out, so it "
+                        + "isn't kept in it", h.id());
             }
             return closed;
         } finally {
@@ -1038,7 +1165,7 @@ public class HoldStore {
     /**
      * The verified view: every field from the sealed bytes, which must be complete and consistent (a lifetime no
      * longer than the approval time allows, a "continue?" card only on a question, a value to add only on its own
-     * card, a held call only on a tool); throws otherwise.
+     * card, a plan only on its own card and with no call, a held call only on a tool); throws otherwise.
      */
     private static StoredHold sealedView(UUID id, HoldEnvelope env, HoldStatus status, String statusReason,
                                          long approvalTtlSeconds) {
@@ -1067,10 +1194,16 @@ public class HoldStore {
         }
         // A value to add (build order step 69) has its own card, and only it; its call has no identity.
         boolean adds = kind == HoldKind.ADD;
-        if (adds != (card == HoldCard.ADD && env.add() != null) || (!adds && env.add() != null)) {
+        // A request's plan (build order step 114) is kept the way a value to add is, on its own card, with no call.
+        boolean plan = kind == HoldKind.PLAN;
+        if (adds != (card == HoldCard.ADD && env.add() != null) || (!adds && !plan && env.add() != null)) {
             throw new IllegalArgumentException("a value to add that doesn't fit the hold");
         }
         HoldEnvelope.Call call = env.call();
+        if (plan != (card == HoldCard.PLAN) || plan && (env.add() == null || call != null
+                || env.v() < FORMAT_VERSION)) {
+            throw new IllegalArgumentException("a plan that doesn't fit the hold");
+        }
         // Build order step 87: a held call is a tool call, or, from format 5, work handed to another agent; since
         // build order step 88 (format 6) a prompt or a resource read too.
         if (call != null && !heldCallType(env.v(), env.capability().type())) {
@@ -1099,7 +1232,7 @@ public class HoldStore {
                 && isFingerprint(call.pdpMac()))) {
             throw new IllegalArgumentException("incomplete call");
         }
-        if (adds) {
+        if (adds || plan) {
             HoldEnvelope.Add add = env.add();
             List<String> needs = add.needs();
             if (!isFingerprint(add.key()) || !isFingerprint(add.valueMac()) || needs == null
@@ -1241,7 +1374,11 @@ public class HoldStore {
             validateAdd(h);
             return;
         }
-        if (h.card() == HoldCard.ADD || h.addKey() != null || h.addValueJson() != null
+        if (h.kind() == HoldKind.PLAN) {
+            validatePlan(h);
+            return;
+        }
+        if (h.card() == HoldCard.ADD || h.card() == HoldCard.PLAN || h.addKey() != null || h.addValueJson() != null
                 || (h.addNeeds() != null && !h.addNeeds().isEmpty())) {
             throw new IllegalArgumentException("Only a value to add has a value to add");
         }
@@ -1283,6 +1420,20 @@ public class HoldStore {
         }
         if (h.flags() == null) {
             throw new IllegalArgumentException("A hold needs its flags");
+        }
+    }
+
+    /**
+     * What a request's plan must have (build order step 114): its own card, the plan's identity in the request and its
+     * fingerprint, and no call: it runs nothing itself.
+     */
+    private static void validatePlan(NewHold h) {
+        requireFingerprint(h.addKey(), "plan identity");
+        requireFingerprint(h.addValueJson(), "plan fingerprint");
+        if (h.card() != HoldCard.PLAN || h.callMac() != null || h.argsJson() != null || h.pdpRequestJson() != null
+                || h.addNeeds() != null && !h.addNeeds().isEmpty() || !h.retypes().isEmpty() || h.earlier() != null
+                || h.flags() == null) {
+            throw new IllegalArgumentException("A plan has its own card and its flags, and holds no call");
         }
     }
 

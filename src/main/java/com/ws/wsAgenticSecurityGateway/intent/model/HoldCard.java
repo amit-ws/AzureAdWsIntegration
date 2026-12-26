@@ -3,6 +3,11 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
 /** Why the person is asked: the card the approvals panel shows (intent-authZ MVP, piece 8). First match wins. */
 public enum HoldCard {
     /**
+     * The steps of a big goal, to fill in and confirm before the request runs anything (build order step 114): the
+     * card of a PLAN hold. Until it's answered nothing else asks, so it leads every other reason.
+     */
+    PLAN("Plan to confirm"),
+    /**
      * Work handed to another agent (build order step 87): the card shows the exact message, and the person types again
      * each value in it the request doesn't have. Leads every other reason.
      */

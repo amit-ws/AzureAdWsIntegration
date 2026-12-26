@@ -149,6 +149,9 @@ class TaskSpecTest {
             // Build order step 98: and for a request with no recipient found in a directory.
             assertThat(tree.has("found")).isFalse();
             ((ObjectNode) tree).putNull("found");
+            // Build order step 114: and for a request with no plan the person must confirm.
+            assertThat(tree.has("plan")).isFalse();
+            ((ObjectNode) tree).putNull("plan");
             TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
@@ -197,6 +200,8 @@ class TaskSpecTest {
                     }
                 }
             }
+            assertThat(tree.has("plan")).isFalse(); // build order step 114: no plan to confirm, so none is stored
+            ((ObjectNode) tree).putNull("plan");
             TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117", "BKG0042",

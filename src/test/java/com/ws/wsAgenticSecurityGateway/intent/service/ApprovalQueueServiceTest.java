@@ -31,6 +31,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -294,6 +295,35 @@ class ApprovalQueueServiceTest {
                 "Closed: no longer needed after the person's newer message.",
                 "Replaced by the person's newer request for the same action.",
                 "Withdrawn by an administrator.");
+    }
+
+    @Test
+    void aPlanWaitsAndEndsInItsOwnWords_neverWithWhatThePersonFilledIn() {
+        Held waits = held(HoldKind.PLAN, HoldCard.PLAN, HoldStatus.PENDING, "sub-alice", advisorId.toString(), false, 60,
+                540, null);
+        waitingRows(waits);
+        Map<String, Object> card = list(queue.waiting(TENANT, NOW), "waiting").get(0);
+        assertThat(card).containsEntry("kind", "plan").containsEntry("card", "Plan to confirm")
+                .containsEntry("person", "Alice Rao").containsEntry("inputs", null).doesNotContainKey("plan");
+
+        List<IntentHoldEntity> ended = new ArrayList<>();
+        for (HoldStatus s : List.of(HoldStatus.APPROVED, HoldStatus.DONE, HoldStatus.REJECTED, HoldStatus.EXPIRED,
+                HoldStatus.CANCELLED)) {
+            ended.add(held(HoldKind.PLAN, HoldCard.PLAN, s, "sub-alice", advisorId.toString(), false, 300,
+                    s == HoldStatus.EXPIRED ? -1 : 60, s == HoldStatus.CANCELLED
+                            ? StoredHold.WITHDRAWN_NO_LONGER_NEEDED : null).row());
+        }
+        when(holds.findTop50ByWsTenantNameAndStatusChangedAtAfterOrderByStatusChangedAtDesc(eq(TENANT), any()))
+                .thenReturn(ended);
+        List<Map<String, Object>> recent = list(queue.overview(TENANT, ZoneOffset.UTC, NOW), "recent");
+        assertThat(recent).extracting(m -> m.get("status"))
+                .containsExactly("confirmed", "confirmed", "declined", "expired", "withdrawn");
+        assertThat(recent).extracting(m -> m.get("message")).containsExactly(
+                "The person confirmed the plan. Nothing has run yet.",
+                "The person confirmed the plan, and the request went on with it.",
+                "The person chose not to go ahead with the plan.", "Nobody answered in time.",
+                "Closed: no longer needed after the person's newer message.");
+        verify(store, never()).planState(any(), any(), any());
     }
 
     @Test

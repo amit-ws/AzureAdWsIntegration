@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.capture.Grammar;
 import com.ws.wsAgenticSecurityGateway.intent.capture.IntentCaptureService;
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanMaker;
 import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
 import com.ws.wsAgenticSecurityGateway.intent.capture.SegmentMarks;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
@@ -29,6 +30,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
 import com.ws.wsAgenticSecurityGateway.intent.model.TurnWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.TypedWords;
 import com.ws.wsAgenticSecurityGateway.intent.model.WordsOutcome;
+import com.ws.wsAgenticSecurityGateway.intent.pack.DoorPlans;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.FrontDoorTokens;
@@ -606,6 +608,10 @@ public class FrontDoorTaskBinder {
                 spec = spec.withEarlier(earlierValues(tenant, sub, idp, azp, conversation, sentAt, words.turnId(),
                         spec, captured.recipientName(), str(raw.get("email")), doorKinds));
             }
+            // Build order step 114: a big goal the message leaves open, or several asks with nothing to act on, runs
+            // nothing until the person fills in and confirms its steps. Only what they typed asks for one.
+            spec = spec.withPlan(PlanMaker.planFor(p != null ? p.plans(tenant, azp) : DoorPlans.NONE,
+                    marks.typedView(), spec, doorKinds, namedMost));
             TaskStore.Created made = taskStore.createTask(new NewTask(tenant, sub, idp, azp, str(raw.get("email")),
                     str(attrs.get(RequestAttributeKeys.USER_IDENTITY)), words.turnId(), words.words(),
                     spec, traceHint, capturedIn == IntentMode.WATCH,
@@ -678,8 +684,9 @@ public class FrontDoorTaskBinder {
      * delegation, on the same request. Nothing new is captured: the step uses the request of the turn it finishes, made
      * by the same person through the same door for the same words, while a result of an action the person approved is
      * still kept for it and hasn't been used yet. The turn's run is linked as finishing that request (it has no request
-     * of its own, so its repeats are counted apart from the first turn's). Any other case gets no request, with the
-     * reason noted for the person. Never throws.
+     * of its own, so its repeats are counted apart from the first turn's). Since build order step 114 a turn also goes
+     * on this way with a request whose plan the person confirmed, once. Any other case gets no request, with the reason
+     * noted for the person. Never throws.
      */
     private void bindFinish(Hop hop, String tenant, String sub, String azp, TurnWords words, String finishes) {
         if (finishes.equals(words.turnId())) {
@@ -695,7 +702,7 @@ public class FrontDoorTaskBinder {
             // through the door) goes on with it: whether the request may still be used is checked at every step.
             boolean started = original.isPresent() && rs != null
                     && original.get().id().equals(rs.finishTaskOf(hop));
-            if (!started) {
+            if (!started && !planToGoOnWith(tenant, original, Instant.now())) {
                 RequestResultStore r = results;
                 Optional<RequestResultStore.Window> window = original.isPresent() && r != null
                         ? r.window(original.get().id(), tenant, Instant.now()) : Optional.empty();
@@ -742,6 +749,16 @@ public class FrontDoorTaskBinder {
             log.warn("Front door: finishing turn {} failed ({})", finishes, e.getClass().getSimpleName());
             noteNoTask(hop, tenant, ReaderCauses.NOT_SAVED);
         }
+    }
+
+    /**
+     * Build order step 114: whether the person confirmed this request's plan and no step has gone on with it yet, while
+     * the request may still run: not stopped, not ended by a newer message, and before the time their yes gave it.
+     */
+    private boolean planToGoOnWith(String tenant, Optional<TaskRef> request, Instant now) {
+        return request.flatMap(r -> taskStore.findInTenant(tenant, r.id()))
+                .filter(t -> TaskStore.ACTIVE.equals(t.status()) && t.plan().confirmed() && !t.plan().going()
+                        && now.getEpochSecond() < t.envelope().exp()).isPresent();
     }
 
     /**
@@ -810,6 +827,7 @@ public class FrontDoorTaskBinder {
             DoorLimits limits = DoorLimits.orGateway(f.limitsFor(tenant, t.envelope()), properties);
             payload.putAll(TaskSummary.of(t.envelope().task(), t.envelope().owner().email(), t.envelope().iat(),
                     t.envelope().exp(), kinds, TaskSummary.LISTED_MOST, limits.openRoom()));
+            TaskSummary.namePlan(payload, t.envelope().task().plan(), t.plan()); // build order step 114
             payload.put("allowance", f.allowanceFor(t.envelope().task(), null, kinds, limits));
             a.auditIntentTaskCreated(tenant, hop.traceId(), MDC.get("correlationId"), null,
                     hop.capabilityType() == CapabilityType.SKILL ? "A2A" : "MCP", payload, LocalDateTime.now());

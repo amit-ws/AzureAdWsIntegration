@@ -78,6 +78,7 @@ public final class PackSays {
             }
             case EXAMPLE -> example(b, out);
             case ALIAS -> alias(b, titles, out);
+            case PLAN -> plan(b, titles, out);
         }
         return List.copyOf(out);
     }
@@ -216,7 +217,22 @@ public final class PackSays {
             if (slot.has("most")) {
                 s.append(" (at most ").append(slot.path("most").asInt()).append(")");
             }
-            out.add(s.append('.').toString());
+            s.append('.');
+            // Build order step 114: how a plan's card asks for this part.
+            String label = slot.path("label").asText("");
+            String type = slot.path("type").asText("");
+            if (!label.isEmpty() || !type.isEmpty()) {
+                s.append(" A plan's card ");
+                if (!label.isEmpty()) {
+                    s.append("calls it \"").append(label).append('"').append(type.isEmpty() ? "" : " and ");
+                }
+                if (!type.isEmpty()) {
+                    s.append("asks for ").append("aeiou".indexOf(Character.toLowerCase(type.charAt(0))) >= 0 ? "an "
+                            : "a ").append(type).append(" there");
+                }
+                s.append('.');
+            }
+            out.add(s.toString());
         }
         if (b.has("openWords")) {
             out.add("Words that let it reach values the request doesn't name: " + words(b.path("openWords")) + ".");
@@ -246,6 +262,19 @@ public final class PackSays {
         out.add((names.size() == 1 ? "The name " : "The names ") + String.join(", ", names) + " mean "
                 + b.path("value").asText("") + ", as " + lower(title(titles, "KIND", b.path("kind").asText("")))
                 + ".");
+    }
+
+    /** Build order step 114: the words that ask for a plan, its steps in order, and what its card does. */
+    private static void plan(JsonNode b, Map<String, String> titles, List<String> out) {
+        out.add("Words that ask for it: " + words(b.path("words")) + ".");
+        int n = 0;
+        for (JsonNode s : b.path("steps")) {
+            out.add(++n + ". " + s.path("text").asText("") + ", through the request form \""
+                    + title(titles, "FORM", s.path("form").asText("")) + "\""
+                    + (s.path("optional").asBoolean(false) ? "; the person may leave it out." : "."));
+        }
+        out.add("When a request with these words leaves out something a step needs, nothing runs until the person "
+                + "fills in this plan and confirms it.");
     }
 
     private static void relation(JsonNode b, Map<String, String> titles, List<String> out) {

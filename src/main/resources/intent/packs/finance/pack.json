@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 13,
-  "about": "The finance demo's config pack, version 13 (a read about no one company, such as top movers, needs words asking for market-wide data; 12: the first order or send card says what the request was understood to be; 11: the names people use for its companies; 10: example requests for the request reader; 9: research suggestions and a card for a company named only earlier; 6 to 8: cards for pasted text, companies to add, and an order or send only asked about or on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 14,
+  "about": "The finance demo's config pack, version 14 (a plan for a board summary: the person fills in its steps and confirms them before anything runs; 13: a read about no one company, such as top movers, needs words asking for market-wide data; 12: the first order or send card says what the request was understood to be; 11: the names people use for its companies; 10: example requests for the request reader; 9: research suggestions and a card for a company named only earlier; 6 to 8: cards for pasted text, companies to add, and an order or send only asked about or on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -138,7 +138,8 @@
             "role": "target",
             "kind": "company",
             "rule": "is",
-            "most": 10
+            "most": 10,
+            "label": "Companies"
           }
         ],
         "openWords": [
@@ -210,16 +211,19 @@
           {
             "role": "target",
             "kind": "company",
-            "rule": "is"
+            "rule": "is",
+            "label": "Company"
           },
           {
             "role": "direction",
-            "rule": "exactly"
+            "rule": "exactly",
+            "label": "Buy or sell"
           },
           {
             "role": "quantity",
             "kind": "shares",
-            "rule": "exactly"
+            "rule": "exactly",
+            "label": "Shares"
           }
         ]
       },
@@ -244,7 +248,8 @@
           {
             "role": "recipient",
             "kind": "email-address",
-            "rule": "as typed"
+            "rule": "as typed",
+            "label": "Send to"
           }
         ]
       },
@@ -1452,6 +1457,18 @@
       "title": "Card: what the person checks under that heading",
       "body": {
         "text": "Approve only if this is what you meant. If it isn't, decline and ask the advisor again in other words."
+      }
+    },
+    {
+      "section": "PLAN",
+      "key": "board-summary",
+      "title": "Board summary",
+      "body": {
+        "words": ["board summary", "summary for the board", "summary for my board", "board update", "board report", "board pack"],
+        "steps": [
+          {"form": "research", "text": "Look up these companies"},
+          {"form": "send", "text": "Email the summary", "optional": true}
+        ]
       }
     }
   ]

@@ -6,6 +6,7 @@ import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import com.ws.wsAgenticSecurityGateway.intent.service.HoldService;
 import com.ws.wsAgenticSecurityGateway.intent.service.RequestStopService;
 import com.ws.wsAgenticSecurityGateway.security.admin.AdminActor;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -158,6 +159,7 @@ class AdminInterventionControllerTest {
     void withdrawsOneCard_andSaysWhatHappened() {
         Map<HoldService.AdminWithdrawal, Integer> codes = Map.of(
                 HoldService.AdminWithdrawal.WITHDRAWN, 200,
+                HoldService.AdminWithdrawal.WITHDRAWN_PLAN, 200,
                 HoldService.AdminWithdrawal.NOT_FOUND, 404,
                 HoldService.AdminWithdrawal.CHANGED, 409,
                 HoldService.AdminWithdrawal.NOT_WAITING, 409,
@@ -172,6 +174,10 @@ class AdminInterventionControllerTest {
             if (w == HoldService.AdminWithdrawal.WITHDRAWN) {
                 assertThat(r.getBody()).containsEntry("outcome", "withdrawn")
                         .containsEntry("message", AdminInterventionController.WITHDRAWN);
+            } else if (w == HoldService.AdminWithdrawal.WITHDRAWN_PLAN) {
+                assertThat(r.getBody()).as("its request is not one of this tenant's any more")
+                        .containsEntry("outcome", "withdrawn")
+                        .containsEntry("message", AdminInterventionController.WITHDRAWN_PLAN);
             } else {
                 assertThat(r.getBody()).containsOnlyKeys("error");
             }
@@ -181,11 +187,42 @@ class AdminInterventionControllerTest {
     }
 
     @Test
+    @DisplayName("build order step 114: withdrawing a request's plan ends the request, under the same admin and reason; "
+            + "when that can't be done, or it had ended already, the plan is withdrawn all the same")
+    void aWithdrawnPlanEndsItsRequest() {
+        when(holds.withdrawForAdmin(eq("acme"), eq(CARD), eq("admin-one"), eq("Not this one"), any()))
+                .thenReturn(HoldService.AdminWithdrawal.WITHDRAWN_PLAN);
+        when(holds.taskOfCard("acme", CARD)).thenReturn(Optional.of(TASK));
+        when(stops.endForAdmin(eq("acme"), eq(TASK), eq("admin-one"), eq("Not this one"), any())).thenReturn(ended());
+        ResponseEntity<Map<String, Object>> r = controller.withdraw(CARD.toString(), why("Not this one"),
+                admin("acme"));
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getBody()).isEqualTo(ended().body());
+        verify(stops).endForAdmin(eq("acme"), eq(TASK), eq("admin-one"), eq("Not this one"), any());
+
+        for (ApprovalService.Reply other : List.of(
+                new ApprovalService.Reply(503, Map.of("error", "Press End again."), 2),
+                new ApprovalService.Reply(200, Map.of("outcome", "already-ended", "message", "x"), null))) {
+            when(stops.endForAdmin(any(), any(), any(), any(), any())).thenReturn(other);
+            assertWithdrawnPlan(controller.withdraw(CARD.toString(), why("Not this one"), admin("acme")));
+        }
+        when(stops.endForAdmin(any(), any(), any(), any(), any())).thenThrow(new IllegalStateException("db down"));
+        assertWithdrawnPlan(controller.withdraw(CARD.toString(), why("Not this one"), admin("acme")));
+    }
+
+    private static void assertWithdrawnPlan(ResponseEntity<Map<String, Object>> r) {
+        assertThat(r.getStatusCode().value()).isEqualTo(200);
+        assertThat(r.getBody()).isEqualTo(Map.of("outcome", "withdrawn", "message",
+                AdminInterventionController.WITHDRAWN_PLAN));
+    }
+
+    @Test
     void wordsAreForPeople() {
         for (String w : new String[]{AdminInterventionController.NOT_SIGNED_IN, AdminInterventionController.NEED_REASON,
                 AdminInterventionController.RUN_NOT_FOUND, AdminInterventionController.NO_REQUEST,
                 AdminInterventionController.CARD_NOT_FOUND, AdminInterventionController.CARD_CHANGED,
                 AdminInterventionController.CARD_NOT_WAITING, AdminInterventionController.WITHDRAWN,
+                AdminInterventionController.WITHDRAWN_PLAN,
                 AdminInterventionController.UNAVAILABLE}) {
             assertThat(w).as(w).doesNotContain("—").doesNotContain("task_id").doesNotContain("hold")
                     .doesNotContain("PDP").doesNotContain("null");

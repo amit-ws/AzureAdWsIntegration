@@ -13,10 +13,10 @@ import java.util.Set;
 
 /**
  * The gateway's own intent rules (intent-authZ MVP, piece 12; two more in M1, one each in build order steps 68 and 69,
- * two in step 83, one in step 86): seventeen fixed rules that turn the intent checks into decisions. Eight block (DENY)
- * and nine ask the person (REQUIRE_APPROVAL). They live here, in code, and are compiled into every policy set's view with intent, which
- * decides the steps in On; steps in Off are decided by the view without them. No copy is stored, so nothing in the
- * database can switch one off or change it.
+ * two in step 83, one each in steps 86, 87, 101 and 114): twenty fixed rules that turn the intent checks into decisions.
+ * Nine block (DENY) and eleven ask the person (REQUIRE_APPROVAL). They live here, in code, and are compiled into every
+ * policy set's view with intent, which decides the steps in On; steps in Off are decided by the view without them. No
+ * copy is stored, so nothing in the database can switch one off or change it.
  *
  * <p>Each text uses the only syntax this policy engine really reads (see intent-authz-mvp-poc.md "Engine quirks"):
  * a bare head, so every decision point is covered, and one {@code context.<fact> == true}. The gate is the only
@@ -82,6 +82,11 @@ public final class IntentRules {
      * step 86): asks the person before the step runs.
      */
     public static final String FREE_TEXT_VALUE = "intent-free-text-value";
+    /**
+     * A request with a plan the person hasn't confirmed (build order step 114): asks them to fill in and confirm it, on
+     * one card for the request, before any of its steps runs.
+     */
+    public static final String CONFIRM_PLAN = "intent-confirm-plan";
 
     /** GATE blocks unless its fact is true; DENY blocks when it is true; ASK asks the person when it is true. */
     public enum Kind { GATE, DENY, ASK }
@@ -178,7 +183,7 @@ public final class IntentRules {
     private static final String APPLIES = " " + APPLIES_NOTE;
 
     /**
-     * The seventeen rules, in their order. The blocking rules come first, in the same order the facts name a reason
+     * The twenty rules, in their order. The blocking rules come first, in the same order the facts name a reason
      * (words from the wrong place, no valid task, send not asked, off task, loop, handover, unreviewed value, a value
      * the tool's review doesn't allow), so the rule reported is the one the reason names. Any blocking rule beats any
      * ask, whatever the order. The ask rules are numbered in the order they were added; every ask rule that holds is
@@ -295,7 +300,12 @@ public final class IntentRules {
                             + "gateway, or a change, a send or a step nobody has reviewed is handed to any agent: the "
                             + "card shows the exact message, and the person types again each record number, address "
                             + "and amount of money in it that the request doesn't include." + APPLIES,
-                    null, "Work handed to another agent, to approve", Card.of(HoldCard.HANDOVER), 5));
+                    null, "Work handed to another agent, to approve", Card.of(HoldCard.HANDOVER), 5),
+            new Rule(CONFIRM_PLAN, 50, Kind.ASK, IntentFacts.PLAN_TO_CONFIRM,
+                    "Asks the person to fill in and confirm a short plan before any step runs, when their request is a "
+                            + "goal the app's config pack has a plan for, or asks for several things and doesn't say "
+                            + "what one of them acts on." + APPLIES, null,
+                    "A plan to confirm", Card.of(HoldCard.PLAN), 1));
 
     private static final Map<String, Rule> BY_ID;
 
@@ -376,13 +386,13 @@ public final class IntentRules {
         return policyId != null && policyId.startsWith(PREFIX);
     }
 
-    /** The ids of the seventeen rules. */
+    /** The ids of the twenty rules. */
     public static Set<String> ids() {
         return BY_ID.keySet();
     }
 
     /**
-     * The rule with this id, if it is one of the seventeen: by its id now, or by an id it had before it was renamed
+     * The rule with this id, if it is one of the twenty: by its id now, or by an id it had before it was renamed
      * ({@link #ALIASES}).
      */
     public static Optional<Rule> find(String id) {

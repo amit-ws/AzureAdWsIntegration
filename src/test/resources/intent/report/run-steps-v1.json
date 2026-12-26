@@ -55,7 +55,9 @@
       "Not sent: the person added the value it waited on; the assistant has to ask again",
       "Not sent: replaced by the person's newer request for the same action",
       "Not sent: no longer needed after the person's newer message",
-      "Not sent: the person meant a different one than it used"
+      "Not sent: the person meant a different one than it used",
+      "Not sent: it waited for the plan, which the person then confirmed",
+      "Not sent: the person chose not to go ahead with the plan"
     ],
     "deciders": {
       "once-only check": "An earlier answer about the same call",
@@ -85,7 +87,8 @@
       "intent-add-offered": "A value to add to the request",
       "intent-question-or-condition": "A question or a condition",
       "intent-free-text-value": "Free text carrying an address or an amount",
-      "intent-handover-ask": "Work handed to another agent, to approve"
+      "intent-handover-ask": "Work handed to another agent, to approve",
+      "intent-confirm-plan": "A plan to confirm"
     },
     "hold": {
       "new": "Held for the person's answer",
@@ -99,6 +102,11 @@
       "ADD_EXPIRED": "Refused without asking again: nobody added a value it uses in time, or its card was withdrawn",
       "ADD_RETRY": "Not kept: every value it needed was added while it was checked, so it can be tried again",
       "ADD_RECORD_CHANGED": "Refused without asking: the request's record of the person's answers about values to add was changed outside the gateway",
+      "PLAN_WAITING": "Waited on the card already asking the person to confirm the request's plan",
+      "PLAN_DECLINED": "Refused without asking again: the person chose not to go ahead with the request's plan",
+      "PLAN_EXPIRED": "Refused without asking again: nobody confirmed the request's plan in time, or its card was withdrawn",
+      "PLAN_RETRY": "Not run: the person confirmed the request's plan while it was checked, so it can be tried again",
+      "PLAN_RECORD_CHANGED": "Refused without asking: the record of the request's plan was changed outside the gateway",
       "DECLINED": "Refused without asking again: the person declined this exact call",
       "EXPIRED": "Refused without asking again: nobody answered this exact call in time",
       "ALREADY_HANDLED": "Refused: this exact call was already approved and handled",

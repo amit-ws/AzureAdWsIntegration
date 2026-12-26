@@ -297,7 +297,8 @@ class TaskViewServiceTest {
         assertThat(r.status()).isEqualTo(200);
         assertThat(r.retryAfter()).isNull();
         assertThat(r.body().keySet()).containsExactly("task", "steps", "stepsDropped", "approvals", "values", "bound",
-                "money", "found", "finish");
+                "money", "found", "plan", "finish");
+        assertThat(r.body()).as("a request with no plan").containsEntry("plan", null);
         Map<String, Object> values = map(r.body().get("values"));
         assertThat(values.keySet()).containsExactly("added", "notAdded", "record", "note");
         assertThat(values).containsEntry("added", List.of()).containsEntry("notAdded", List.of())
@@ -711,12 +712,13 @@ class TaskViewServiceTest {
         @EnumSource(HoldCard.class)
         @DisplayName("every card has its plain title")
         void titles(HoldCard card) {
-            hold(card == HoldCard.BUDGET ? HoldKind.BUDGET : card == HoldCard.ADD ? HoldKind.ADD : HoldKind.CALL, card,
-                    HoldStatus.PENDING);
+            hold(card == HoldCard.BUDGET ? HoldKind.BUDGET : card == HoldCard.ADD ? HoldKind.ADD
+                    : card == HoldCard.PLAN ? HoldKind.PLAN : HoldKind.CALL, card, HoldStatus.PENDING);
             String title = (String) approvals(DURING).get(0).get("title");
             assertThat(approvals(DURING).get(0).get("answerHeld")).as("only an answer waiting to be released")
                     .isEqualTo(card == HoldCard.ANSWER_HELD ? Boolean.TRUE : null);
             assertThat(title).isEqualTo(switch (card) {
+                case PLAN -> "A plan for you to confirm before anything runs"; // build order step 114
                 case HANDOVER -> "This hands your request to another assistant";
                 case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
                 case UNLABELLED -> "This uses a tool nobody has reviewed yet";

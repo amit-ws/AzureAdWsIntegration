@@ -60,6 +60,12 @@ public final class PackFile {
     public static final int MAX_EXAMPLE_WORDS = 300;
     /** The most values one example's reading may name. */
     public static final int MAX_EXAMPLE_VALUES = 12;
+    /** The most plans a pack may have (build order step 114). */
+    public static final int MAX_PLANS = 12;
+    /** The longest text of a plan's step, in characters: one line of the plan's card. */
+    public static final int MAX_STEP_TEXT = 80;
+    /** The longest name of a part of a request on a plan's card (build order step 114). */
+    public static final int MAX_LABEL = 40;
     /** The longest quote of an example's words in its reading: the request reader's own limit on a quote. */
     public static final int MAX_EXAMPLE_QUOTE = 64;
     /** How an example request reads (build order step 77): it only reads, it asks for a change, or it can't be told. */
@@ -224,6 +230,9 @@ public final class PackFile {
         }
         if (keys.getOrDefault(PackSection.EXAMPLE, Set.of()).size() > MAX_EXAMPLES) {
             throw new IllegalArgumentException("The pack has more than " + MAX_EXAMPLES + " example requests.");
+        }
+        if (keys.getOrDefault(PackSection.PLAN, Set.of()).size() > MAX_PLANS) {
+            throw new IllegalArgumentException("The pack has more than " + MAX_PLANS + " plans.");
         }
         checkReferences(items, keys);
         return new PackFile(name, pv.intValue(), about, items);
@@ -398,7 +407,7 @@ public final class PackFile {
                     if (!s.isObject()) {
                         throw new IllegalArgumentException(at + ": each slot must be an object.");
                     }
-                    onlyFields(s, at + "'s slot", Set.of("role", "kind", "rule", "most"));
+                    onlyFields(s, at + "'s slot", Set.of("role", "kind", "rule", "most", "label", "type"));
                     String role = text(s, "role");
                     if (role == null || !ROLE.matcher(role).matches() || !roles.add(role)) {
                         throw new IllegalArgumentException(at + ": each slot needs its own role of lower-case letters "
@@ -412,6 +421,10 @@ public final class PackFile {
                         throw new IllegalArgumentException(at + ": a slot's kind must be a kind's key.");
                     }
                     whole((ObjectNode) s, "most", at, 1, 1000, false);
+                    // Build order step 114: what a plan's card calls this part, and which of its kind's types it asks
+                    // for there.
+                    line((ObjectNode) s, "label", at, MAX_LABEL, false);
+                    line((ObjectNode) s, "type", at, MAX_LABEL, false);
                 }
                 words(b, "openWords", at, false);
                 words(b, "wideWords", at, false); // build order step 86
@@ -505,6 +518,39 @@ public final class PackFile {
                     }
                 }
             }
+            case PLAN -> plan(b, at);
+        }
+    }
+
+    /**
+     * A plan (build order step 114): the phrases that ask for it, and its steps in the order its card shows them, each
+     * one a request form of the pack with the text of its line. A step may be left out by the person only when the pack
+     * says so ("optional"); at least one step is always done.
+     */
+    private static void plan(ObjectNode b, String at) {
+        onlyFields(b, at, Set.of("words", "steps"));
+        words(b, "words", at, true);
+        JsonNode steps = b.get("steps");
+        if (steps == null || !steps.isArray() || steps.isEmpty() || steps.size() > PARTS.size()) {
+            throw new IllegalArgumentException(at + " needs 1 to " + PARTS.size() + " steps.");
+        }
+        Set<String> forms = new HashSet<>();
+        boolean always = false;
+        for (JsonNode s : steps) {
+            if (!s.isObject()) {
+                throw new IllegalArgumentException(at + ": each step must be an object.");
+            }
+            onlyFields(s, at + "'s step", Set.of("form", "text", "optional"));
+            line((ObjectNode) s, "form", at, 48, true);
+            line((ObjectNode) s, "text", at, MAX_STEP_TEXT, true);
+            flag((ObjectNode) s, "optional", at);
+            if (!forms.add(text(s, "form"))) {
+                throw new IllegalArgumentException(at + " uses the request form \"" + text(s, "form") + "\" twice.");
+            }
+            always |= !s.path("optional").asBoolean(false);
+        }
+        if (!always) {
+            throw new IllegalArgumentException(at + " needs at least one step that isn't optional.");
         }
     }
 
@@ -588,10 +634,15 @@ public final class PackFile {
     private static void checkReferences(List<Item> items, Map<PackSection, Set<String>> keys) {
         Set<String> kinds = keys.getOrDefault(PackSection.KIND, Set.of());
         Set<String> actions = keys.getOrDefault(PackSection.ACTION, Set.of());
+        Set<String> forms = keys.getOrDefault(PackSection.FORM, Set.of());
         Map<String, String> effects = new HashMap<>();
+        Map<String, JsonNode> types = new HashMap<>();
         for (Item i : items) {
             if (i.section() == PackSection.ACTION) {
                 effects.put(i.key(), text(i.body(), "effect"));
+            }
+            if (i.section() == PackSection.KIND) {
+                types.put(i.key(), i.body().path("types"));
             }
         }
         Set<String> parts = new LinkedHashSet<>();
@@ -624,6 +675,11 @@ public final class PackFile {
                             throw new IllegalArgumentException(at + ": its slot \"" + text(s, "role") + "\" names the "
                                     + "kind \"" + kind + "\", which isn't a kind of this pack.");
                         }
+                        String type = text(s, "type");
+                        if (type != null && (kind == null || !types.get(kind).has(type))) {
+                            throw new IllegalArgumentException(at + ": its slot \"" + text(s, "role") + "\" asks for "
+                                    + "the type \"" + type + "\", which its kind doesn't have.");
+                        }
                     }
                 }
                 case APPROVAL -> {
@@ -631,6 +687,14 @@ public final class PackFile {
                     if (!actions.contains(action)) {
                         throw new IllegalArgumentException(at + ": its action \"" + action + "\" isn't an action of "
                                 + "this pack.");
+                    }
+                }
+                case PLAN -> {
+                    for (JsonNode s : i.body().get("steps")) {
+                        if (!forms.contains(text(s, "form"))) {
+                            throw new IllegalArgumentException(at + ": its step's form \"" + text(s, "form")
+                                    + "\" isn't a request form of this pack.");
+                        }
                     }
                 }
                 case ALIAS -> {

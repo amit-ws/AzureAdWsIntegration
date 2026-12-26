@@ -86,7 +86,8 @@ class PackSaysTest {
         assertThat(research).hasSize(5);
         assertThat(research.get(0)).isEqualTo("The part of a request that reads, through the action Look up "
                 + "companies.");
-        assertThat(research.get(1)).isEqualTo("It keeps the target, a company, as the request names it (at most 10).");
+        assertThat(research.get(1)).isEqualTo("It keeps the target, a company, as the request names it (at most 10). A "
+                + "plan's card calls it \"Companies\".");
         assertThat(research.get(2)).startsWith("Words that let it reach values the request doesn't name: versus, vs,");
         assertThat(research.get(3)).isEqualTo("So does \"other\" followed within 2 words by one of: makers, "
                 + "manufacturers, companies, firms, stocks, players, brands, names.");
@@ -96,7 +97,7 @@ class PackSaysTest {
                 + "market-wide, sector, sectors, index, indices, indexes.");
         assertThat(says(FINANCE, "FORM", "send")).containsExactly(
                 "The part of a request that sends something out, through the action Send a report.",
-                "It keeps the recipient, an email address, exactly as typed.");
+                "It keeps the recipient, an email address, exactly as typed. A plan's card calls it \"Send to\".");
         assertThat(says(SUPPORT, "FORM", "refund")).contains("It keeps the amount, a sum of money, no more than asked.");
         // Build order step 84: the value a change sets and the group a send tells.
         assertThat(says(AIRLINE, "FORM", "gate-change")).containsExactly(

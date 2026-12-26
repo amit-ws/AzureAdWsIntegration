@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ws.wsAgenticSecurityGateway.common.crypto.KeyRing;
 import com.ws.wsAgenticSecurityGateway.common.crypto.SecretCryptoService;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanReader;
 import com.ws.wsAgenticSecurityGateway.intent.entity.IntentTaskEntity;
 import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
@@ -20,6 +21,8 @@ import com.ws.wsAgenticSecurityGateway.intent.model.ExcludedValue;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -129,6 +132,9 @@ public class TaskStore implements TaskKeyIds {
     /** The longest value from an earlier message a request keeps, in characters (build order step 75). */
     static final int MAX_EARLIER_VALUE = 256;
 
+    /** The longest name, line or label of a request's plan, in characters (build order step 114). */
+    static final int MAX_PLAN_TEXT = 255;
+
     /** The most earlier requests one newer message ends, or looks at for cards to replace, at once (step 72). */
     static final int MOST_IN_CONVERSATION = 20;
 
@@ -165,6 +171,7 @@ public class TaskStore implements TaskKeyIds {
     private final SecretCryptoService crypto;
     private final IntentProperties properties;
     private volatile RequestLimits limits;
+    private volatile PlanStates plans;
     private final TaskStateRegistry states;
     /** Recently read tasks' key ids ("" for a task from before keys had ids), the oldest dropped past 10,000. */
     private final Map<UUID, String> keyIds = Collections.synchronizedMap(new LinkedHashMap<>(256, 0.75f, true) {
@@ -206,6 +213,43 @@ public class TaskStore implements TaskKeyIds {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setLimits(RequestLimits limits) {
         this.limits = limits;
+    }
+
+    /**
+     * Where a request's plan stands is read from its card (build order step 114). Set later than the rest, since the
+     * cards' own keys come from the requests here. Without it a request with a plan runs nothing.
+     */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setPlans(@org.springframework.context.annotation.Lazy PlanStates plans) {
+        this.plans = plans;
+    }
+
+    /**
+     * Build order step 114: a request with a plan, as it stands now. Once the person confirmed the plan, it is the
+     * request as they confirmed it, until their answer says; while the card waits it lasts at least as long as the
+     * card; otherwise it stays as it was asked. The stored bytes, their fingerprint and the tokens that name it never
+     * change. An answer that doesn't have the plan's shape confirms nothing.
+     */
+    private StoredTask withPlan(StoredTask t, Instant now) {
+        RequestPlan plan = t.envelope().task().plan();
+        if (plan == null) {
+            return t;
+        }
+        PlanStates from = plans;
+        PlanState s = from == null ? PlanState.NOT_ASKED : from.planState(t.id(), plan, now);
+        TaskEnvelope e = t.envelope();
+        if (s.confirmed()) {
+            if (PlanReader.fits(plan, s.answer())) {
+                return t.with(s, PlanReader.confirmed(e, s.answer()));
+            }
+            log.warn("Task {}: the answer to its plan doesn't have the plan's shape; it confirms nothing", t.id());
+            return t.with(new PlanState(PlanState.At.CHANGED, s.cardId(), s.expiresAt(), null, false), e);
+        }
+        if (s.at() == PlanState.At.WAITING && s.expiresAt() != null && s.expiresAt().getEpochSecond() > e.exp()) {
+            return t.with(s, new TaskEnvelope(e.v(), e.id(), e.tenant(), e.owner(), e.turnId(), e.wordsS256(), e.task(),
+                    e.iat(), s.expiresAt().getEpochSecond(), e.seal()));
+        }
+        return t.with(s, e);
     }
 
     /**
@@ -466,6 +510,9 @@ public class TaskStore implements TaskKeyIds {
         if (tenant == null || !tenant.equals(env.tenant())) {
             return new TaskCheck(TaskCheck.Result.WRONG_TENANT, task);
         }
+        // Build order step 114: from here on the request is the one the person confirmed, when it had a plan.
+        task = withPlan(task, now);
+        env = task.envelope();
         boolean superseded = SUPERSEDED.equals(row.getStatus());
         if (superseded) {
             // Build order step 72: a newer message ended it. Only an exact action the person approves on one of its
@@ -781,7 +828,7 @@ public class TaskStore implements TaskKeyIds {
         return repository.findById(taskId).flatMap(row -> verifiedInTenant(row, tenant));
     }
 
-    private static Optional<StoredTask> verifiedInTenant(IntentTaskEntity row, String tenant) {
+    private Optional<StoredTask> verifiedInTenant(IntentTaskEntity row, String tenant) {
         String json = row.getTaskJson();
         if (!tenant.equals(row.getWsTenantName()) || json == null || row.getTaskS256() == null
                 || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
@@ -798,8 +845,8 @@ public class TaskStore implements TaskKeyIds {
                 || !sealedWithItsKey(env, row) || env.seal().source() != TaskEnvelope.Source.PERSON) {
             return Optional.empty();
         }
-        return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
-                row.getStatusReason(), row.isWatchOnly()));
+        return Optional.of(withPlan(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
+                row.getStatusReason(), row.isWatchOnly()), Instant.now()));
     }
 
     /**
@@ -846,6 +893,11 @@ public class TaskStore implements TaskKeyIds {
         if (root != null && root.path("task") instanceof ObjectNode task && !task.has("found")) {
             task.putNull("found");
         }
+        // Build order step 114: a request that needs no plan (and every request before then) leaves it out, so its
+        // bytes stay as they were.
+        if (root != null && root.path("task") instanceof ObjectNode task && !task.has("plan")) {
+            task.putNull("plan");
+        }
         if (root != null && root.path("task").path("capture").path("typed") instanceof ObjectNode typed) {
             if (!typed.has("cutFrom")) {
                 typed.put("cutFrom", 0);
@@ -866,8 +918,8 @@ public class TaskStore implements TaskKeyIds {
     }
 
     /** The row's task when its bytes are intact and it is this person's, through this door, for this turn. */
-    private static Optional<StoredTask> verifiedOwn(IntentTaskEntity row, String tenant, String ownerSub,
-                                                    String ownerIdp, String frontDoorAzp, String turnId) {
+    private Optional<StoredTask> verifiedOwn(IntentTaskEntity row, String tenant, String ownerSub, String ownerIdp,
+                                             String frontDoorAzp, String turnId) {
         String json = row.getTaskJson();
         if (json == null || row.getTaskS256() == null || !CanonicalJson.s256(json).equals(row.getTaskS256())) {
             return Optional.empty();
@@ -886,8 +938,8 @@ public class TaskStore implements TaskKeyIds {
                 || !frontDoorAzp.equals(env.owner().azp())) {
             return Optional.empty();
         }
-        return Optional.of(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
-                row.getStatusReason(), row.isWatchOnly()));
+        return Optional.of(withPlan(new StoredTask(row.getId(), env, row.getStatus(), row.getTraceIdHint(),
+                row.getStatusReason(), row.isWatchOnly()), Instant.now()));
     }
 
     /**
@@ -984,6 +1036,9 @@ public class TaskStore implements TaskKeyIds {
         if (capture.method() == CaptureMethod.MODEL && isBlank(capture.modelId())) {
             throw new IllegalArgumentException("A task written by the model must say which model");
         }
+        if (capture.method() == CaptureMethod.PLAN) {
+            throw new IllegalArgumentException("A request is stored as it was asked, never as its plan was confirmed");
+        }
         // A request that couldn't be read has no parts and says so; one that was read has at least one part.
         boolean notRead = spec.offer().contains(OfferCause.NOT_READ);
         if (capture.method() == CaptureMethod.FALLBACK && (!spec.clauses().isEmpty() || !notRead)) {
@@ -1051,6 +1106,57 @@ public class TaskStore implements TaskKeyIds {
             }
             requireSpan(n.start(), n.end(), words, "name it couldn't match");
         }
+        validatePlan(spec.plan());
+    }
+
+    /**
+     * Build order step 114: the steps the person is to confirm, as a config pack writes them: at most one for each part
+     * of a request, each with its line and its action, and each value it asks for with what the card calls it. A step
+     * that starts with values starts with no more than it takes.
+     */
+    private static void validatePlan(RequestPlan plan) {
+        if (plan == null) {
+            return;
+        }
+        if ((plan.key() == null) != (plan.title() == null) || tooLong(plan.key(), MAX_PLAN_TEXT)
+                || tooLong(plan.title(), MAX_PLAN_TEXT)) {
+            throw new IllegalArgumentException("A plan from a config pack has its key and its title");
+        }
+        if (plan.steps().isEmpty() || plan.steps().size() > RequestPlan.MOST_STEPS) {
+            throw new IllegalArgumentException("A plan has 1 to " + RequestPlan.MOST_STEPS + " steps");
+        }
+        Set<Clause.Effect> parts = EnumSet.noneOf(Clause.Effect.class);
+        for (RequestPlan.Step s : plan.steps()) {
+            if (s == null || s.effect() == null || !parts.add(s.effect()) || isBlank(s.text())
+                    || tooLong(s.text(), MAX_PLAN_TEXT) || s.action() == null
+                    || !ACTION.matcher(s.action()).matches()) {
+                throw new IllegalArgumentException("Every step of a plan is one part of a request, once, with its "
+                        + "line and its action");
+            }
+            Set<String> roles = new HashSet<>();
+            for (RequestPlan.Field f : s.fields()) {
+                if (f == null || f.role() == null || !ROLE.matcher(f.role()).matches() || !roles.add(f.role())
+                        || isBlank(f.label()) || tooLong(f.label(), MAX_PLAN_TEXT) || tooLong(f.kind(), MAX_PLAN_TEXT)
+                        || tooLong(f.type(), MAX_PLAN_TEXT) || (f.kind() == null) == f.ways().isEmpty()) {
+                    throw new IllegalArgumentException("Every value a step asks for is one part of a request, once, "
+                            + "with what the card calls it and its kind or the ways to choose from");
+                }
+                if (f.most() < 1 || f.most() > MOST_VALUES || f.values().size() > f.most()
+                        || f.ways().size() > MOST_VALUES || f.ways().stream().anyMatch(w -> badText(w))
+                        || f.values().stream().anyMatch(v -> badText(v))) {
+                    throw new IllegalArgumentException("A step takes 1 to " + MOST_VALUES + " values for each part of "
+                            + "it, and starts with no more than it takes");
+                }
+            }
+        }
+    }
+
+    private static boolean badText(String s) {
+        return isBlank(s) || s.length() > MAX_EARLIER_VALUE;
+    }
+
+    private static boolean tooLong(String s, int most) {
+        return s != null && s.length() > most;
     }
 
     /**

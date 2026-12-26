@@ -234,6 +234,13 @@ public final class IntentFacts {
      * for that reason.
      */
     public static final String NEW_RECIPIENT = "intentNewRecipient";
+    /**
+     * Whether the step's request has a plan the person hasn't confirmed (build order step 114): nothing of the request
+     * runs, and the person is asked to fill in and confirm the plan. While it is true the step's own checks haven't been
+     * made, so every other yes/no fact about the step is false; once the person confirms, each step is checked against
+     * what they confirmed. False for a request that needs no plan and for one whose plan is confirmed.
+     */
+    public static final String PLAN_TO_CONFIRM = "intentPlanToConfirm";
 
     private static final Set<String> NAMES = readNames();
 

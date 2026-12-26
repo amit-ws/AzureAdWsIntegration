@@ -172,7 +172,10 @@ class PackExamplesTest {
     @DisplayName("An example asking for a part the pack has no request form for is refused")
     void partsWithoutForms() {
         List<PackFile.Item> noSend = PackValidatorTest.edited(PackFileTest.finance(),
-                r -> ((ArrayNode) r.get("items")).remove(index(r, "FORM", "send")));
+                r -> {
+                    ((ArrayNode) r.get("items")).remove(index(r, "PLAN", "board-summary")); // it uses the form
+                    ((ArrayNode) r.get("items")).remove(index(r, "FORM", "send"));
+                });
         assertThat(examplesRefused(noSend)).contains("\"News sent to the person themself\" asks for something to be "
                 + "sent, but the pack has no request form for a send.");
         List<PackFile.Item> noChange = PackValidatorTest.edited(PackFileTest.finance(),

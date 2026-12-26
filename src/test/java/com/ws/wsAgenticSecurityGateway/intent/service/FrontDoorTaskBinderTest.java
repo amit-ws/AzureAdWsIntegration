@@ -277,6 +277,66 @@ class FrontDoorTaskBinderTest {
         }
     }
 
+    /** How the original request's plan stands when its finish turn starts (build order step 114). */
+    private void plan(TaskRef ref, com.ws.wsAgenticSecurityGateway.intent.model.PlanState.At at, boolean going,
+                      String status, long secondsLeft) {
+        boolean confirmed = at == com.ws.wsAgenticSecurityGateway.intent.model.PlanState.At.CONFIRMED;
+        long now = java.time.Instant.now().getEpochSecond();
+        when(store.findInTenant("amitdev.local", ref.id())).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(ref.id(),
+                        new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, ref.id().toString(),
+                                "amitdev.local", new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope.Owner(SUB,
+                                IDP, "agent-console", null), ORIGINAL, "w", com.ws.wsAgenticSecurityGateway.intent
+                                .support.TaskFixtures.fallback("unsure"), now - 60, now + secondsLeft), status, "trace",
+                        null, false, new com.ws.wsAgenticSecurityGateway.intent.model.PlanState(at, UUID.randomUUID(),
+                        java.time.Instant.ofEpochSecond(now + 600), confirmed ? PlanHoldTest.ANSWER : null, going))));
+    }
+
+    @Test
+    @DisplayName("step 114: a finish turn goes on with a plan the person confirmed, with no kept result; not before they "
+            + "confirm, once it went on, after its time, or when the request ended or can't be read")
+    void goesOnWithAConfirmedPlan() {
+        var sure = com.ws.wsAgenticSecurityGateway.intent.model.PlanState.At.CONFIRMED;
+        Finish f = finishable(0, 0);
+        plan(f.ref(), sure, false, "ACTIVE", 200);
+        Hop h = hop(finishAttrs(ORIGINAL));
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        assertThat(h.taskRef()).isEqualTo(f.ref());
+        assertThat(h.finishes()).isEqualTo(f.ref().id());
+        verify(f.runs()).linkFinish(eq(h), eq(f.ref().id()), eq(f.originalRun()), any());
+        verify(store, never()).createTask(any(), any());
+
+        // The same turn's later steps go on, although the plan reads as gone on by then.
+        plan(f.ref(), sure, true, "ACTIVE", 200);
+        when(f.runs().finishTaskOf(any())).thenReturn(f.ref().id());
+        Hop later = hop(finishAttrs(ORIGINAL));
+        binder.bind(later, humanRoot(SUB, true), "amitdev.local");
+        assertThat(later.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+
+        for (String c : List.of("waiting", "going", "over", "stopped", "superseded", "none", "unreadable")) {
+            setUp();
+            Finish g = finishable(0, 0);
+            switch (c) {
+                case "waiting" -> plan(g.ref(), com.ws.wsAgenticSecurityGateway.intent.model.PlanState.At.WAITING, false,
+                        "ACTIVE", 200);
+                case "going" -> plan(g.ref(), sure, true, "ACTIVE", 200);
+                case "over" -> plan(g.ref(), sure, false, "ACTIVE", -1);
+                case "stopped" -> plan(g.ref(), sure, false, "STOPPED", 200);
+                case "superseded" -> plan(g.ref(), sure, false, "SUPERSEDED", 200);
+                case "none" -> when(store.findInTenant(any(), any())).thenReturn(Optional.empty());
+                default -> when(store.findInTenant(any(), any())).thenThrow(new IllegalStateException("db down"));
+            }
+            Hop refused = hop(finishAttrs(ORIGINAL));
+            binder.bind(refused, humanRoot(SUB, true), "amitdev.local");
+            assertThat(refused.taskRef()).as(c).isNull();
+            assertThat(refused.finishes()).as(c).isNull();
+            assertThat(refused.wordsOutcome().outcome()).as(c).isIn(WordsOutcome.Outcome.REFUSED,
+                    WordsOutcome.Outcome.STORE_ERROR);
+            verify(g.runs(), never()).linkFinish(any(), any(), any(), any());
+        }
+    }
+
     @Test
     @DisplayName("step 71: a finish turn with words other than the turn it finishes is refused")
     void finishWithOtherWords() {
@@ -583,6 +643,18 @@ class FrontDoorTaskBinderTest {
                 .containsEntry("allowance", 30L);
         assertThat(p.toString()).doesNotContain("someone@corp.example").doesNotContain("person@example.com")
                 .doesNotContain(WORDS).doesNotContain("the-model").doesNotContain("start");
+        assertThat(p).as("no plan to confirm").doesNotContainKey("plan");
+
+        // Build order step 114: a request that waits on a plan is recorded with the plan's name.
+        when(store.findOwnTurn("amitdev.local", SUB, IDP, "agent-console", TURN)).thenReturn(Optional.of(
+                new com.ws.wsAgenticSecurityGateway.intent.model.StoredTask(id,
+                        new com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope(1, id.toString(), "amitdev.local",
+                                env.owner(), TURN, "w", spec.withPlan(PlanHoldTest.PLAN), now, now + 300), "ACTIVE",
+                        "trace-1")));
+        binder.bind(hop(consoleAttrs()), humanRoot(SUB, true), "amitdev.local");
+        verify(audit, org.mockito.Mockito.times(2)).auditIntentTaskCreated(any(), any(), any(), any(), any(),
+                payload.capture(), any());
+        assertThat(payload.getValue()).containsEntry("plan", "Handle a return").containsEntry("kind", "change");
     }
 
     @Test

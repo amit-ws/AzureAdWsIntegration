@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "support",
-  "packVersion": 3,
-  "about": "The customer support config pack, version 3, written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 4,
+  "about": "The customer support config pack, version 4 (a plan for handling a return: the person fills in its steps and confirms them before anything runs), written by hand: what a person may ask the support assistant for (reading the tickets, orders, payments, subscriptions and customers they name, or a search across tickets, a refund of a payment, and a public reply on a ticket to its requester or to everyone copied on it), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Changes to plans and to customers' details have no request form here yet, so the gateway refuses them at this door. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -198,7 +198,8 @@
             "role": "target",
             "kind": "record",
             "rule": "is",
-            "most": 10
+            "most": 10,
+            "label": "Tickets, orders, payments or customers"
           }
         ],
         "openWords": [
@@ -237,16 +238,20 @@
           {
             "role": "target",
             "kind": "record",
-            "rule": "is"
+            "rule": "is",
+            "label": "Payment",
+            "type": "payment"
           },
           {
             "role": "direction",
-            "rule": "exactly"
+            "rule": "exactly",
+            "label": "Reason"
           },
           {
             "role": "amount",
             "kind": "amount",
-            "rule": "at most"
+            "rule": "at most",
+            "label": "Up to"
           }
         ]
       },
@@ -271,12 +276,15 @@
           {
             "role": "target",
             "kind": "record",
-            "rule": "is"
+            "rule": "is",
+            "label": "Ticket",
+            "type": "ticket"
           },
           {
             "role": "audience",
             "kind": "reply-audience",
-            "rule": "is"
+            "rule": "is",
+            "label": "Who it goes to"
           }
         ]
       },
@@ -996,6 +1004,19 @@
             }
           ]
         }
+      }
+    },
+    {
+      "section": "PLAN",
+      "key": "return",
+      "title": "Handle a return",
+      "body": {
+        "words": ["handle the return", "handle this return", "handle a return", "process the return", "process this return", "process a return", "close out the return", "close out this return", "take care of the return", "take care of this return"],
+        "steps": [
+          {"form": "records", "text": "Look up the order, payment or ticket"},
+          {"form": "refund", "text": "Refund the payment"},
+          {"form": "reply", "text": "Reply on the ticket", "optional": true}
+        ]
       }
     }
   ]

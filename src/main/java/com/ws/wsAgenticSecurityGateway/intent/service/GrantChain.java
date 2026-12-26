@@ -34,6 +34,9 @@ import java.util.UUID;
  * have the chain check out. A chain that doesn't check out counts no value as added, and no value the request doesn't
  * name is offered to the person again: the request keeps only what it named.
  *
+ * <p>Since build order step 114 the person's answer to a request's plan is a link too: added means they confirmed it,
+ * and a plan whose answer isn't in an intact chain confirms nothing.
+ *
  * <p>What the chain can't see on its own: the whole chain and its end put back as they were at an earlier moment, by
  * someone who kept a copy of the rows and can write the database. Each answer's own record is kept in the tenant's
  * record chain (build order step 57), and the run reports and the records check compare the two.

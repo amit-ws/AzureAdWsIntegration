@@ -15,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.sts.model.ApprovalClaim;
+import com.ws.wsAgenticSecurityGateway.sts.service.StsService;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
@@ -25,6 +26,9 @@ import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanAnswer;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
@@ -77,6 +81,10 @@ import java.util.function.BooleanSupplier;
  *   <li>a step in Off: today's reply, nothing stored;</li>
  *   <li>no valid task, or a blocking fact is true (words from the wrong place, send not asked, off task, loop):
  *       refused, since no approval can lift those;</li>
+ *   <li>a request with a plan the person hasn't confirmed (build order step 114): the request's one plan card, asked by
+ *       its first step and kept with no step; every step waits on it, or is refused once the person said no, nobody
+ *       answered in time or it was withdrawn. The rest of this list is for a request that needs no plan, or whose plan
+ *       the person confirmed;</li>
  *   <li>the same tool call in the same task (any agent; labelled values compared as the facts compare them) already
  *       has a hold: that hold (same reference), or the reason it can't be asked again (handled, declined, expired,
  *       stopped);</li>
@@ -144,6 +152,25 @@ public class HoldService {
             + "this step was not run.";
     static final String ADD_RECORD_CHANGED = "This request's record of the values the person added or chose not to "
             + "add couldn't be verified, so no value the request doesn't name can be used. This step was not run.";
+    // Build order step 114: a request with a plan the person confirms before any of it runs. The step isn't kept: once
+    // they confirm, the request goes on with what they confirmed. Never the plan's words or values: these texts are the
+    // hold's record too.
+    static final String PLAN_ASKED = "Nothing of this request runs until the person confirms its plan, so they were "
+            + "asked to fill it in (ref %s). This step wasn't run. Do not retry it: the request goes on once they "
+            + "confirm.";
+    static final String PLAN_WAITING = "Waiting for the person to confirm the plan of this request (ref %s). This step "
+            + "wasn't run. Do not retry it: the request goes on once they confirm.";
+    static final String PLAN_DECLINED = "The person chose not to go ahead with the plan of this request (ref %s). "
+            + "Nothing was run and nothing will be.";
+    static final String PLAN_EXPIRED = "The plan of this request wasn't confirmed in time (ref %s). This step was not "
+            + "run; the person can send their request again.";
+    static final String PLAN_RETRY = "The person confirmed the plan of this request while this step was checked (ref "
+            + "%s), so it wasn't run this time; it can be tried again now.";
+    static final String PLAN_RECORD_CHANGED = "The record of this request's plan couldn't be verified (ref %s), so "
+            + "none of its steps can run. This step was not run.";
+    static final String PLAN_REASON = "your request needs a plan you confirm before anything runs";
+    static final String PLAN_CONFIRMED = "confirmed by the person";
+    static final String PLAN_WENT_ON = "the request went on with the confirmed plan";
     static final String ADD_REASON = "a value your request doesn't name";
     /** Build order step 86: the row for data about no one value, which no value of the request could name. */
     static final String ADD_WIDE_REASON = "data your request doesn't ask for";
@@ -645,10 +672,13 @@ public class HoldService {
             Hop hop = q.hop();
             IntentReservation r = hop.intentReservation();
             TaskRef ref = hop.taskRef();
-            if (!validTask(q, r, ref, facts(q))) {
+            Map<String, Object> f = facts(q);
+            if (!validTask(q, r, ref, f)) {
                 return Optional.empty();
             }
-            String callMac = callMac(hop, ref.id(), q.inputSchema(), r.envelope());
+            // Build order step 114: nothing of a request runs before its plan is confirmed, whatever allowed the step.
+            boolean plan = isTrue(f, IntentFacts.PLAN_TO_CONFIRM);
+            String callMac = plan ? null : callMac(hop, ref.id(), q.inputSchema(), r.envelope());
             ReentrantLock lock = r.state().holdLock();
             if (!tryLock(lock)) {
                 return Optional.of(recorded(q, refused(HoldOutcome.Result.NOT_CHECKED, NOT_CHECKED)));
@@ -656,6 +686,9 @@ public class HoldService {
             try {
                 if (r.state().isStopped()) {
                     return Optional.of(recorded(q, refused(HoldOutcome.Result.CANCELLED, STOPPED)));
+                }
+                if (plan) {
+                    return Optional.of(recorded(q, askForPlan(q, r, ref, f, Instant.now())));
                 }
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
                 if (existing.isEmpty()) {
@@ -732,9 +765,12 @@ public class HoldService {
                     APPROVED_RUN_NO_ASK);
         }
 
+        // Build order step 114: a step of a request whose plan isn't confirmed is never kept, so nothing about its own
+        // call matters yet: it waits on the request's plan card.
+        boolean plan = isTrue(f, IntentFacts.PLAN_TO_CONFIRM);
         // Build order step 87: work handed to another agent waits for the person too, its exact message held; and since
         // build order step 88 a prompt and a resource read do, with their exact inputs or address.
-        boolean call = holdable(hop.capabilityType());
+        boolean call = !plan && holdable(hop.capabilityType());
         // A step whose answer goes back to the agent (a tool call, and since build order step 88 a prompt or a resource
         // read) is kept with an "Add these?" or "continue?" card too, and runs once when the person answers yes.
         // Build order step 91: a step going with the asking agent's own sign-in to the service can't run from a card,
@@ -774,6 +810,9 @@ public class HoldService {
                 // Build order step 72: the person's newer message ended the request while this was decided; an ended
                 // request gets no new card.
                 return refused(HoldOutcome.Result.CANCELLED, ENDED_BY_NEWER_MESSAGE);
+            }
+            if (plan) {
+                return askForPlan(q, r, ref, f, now);
             }
             if (call && state.watchSent(callMac)) {
                 // A Watch only step of this request already sent this exact call (M0b): no card, so it can't run twice.
@@ -824,6 +863,80 @@ public class HoldService {
             return byStatus(q, c.hold(), now);
         } finally {
             lock.unlock();
+        }
+    }
+
+    /**
+     * Build order step 114: a step of a request whose plan the person hasn't confirmed. Nothing of such a request runs.
+     * Its first step asks for the plan, on one card made once for the request's life, decided from the database under
+     * the task's lock; the card keeps no step. Every other step waits on it, or is refused once the person said no,
+     * nobody answered in time, or the card was withdrawn. The person's yes starts the request again as they confirmed
+     * it, with each step checked against that.
+     */
+    private HoldOutcome askForPlan(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f,
+                                   Instant now) {
+        RequestPlan plan = r.envelope().task() != null ? r.envelope().task().plan() : null;
+        if (plan == null) {
+            return refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);
+        }
+        PlanState s = store.planState(ref.id(), plan, now);
+        if (s.at() == PlanState.At.NOT_ASKED) {
+            HoldStore.Created c = store.create(newPlan(q, r, ref, f, plan), now);
+            if (c.created()) {
+                r.state().rearmWatchWithdraw();
+                return new HoldOutcome(HoldOutcome.Result.PLAN_ASKED, c.hold().id(), true,
+                        String.format(PLAN_ASKED, c.hold().id()));
+            }
+            s = store.planState(ref.id(), plan, now); // another gateway copy asked for it a moment ago
+        }
+        return switch (s.at()) {
+            case WAITING -> new HoldOutcome(HoldOutcome.Result.PLAN_WAITING, s.cardId(), true,
+                    String.format(PLAN_WAITING, s.cardId()));
+            case CONFIRMED -> refusedRef(HoldOutcome.Result.PLAN_RETRY, s.cardId(), PLAN_RETRY);
+            case DECLINED -> refusedRef(HoldOutcome.Result.PLAN_DECLINED, s.cardId(), PLAN_DECLINED);
+            case ENDED -> planEnded(q, s.cardId(), now);
+            case CHANGED -> refusedRef(HoldOutcome.Result.PLAN_RECORD_CHANGED, s.cardId(), PLAN_RECORD_CHANGED);
+            case NONE, NOT_ASKED -> refused(HoldOutcome.Result.NOT_HELD, NOT_HELD);
+        };
+    }
+
+    /** Build order step 114: a plan's card that stopped waiting before the person answered: why the step can't run. */
+    private HoldOutcome planEnded(HoldRequest q, UUID id, Instant now) {
+        HoldCheck c = store.verify(id);
+        StoredHold h = c != null && c.isValid() ? c.hold() : null;
+        if (h != null && h.status() == HoldStatus.CANCELLED) {
+            return refusedRef(HoldOutcome.Result.CANCELLED, h.id(),
+                    h.withdrawnForIntentOff() ? WITHDRAWN_OFF : StopCause.agentReply(StopCause.ofCard(h.statusReason())));
+        }
+        if (h != null && h.status() == HoldStatus.PENDING && store.expire(h.id(), "nobody answered in time", now)) {
+            expired(h, q != null ? q.correlationId() : null); // past its expiry but not yet swept: it ends now
+        }
+        return refusedRef(HoldOutcome.Result.PLAN_EXPIRED, id, PLAN_EXPIRED);
+    }
+
+    /** Build order step 114: the request's plan card, sealed with which plan it asks for; it keeps no step. */
+    private NewHold newPlan(HoldRequest q, IntentReservation r, TaskRef ref, Map<String, Object> f, RequestPlan plan) {
+        NewHold base = newHold(q, r, ref, f, HoldKind.PLAN, HoldCard.PLAN, List.of(HoldCard.PLAN),
+                List.of(IntentRules.CONFIRM_PLAN), null, null, PLAN_REASON);
+        return new NewHold(base.tenant(), base.taskId(), base.taskS256(), base.ownerSub(), base.ownerIdp(),
+                base.kind(), base.card(), base.asks(), base.askedBy(), base.capabilityType(), base.publicName(),
+                base.serverName(), base.originalName(), base.protocol(), base.actorKey(), base.agentId(),
+                base.sessionId(), base.ownCredentials(), null, null, null, base.flags(), null, null, base.reason(),
+                base.correlationId(), base.traceIdHint(), store.planKey(ref.id()), HoldStore.planMark(plan), List.of());
+    }
+
+    /**
+     * Build order step 114: the first step of a request after the person confirmed its plan was checked against it: the
+     * request went on, so it isn't offered to go on again. Changes nothing about what may run. Never throws.
+     */
+    public void wentOnWithPlan(UUID cardId, Instant now) {
+        try {
+            if (cardId != null && store.goOnWithPlan(cardId, PLAN_WENT_ON, now)) {
+                log.info("Intent hold: the request of plan card {} went on with the plan the person confirmed", cardId);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Intent hold: couldn't note that the request of plan card {} went on ({})", cardId,
+                    e.getClass().getSimpleName());
         }
     }
 
@@ -1700,6 +1813,25 @@ public class HoldService {
     }
 
     /**
+     * The person confirms a request's verified, waiting plan (build order step 114): PENDING to APPROVED with their
+     * answer sealed beside it, and the answer's record, in one transaction, under the task's lock and refused once the
+     * task is stopped or a newer message ended it. The request's live state is then kept for as long as the request
+     * they confirmed may run. Never throws.
+     */
+    public Claim confirmPlan(HoldCheck check, PlanAnswer answer, TaskState state, Instant now, Runnable record) {
+        StoredHold h = check != null && check.isValid() ? check.hold() : null;
+        if (h == null || h.kind() != HoldKind.PLAN || answer == null) {
+            return Claim.LOST;
+        }
+        Claim c = claim(state, h, () -> store.confirmPlan(check, answer, PLAN_CONFIRMED, now), false, record);
+        if (c == Claim.WON) {
+            state.keepUntil(Instant.ofEpochSecond(answer.until()).plus(properties.getApprovalTtl())
+                    .plusSeconds(StsService.TOKEN_SECONDS));
+        }
+        return c;
+    }
+
+    /**
      * The waiting steps of a request that may run now: each kept by a value the person added, not yet run, not past its
      * expiry, and needing only values that are added; oldest first, verified, read fresh.
      */
@@ -2088,6 +2220,8 @@ public class HoldService {
     public enum AdminWithdrawal {
         /** Withdrawn now. */
         WITHDRAWN,
+        /** A request's plan, withdrawn now: nothing of its request can run without it (build order step 114). */
+        WITHDRAWN_PLAN,
         /** No such card in the admin's tenant. */
         NOT_FOUND,
         /** The card's stored bytes were changed, so it is read no further (it can't run either). */
@@ -2100,8 +2234,9 @@ public class HoldService {
 
     /**
      * A gateway admin withdraws one waiting card in their own tenant: it won't run, the person reads that an
-     * administrator withdrew it, the agent asking again is told so, and the request goes on. Done under the request's
-     * lock like every withdrawal, and recorded with the admin's name and reason. Never throws.
+     * administrator withdrew it, the agent asking again is told so, and the request goes on; without its plan (build
+     * order step 114) it can't, so that one says so and the caller ends the request. Done under the request's lock like
+     * every withdrawal, and recorded with the admin's name and reason. Never throws.
      */
     public AdminWithdrawal withdrawForAdmin(String tenant, UUID cardId, String by, String reason, Instant now) {
         StoredHold h;
@@ -2147,7 +2282,7 @@ public class HoldService {
         withdrawnRecord(h, runOf(h), tenant, null, extra,
                 "Withdrawn by an administrator" + (by != null ? " (" + by + ")" : ""));
         log.info("Intent hold: card {} withdrawn by an administrator", h.id());
-        return AdminWithdrawal.WITHDRAWN;
+        return h.kind() == HoldKind.PLAN ? AdminWithdrawal.WITHDRAWN_PLAN : AdminWithdrawal.WITHDRAWN;
     }
 
     /**
@@ -2267,7 +2402,8 @@ public class HoldService {
         if (refusingFact(f)) {
             return new WouldHave.Projection(HoldOutcome.Result.DENY_FACT, null);
         }
-        boolean call = holdable(hop.capabilityType()); // held as On holds it (build order steps 87 and 88)
+        boolean plan = isTrue(f, IntentFacts.PLAN_TO_CONFIRM); // build order step 114: it waits on the plan's card
+        boolean call = !plan && holdable(hop.capabilityType()); // held as On holds it (build order steps 87 and 88)
         String callMac = null;
         if (call) {
             byte[] argBytes = CanonicalJson.bytes(heldArgs(hop));
@@ -2284,6 +2420,9 @@ public class HoldService {
         Instant now = Instant.now();
         if (state.isStopped() || state.isSuperseded()) {
             return new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null);
+        }
+        if (plan) {
+            return projectPlan(r, ref, now);
         }
         if (call && state.watchSent(callMac)) {
             return new WouldHave.Projection(HoldOutcome.Result.ALREADY_HANDLED, null);
@@ -2334,14 +2473,37 @@ public class HoldService {
         Hop hop = q.hop();
         IntentReservation r = hop.intentReservation();
         TaskRef ref = hop.taskRef();
-        if (!validTask(q, r, ref, facts(q))) {
+        Map<String, Object> f = facts(q);
+        if (!validTask(q, r, ref, f)) {
             return Optional.empty();
         }
         if (r.state().isStopped()) {
             return Optional.of(new WouldHave.Projection(HoldOutcome.Result.CANCELLED, null));
         }
+        if (isTrue(f, IntentFacts.PLAN_TO_CONFIRM)) {
+            return Optional.of(projectPlan(r, ref, Instant.now())); // build order step 114: as On's allowed step
+        }
         String callMac = callMac(hop, ref.id(), q.inputSchema(), r.envelope());
         return store.findForCall(ref.id(), callMac).map(h -> statusView(h, Instant.now()));
+    }
+
+    /** {@link #askForPlan} without its writes: what the request's plan card would have said of this step (step 114). */
+    private WouldHave.Projection projectPlan(IntentReservation r, TaskRef ref, Instant now) {
+        RequestPlan plan = r.envelope().task() != null ? r.envelope().task().plan() : null;
+        if (plan == null) {
+            return new WouldHave.Projection(HoldOutcome.Result.NOT_HELD, null);
+        }
+        HoldOutcome.Result result = switch (store.planState(ref.id(), plan, now).at()) {
+            // No card is made in Watch only: one an earlier Watch only step would have made counts as waiting.
+            case NONE, NOT_ASKED -> r.state().watchPlanAsked() ? HoldOutcome.Result.PLAN_WAITING
+                    : HoldOutcome.Result.PLAN_ASKED;
+            case WAITING -> HoldOutcome.Result.PLAN_WAITING;
+            case CONFIRMED -> HoldOutcome.Result.PLAN_RETRY;
+            case DECLINED -> HoldOutcome.Result.PLAN_DECLINED;
+            case ENDED -> HoldOutcome.Result.PLAN_EXPIRED;
+            case CHANGED -> HoldOutcome.Result.PLAN_RECORD_CHANGED;
+        };
+        return new WouldHave.Projection(result, HoldCard.PLAN);
     }
 
     /** {@link #askToAdd} without its writes: what the request's "Add these?" card would have said of this step. */
@@ -2444,18 +2606,24 @@ public class HoldService {
     /**
      * A Watch only step that On would have held on the request's "Add these?" card with new values (build order step
      * 69): those values are kept in the task's state, keyed as their rows would be, so its later Watch only steps count
-     * them as asked and waiting, as On would, and see the most values a request may ask to add. Nothing else changes.
-     * Never throws.
+     * them as asked and waiting, as On would, and see the most values a request may ask to add. The same for a step On
+     * would have asked the person to confirm the request's plan for (build order step 114). Nothing else changes. Never
+     * throws.
      */
     public void noteWatchAsked(Hop hop, WouldHave would) {
+        boolean plan = would != null && HoldOutcome.Result.PLAN_ASKED.name().equals(would.hold());
         if (hop == null || hop.stepMode() == null || hop.stepMode().mode() != IntentMode.WATCH || would == null
-                || !HoldOutcome.Result.ADD_ASKED.name().equals(would.hold())) {
+                || !plan && !HoldOutcome.Result.ADD_ASKED.name().equals(would.hold())) {
             return;
         }
         try {
             IntentReservation r = hop.intentReservation();
             TaskRef ref = hop.taskRef();
             if (r == null || ref == null || !ref.id().equals(r.taskId()) || r.state() == null) {
+                return;
+            }
+            if (plan) {
+                r.state().noteWatchPlanAsked();
                 return;
             }
             List<String> ids = r.toAdd().keySet().stream().map(key -> keys.addId(ref.id(), key)).toList();
@@ -2583,7 +2751,7 @@ public class HoldService {
             log.info("Intent hold [{}]: {} hold={} kind={} task={} on '{}'", q != null ? q.correlationId() : null,
                     o.result(), o.holdId(), kind, taskId, publicName);
             AuditEventType type = switch (o.result()) {
-                case HELD, BUDGET_ASKED, ADD_ASKED -> AuditEventType.INTENT_HOLD_CREATED;
+                case HELD, BUDGET_ASKED, ADD_ASKED, PLAN_ASKED -> AuditEventType.INTENT_HOLD_CREATED;
                 case SAME -> AuditEventType.INTENT_HOLD_REUSED;
                 case SERVED -> AuditEventType.INTENT_HOLD_SERVED;
                 default -> AuditEventType.INTENT_HOLD_REFUSED;
@@ -2642,6 +2810,8 @@ public class HoldService {
             case BUDGET_ASKED, BUDGET_WAITING -> HoldKind.BUDGET.name();
             case ADD_ASKED, ADD_WAITING, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RETRY, ADD_RECORD_CHANGED ->
                     HoldKind.ADD.name();
+            case PLAN_ASKED, PLAN_WAITING, PLAN_DECLINED, PLAN_EXPIRED, PLAN_RETRY, PLAN_RECORD_CHANGED ->
+                    HoldKind.PLAN.name();
             default -> null;
         };
     }

@@ -1,5 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanReader;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,7 +38,9 @@ import java.util.Map;
  *   <li>{@code GET /api/approvals/{id}}: where one action is now;</li>
  *   <li>{@code POST /api/approvals/{id}/approve} ({@code {"retyped": "..."}} when the card asks,
  *   {@code {"retypedValues": ["...", ...]}} for each box a held handover's card shows, in its order, and
- *   {@code {"reply": "..."}} on the card of another agent that stopped partway): run it once;</li>
+ *   {@code {"reply": "..."}} on the card of another agent that stopped partway): run it once. On a request's plan,
+ *   {@code {"plan": [{"keep": true, "values": ["...", ...]}, ...]}}, one entry for each step in its order: confirm it
+ *   with what the person filled in;</li>
  *   <li>{@code POST /api/approvals/{id}/reject}: decline it, with the one the person meant instead when its card asked
  *       which one they mean;</li>
  *   <li>{@code POST /api/approvals/{id}/continue}: allow more steps (and run the waiting one);</li>
@@ -106,7 +110,14 @@ public class ApprovalController {
         if (picked != null && !(picked instanceof String)) {
             return badRequest(PICK_NOT_TEXT);
         }
-        return reply(approvals.approve(who.person(), id, retyped, retypedValues, (String) reply, (String) picked, now));
+        // Build order step 114: what the person filled in on a plan's card.
+        Object plan = body != null ? body.get("plan") : null;
+        List<PlanReader.Given> filled = plan == null ? null : filledIn(plan);
+        if (plan != null && filled == null) {
+            return badRequest(PLAN_NOT_TEXT);
+        }
+        return reply(approvals.approve(who.person(), id, retyped, retypedValues, (String) reply, (String) picked, filled,
+                now));
     }
 
     @PostMapping("/{id}/reject")
@@ -204,6 +215,41 @@ public class ApprovalController {
                 return null;
             }
             out.add(s);
+        }
+        return List.copyOf(out);
+    }
+
+    /** The most boxes one step of a plan may have (build order step 114): more than any part of a request has. */
+    static final int MAX_PLAN_BOXES = 12;
+
+    /** Build order step 114: what the person filled in on a plan's card isn't a short list of short text. */
+    static final String PLAN_NOT_TEXT = "What you filled in must be short text, one for each box on the card.";
+
+    /**
+     * Build order step 114: what the person sent for a request's plan: whether they keep each step, and what they typed
+     * in each of its boxes. Null when it isn't a short list of such steps; the service checks it against the plan.
+     */
+    static List<PlanReader.Given> filledIn(Object plan) {
+        if (!(plan instanceof List<?> steps) || steps.isEmpty() || steps.size() > RequestPlan.MOST_STEPS) {
+            return null;
+        }
+        List<PlanReader.Given> out = new java.util.ArrayList<>();
+        for (Object step : steps) {
+            if (!(step instanceof Map<?, ?> one) || !(one.get("keep") instanceof Boolean keep)) {
+                return null;
+            }
+            Object values = one.get("values");
+            if (values != null && !(values instanceof List<?>)) {
+                return null;
+            }
+            List<String> typed = new java.util.ArrayList<>();
+            for (Object v : values instanceof List<?> list ? list : List.of()) {
+                if (!(v instanceof String s) || s.length() > PlanReader.MOST_TYPED || typed.size() >= MAX_PLAN_BOXES) {
+                    return null;
+                }
+                typed.add(s);
+            }
+            out.add(new PlanReader.Given(keep, List.copyOf(typed)));
         }
         return List.copyOf(out);
     }

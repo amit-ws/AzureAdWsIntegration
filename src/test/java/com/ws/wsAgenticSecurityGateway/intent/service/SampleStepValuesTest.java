@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.mode.IntentModeService;
 import com.ws.wsAgenticSecurityGateway.intent.mode.StepMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureInfo;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -75,7 +76,7 @@ class SampleStepValuesTest {
         when(packs.forms(TENANT, DOOR)).thenReturn(forms);
         when(modes.modeFor(TENANT, DOOR)).thenReturn(new StepMode(TENANT, IntentMode.ON, 4L, StepMode.Source.STORED,
                 DOOR));
-        when(views.summary(any())).thenReturn(Map.of("kind", "read"));
+        when(views.summary(any(), eq(PlanState.NOT_ASKED))).thenReturn(Map.of("kind", "read"));
         when(facts.sampleFacts(any(), any(), anyString(), any(), any())).thenReturn(Map.of("intentOn", true));
         when(facts.kindsForDoor(any(), any())).thenReturn(DoorKinds.NONE);
         when(facts.kindsForDoor(TENANT, DOOR)).thenReturn(TestKinds.finance());

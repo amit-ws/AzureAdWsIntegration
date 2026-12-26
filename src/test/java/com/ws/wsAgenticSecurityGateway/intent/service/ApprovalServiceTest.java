@@ -802,6 +802,67 @@ class ApprovalServiceTest {
                 || e.getFormattedMessage().contains("anything"));
     }
 
+    /** A refund held after the assistant read a ticket, on the support pack's kinds: money, and no plain numbers. */
+    private UUID refundHold(Object amount, String currency) {
+        holds.setKinds(com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds.always(TestKinds.support()));
+        service.setKinds(com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds.always(TestKinds.support()));
+        fake.put("alphavantage", "billing_create_refund", new ToolLabel(CapabilityType.TOOL, "billing_create_refund",
+                ToolEffect.WRITE, "payment_id", false, "reason", "amount", null, false, "n"));
+        state.markOutsideContentRead("helpdesk_get_ticket");
+        Map<String, Object> args = new HashMap<>(Map.of("payment_id", "PAY-90314", "reason", "requested_by_customer",
+                "amount", amount));
+        if (currency != null) {
+            args.put("currency", currency);
+        }
+        return hold("billing_create_refund", args, "{\"properties\":{\"payment_id\":{},\"reason\":{},"
+                        + "\"amount\":{},\"currency\":{}}}", facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED),
+                chain("advisor", true), false, AGENT_ID, "intent-confirm-order");
+    }
+
+    @Test
+    @DisplayName("Build order step 114: a flagged refund asks for its amount, by that word, and takes it the way people "
+            + "write money, in the refund's own currency; another amount, another currency or two amounts run nothing")
+    void retypedMoney() {
+        for (String right : List.of("42.50", "42.5", " $42.50 ", "USD 42.50", "42.50 USD")) {
+            rows.clear();
+            UUID id = refundHold(42.5, "USD");
+            assertThat(onlyCard()).containsEntry("retype", Map.of("field", "amount", "what", "amount", "because",
+                    "outside"));
+            org.mockito.Mockito.clearInvocations(orchestrator);
+            refusedAndWaiting(service.approve(person, id.toString(), null, Instant.now()), 422,
+                    "Type the amount to confirm this action.", id);
+            for (String wrong : List.of("42.51", "4250", "42", "EUR 42.50", "42.50 EUR", "42.50 or 50", "-42.50",
+                    "42.5e0", "in full")) {
+                refusedAndWaiting(service.approve(person, id.toString(), wrong, Instant.now()), 422,
+                        "That doesn't match this action's amount. Nothing was run.", id);
+            }
+            runs(ApprovedRun.Outcome.DONE, ok());
+            assertThat(service.approve(person, id.toString(), right, Instant.now()).status()).as(right).isEqualTo(200);
+            assertThat(status(id)).isEqualTo(HoldStatus.DONE);
+            verify(orchestrator, times(1)).runApproved(any(), any(), any());
+        }
+        assertThat(logs.list).noneMatch(e -> e.getFormattedMessage().contains("42.5"));
+    }
+
+    @Test
+    @DisplayName("Build order step 114: a refund in another currency, and one whose amount is sent as text, are typed "
+            + "again in that currency; an amount whose currency can't be read is typed exactly as it is shown")
+    void retypedMoneyInItsOwnCurrency() {
+        UUID euro = refundHold("120.00", "EUR");
+        refusedAndWaiting(service.approve(person, euro.toString(), "USD 120", Instant.now()), 422,
+                "That doesn't match this action's amount. Nothing was run.", euro);
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(service.approve(person, euro.toString(), "120", Instant.now()).status()).isEqualTo(200);
+
+        rows.clear();
+        org.mockito.Mockito.reset(orchestrator);
+        UUID unclear = refundHold(42.5, "the usual");
+        refusedAndWaiting(service.approve(person, unclear.toString(), "USD 42.50", Instant.now()), 422,
+                "That doesn't match this action's amount. Nothing was run.", unclear);
+        runs(ApprovedRun.Outcome.DONE, ok());
+        assertThat(service.approve(person, unclear.toString(), "42.5", Instant.now()).status()).isEqualTo(200);
+    }
+
     // ── Build order step 87: work handed to another agent ──────────────────────────────────────────────────
 
     private static final String REFUND_MESSAGE = "Refund EUR 1,500.00 to account GB82 WEST 1234 5698 7654 32 for "

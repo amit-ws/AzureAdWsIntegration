@@ -35,7 +35,13 @@ public enum PackSection {
      * approves. A kind whose names may be read as values turns a name into a value only through these, never through
      * what the request reader remembers.
      */
-    ALIAS("Aliases", "Names people use for a value, and the value each name means");
+    ALIAS("Aliases", "Names people use for a value, and the value each name means"),
+    /**
+     * The steps a big goal takes (build order step 114): a request that uses one of a plan's phrases and leaves out
+     * something the plan needs runs nothing until the person fills in the plan's card and confirms it. Plans come only
+     * from a pack an admin approved; the assistant never writes one.
+     */
+    PLAN("Plans", "The steps a big goal takes, which the person fills in and confirms before anything runs");
 
     private final String title;
     private final String about;

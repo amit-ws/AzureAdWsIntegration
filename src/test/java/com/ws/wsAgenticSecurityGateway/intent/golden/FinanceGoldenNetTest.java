@@ -1,6 +1,9 @@
 package com.ws.wsAgenticSecurityGateway.intent.golden;
 
 import com.ws.wsAgenticSecurityGateway.common.crypto.TestCrypto;
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanMaker;
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanReader;
+import com.ws.wsAgenticSecurityGateway.intent.pack.TestPlans;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.wording.FinanceWording;
 import com.ws.wsAgenticSecurityGateway.intent.setup.TestLabels;
@@ -97,6 +100,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Set;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -177,6 +181,8 @@ class FinanceGoldenNetTest {
     private static final String MOVERS_WORDS = "show me today's top movers";
     /** Build order step 101: an order of up to an amount of money. */
     private static final String LIMIT_WORDS = "Buy MSFT, up to $100";
+    /** Build order step 114: a big goal, which runs nothing until the person fills in and confirms its plan. */
+    private static final String GOAL_WORDS = "Prepare my board summary";
 
     /** Reads the arguments a call carried to the tool server or an agent. */
     private static final ObjectMapper ARGS = new ObjectMapper();
@@ -259,16 +265,25 @@ class FinanceGoldenNetTest {
      * The person answers the newest card waiting for them, through the gateway's approvals: Decline or Approve an
      * action (Approve types {@code typed} when the card asks for a value again, and {@code typedValues} in the boxes a
      * card shows for each value to type again: build order step 87), Continue or Stop on the "need more lookups?"
-     * question.
+     * question, Confirm on the request's plan with what they fill in on it, or Not now (build order step 114).
      */
-    record Answer(Kind kind, String typed, List<String> typedValues) implements Step {
+    record Answer(Kind kind, String typed, List<String> typedValues, List<PlanReader.Given> filled) implements Step {
 
         Answer(Kind kind, String typed) {
             this(kind, typed, List.of());
         }
 
+        Answer(Kind kind, String typed, List<String> typedValues) {
+            this(kind, typed, typedValues, null);
+        }
+
         enum Kind {
-            DECLINE, APPROVE, CONTINUE, STOP
+            DECLINE, APPROVE, CONTINUE, STOP, CONFIRM, NOT_NOW
+        }
+
+        /** Whether it answers the request's plan. */
+        boolean plan() {
+            return kind == Kind.CONFIRM || kind == Kind.NOT_NOW;
         }
 
         boolean question() {
@@ -324,6 +339,16 @@ class FinanceGoldenNetTest {
 
     private static Answer stop() {
         return new Answer(Answer.Kind.STOP, null);
+    }
+
+    /** Build order step 114: Confirm, filling in each step of the plan in order (null: the step is left out). */
+    private static Answer confirm(String... steps) {
+        return new Answer(Answer.Kind.CONFIRM, null, List.of(), Arrays.stream(steps).map(v -> v == null
+                ? new PlanReader.Given(false, List.of()) : new PlanReader.Given(true, List.of(v))).toList());
+    }
+
+    private static Answer notNow() {
+        return new Answer(Answer.Kind.NOT_NOW, null);
     }
 
     private static Registers registers(String tool, String schema) {
@@ -438,6 +463,13 @@ class FinanceGoldenNetTest {
     private static TaskSpec moversAsked() {
         return TaskFixtures.wide(TaskFixtures.spec(TaskMode.READ, true, List.of(), null, null, false, null,
                 modelCapture()), new TaskSlot("movers", 20, 26));
+    }
+
+    /** Build order step 114: "Prepare my board summary", read as naming nothing, with the finance pack's own plan. */
+    private static TaskSpec boardSummary() {
+        TaskSpec read = TaskFixtures.spec(TaskMode.READ, false, List.of(), null, null, false, null, modelCapture());
+        return read.withPlan(PlanMaker.planFor(TestPlans.of(TestKinds.FINANCE), GOAL_WORDS, read, TestKinds.finance(),
+                10));
     }
 
     private static TaskSpec openCompare() {
@@ -703,6 +735,28 @@ class FinanceGoldenNetTest {
                         amountOrder("advisor", "MSFT", "BUY", 60)),
                 List.of(new Review(ORDER, Map.of("amount", LabelRole.AMOUNT, "currency", LabelRole.PINNED),
                         Map.of("currency", "USD")))));
+        // Build order step 114: a big goal runs nothing until the person fills in its plan and confirms it. Then its
+        // look-ups run with no card, its email still shows its own card, and anything outside it is asked about or
+        // refused. Not now ends the request: nothing of it runs, then or later.
+        s.add(scenario("rule-confirm-plan", "a big goal: its first step asks for the plan and a second waits on it, the "
+                        + "person fills in two companies and who gets the summary, the look-ups run, the email asks and "
+                        + "runs once approved, and an order, a company or a recipient outside the plan doesn't run",
+                GOAL_WORDS, boardSummary(),
+                console(GOAL_WORDS, skill("advisor", "market-data.quote", "Latest price for NVDA", quote("NVDA"))),
+                quote("NVDA"),
+                confirm("AAPL, MSFT", "ana@example.com"),
+                console(GOAL_WORDS,
+                        skill("advisor", "market-data.quote", "Latest price for AAPL and MSFT", quote("AAPL"),
+                                quote("MSFT"), quote("NVDA")),
+                        order("advisor", "AAPL", "BUY", 10),
+                        send("advisor", "kim@other.example"),
+                        send("advisor", "ana@example.com")),
+                approve(null)));
+        s.add(scenario("plan-not-now", "a big goal the person doesn't go ahead with: nothing of it runs, and a later step "
+                + "is refused", GOAL_WORDS, boardSummary(),
+                console(GOAL_WORDS, skill("advisor", "market-data.quote", "Latest price for NVDA", quote("NVDA"))),
+                notNow(),
+                quote("NVDA")));
         return s;
     }
 
@@ -1014,6 +1068,7 @@ class FinanceGoldenNetTest {
             ToolLabelCatalog labels = pack.catalog(capabilities);
             HoldKeys keys = new HoldKeys(crypto, taskStore); // each call keyed with its stored task's key
             RecordingHoldStore store = new RecordingHoldStore(holdRows, crypto, keys, props);
+            taskStore.setPlans(store); // a request's plan reads back with the request (build order step 114)
             HoldService holdService = new HoldService(props, store, keys, registry, labels, audit);
             holdService.setKinds(TestKinds.financeEverywhere());
             IntentFactsService facts = new IntentFactsService(props, taskStore, registry, labels);
@@ -1198,6 +1253,9 @@ class FinanceGoldenNetTest {
                     case APPROVE -> approvals.approve(person, id, a.typed(), a.typedValues(), Instant.now());
                     case CONTINUE -> approvals.continueRequest(person, id, a.typed(), Instant.now());
                     case STOP -> approvals.stop(person, id, Instant.now());
+                    case CONFIRM -> approvals.approve(person, id, null, List.of(), null, null, a.filled(),
+                            Instant.now());
+                    case NOT_NOW -> approvals.decline(person, id, Instant.now());
                 };
             } finally {
                 running.pop();
@@ -1242,13 +1300,14 @@ class FinanceGoldenNetTest {
         private Card waiting(Answer a) {
             for (int i = holds.created.size() - 1; i >= 0; i--) {
                 NewHold h = holds.created.get(i);
-                if ((h.kind() == HoldKind.BUDGET) != a.question()) {
+                if ((h.kind() == HoldKind.BUDGET) != a.question() || (h.kind() == HoldKind.PLAN) != a.plan()) {
                     continue;
                 }
                 // Build order step 69: a value to add is found by its identity in the request; one already answered
                 // is skipped, so each Approve or Decline answers the newest value still waiting.
                 StoredHold stored = (a.question() ? holds.pendingQuestion(h.taskId())
-                        : h.kind() == HoldKind.ADD ? addWaiting(h) : holds.findForCall(h.taskId(), h.callMac()))
+                        : h.kind() == HoldKind.ADD ? addWaiting(h) : h.kind() == HoldKind.PLAN ? planWaiting(h)
+                        : holds.findForCall(h.taskId(), h.callMac()))
                         .orElse(null);
                 if (h.kind() == HoldKind.ADD && stored == null) {
                     continue;
@@ -1266,6 +1325,13 @@ class FinanceGoldenNetTest {
         private Optional<StoredHold> addWaiting(NewHold h) {
             HoldStore.AddAnswer a = holds.addLedger(h.taskId()).answers().get(h.addKey());
             return a != null && a.waitingAt(Instant.now()) ? Optional.of(a.hold()) : Optional.empty();
+        }
+
+        /** The request's one plan card (build order step 114), while it waits for the person. */
+        private Optional<StoredHold> planWaiting(NewHold h) {
+            return holdRows.values().stream().filter(r -> h.taskId().equals(r.getTaskId())
+                            && HoldKind.PLAN.name().equals(r.getKind())).findFirst()
+                    .map(r -> holds.verify(r.getId()).hold()).filter(x -> x.pendingAt(Instant.now()));
         }
 
         /** The chain the call carries: the person (or, on an agent's own sign-in, the agent), then each agent. */
@@ -1410,6 +1476,11 @@ class FinanceGoldenNetTest {
                                 .map(t -> "\"" + t.value() + "\"").toList())));
             }
         }
+        if (spec.plan() != null) {
+            // Build order step 114: what the person confirms and fills in before anything of the request runs.
+            parts.add("waits for its plan \"" + spec.plan().title() + "\": " + String.join(", ", spec.plan().steps()
+                    .stream().map(x -> x.text() + (x.optional() ? " (may be left out)" : "")).toList()));
+        }
         return String.join("; ", parts);
     }
 
@@ -1484,6 +1555,10 @@ class FinanceGoldenNetTest {
             case APPROVE -> done != null ? "approves the waiting action" : "would approve";
             case CONTINUE -> done != null ? "clicks Continue on the waiting question" : "would click Continue";
             case STOP -> done != null ? "clicks Stop on the waiting question" : "would click Stop";
+            case CONFIRM -> (done != null ? "confirms the plan" : "would confirm the plan") + ", filling in "
+                    + String.join(" / ", a.filled().stream().map(f -> f.keep() ? String.join(", ", f.typed())
+                    : "(left out)").toList());
+            case NOT_NOW -> done != null ? "clicks Not now on the plan" : "would click Not now";
         };
         out.append(String.format("%-10s", path)).append("the person ").append(what).append(done == null
                 ? ", but nothing is waiting" : " (" + done.hold().publicName() + ")"
@@ -1874,6 +1949,38 @@ class FinanceGoldenNetTest {
         approvedRun("rule-over-limit", "2", IntentRules.CHANGE_NOT_CONFIRMED);
         denied("rule-over-limit", "3", 1, IntentRules.OVER_LIMIT);
         held("rule-over-limit", "4", 1, IntentRules.CHANGE_NOT_CONFIRMED, HoldCard.CHANGE_NOT_CONFIRMED);
+
+        // Build order step 114: nothing of a big goal runs before its plan is confirmed, on one card; then what the
+        // person filled in is the request: its look-ups run with no card, its email asks on its own card, and what is
+        // outside it doesn't run. After Not now nothing runs, and nothing asks again.
+        Outcome first = on("rule-confirm-plan", "1", 1);
+        assertThat(first.decision()).isEqualTo("REQUIRE_APPROVAL");
+        assertThat(first.decidedBy()).contains(IntentRules.CONFIRM_PLAN);
+        assertThat(first.holdResult()).isEqualTo(HoldOutcome.Result.PLAN_ASKED);
+        assertThat(first.newHolds()).singleElement().satisfies(h -> assertThat(h.card()).isEqualTo(HoldCard.PLAN));
+        assertThat(on("rule-confirm-plan", "2", 1).holdResult()).isEqualTo(HoldOutcome.Result.PLAN_WAITING);
+        assertThat(on("rule-confirm-plan", "2", 1).newHolds()).isEmpty();
+        assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("rule-confirm-plan")
+                && Set.of("1", "1.1", "1.1.1", "2").contains(o.path()))).as("before Confirm").noneMatch(Outcome::sent);
+        assertThat(report.answers().get("rule-confirm-plan on 3").reply().body()).containsEntry("outcome", "confirmed");
+        for (String path : List.of("4", "4.1", "4.1.1", "4.1.2")) {
+            assertThat(on("rule-confirm-plan", path, 1).decision()).as(path).isEqualTo("ALLOW");
+            assertThat(on("rule-confirm-plan", path, 1).sent()).as(path).isTrue();
+        }
+        for (String path : List.of("4.1.3", "4.2", "4.3")) {
+            assertThat(on("rule-confirm-plan", path, 1).decision()).as(path).isNotEqualTo("ALLOW");
+            assertThat(on("rule-confirm-plan", path, 1).sent()).as(path).isFalse();
+        }
+        assertThat(on("rule-confirm-plan", "4.4", 1).holdResult()).isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(on("rule-confirm-plan", "4.4", 1).newHolds()).singleElement()
+                .satisfies(h -> assertThat(h.kind()).isEqualTo(HoldKind.CALL));
+        assertThat(on("rule-confirm-plan", "5", 1).sends()).as("the email, once approved").isEqualTo(1);
+        assertThat(on("plan-not-now", "1", 1).holdResult()).isEqualTo(HoldOutcome.Result.PLAN_ASKED);
+        assertThat(report.answers().get("plan-not-now on 2").reply().body()).containsEntry("outcome", "declined");
+        denied("plan-not-now", "3", 1, IntentRules.NO_VALID_TASK);
+        assertThat(report.dispatches().keySet()).as("nothing runs after Not now")
+                .noneMatch(k -> k.startsWith("plan-not-now on"));
+        assertThat(endOf("plan-not-now")).startsWith("end: request STOPPED (" + TaskStore.STOP_PERSON + ")");
 
         // The person's answers. Approve: the held order runs once, re-checked by the rule that held it, and the same
         // order afterwards is refused; approved after its tool's inputs changed, a rule the card didn't ask asks too,

@@ -111,7 +111,22 @@ public record HoldOutcome(Result result, UUID holdId, boolean waiting, String de
          * service, which a step run after an approval can't use (it runs outside the agent's session): refused with
          * that reason, never shown as a card that can't run.
          */
-        OWN_CREDENTIALS
+        OWN_CREDENTIALS,
+        /**
+         * Build order step 114: the request has a plan the person hasn't confirmed, and this step asked them to: a new
+         * card for the request, which keeps no step.
+         */
+        PLAN_ASKED,
+        /** Build order step 114: the request's plan already waits for the person: the same card. */
+        PLAN_WAITING,
+        /** Build order step 114: the person chose not to go ahead with the request's plan, so none of it runs. */
+        PLAN_DECLINED,
+        /** Build order step 114: nobody confirmed the request's plan in time, or its card was withdrawn. */
+        PLAN_EXPIRED,
+        /** Build order step 114: the plan was confirmed while this step was checked: it can be tried again now. */
+        PLAN_RETRY,
+        /** Build order step 114: the record of the request's plan doesn't check out, so none of the request runs. */
+        PLAN_RECORD_CHANGED
     }
 
     /** Build order step 71: the call's kept answer was handed to the agent finishing the answer; nothing was sent. */

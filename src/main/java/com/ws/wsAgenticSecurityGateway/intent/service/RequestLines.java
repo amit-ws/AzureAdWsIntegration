@@ -29,6 +29,8 @@ public final class RequestLines {
 
     private static final Pattern CODE = Pattern.compile("[A-Z0-9][A-Z0-9.-]{0,9}");
     private static final Pattern WHOLE = Pattern.compile("[1-9][0-9]{0,8}");
+    /** A plan's name, as a config pack gives it: up to 80 characters on one line (build order step 114). */
+    private static final Pattern PLAN_NAME = Pattern.compile("[^\\p{C}]{1,80}");
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private RequestLines() {
@@ -56,6 +58,12 @@ public final class RequestLines {
         boolean change = TaskSummary.CHANGE.equals(kind);
         if (!change && !TaskSummary.READ.equals(kind)) {
             return null;
+        }
+        // Build order step 114: nothing of a request with a plan runs until the person confirms it, so the line is the
+        // plan's name; once they have, it is the request as they confirmed it, and its summary names no plan.
+        String plan = planName(p.get(TaskSummary.PLAN));
+        if (plan != null) {
+            return plan + ", with a plan to confirm first";
         }
         Wording w = words != null ? words : Wording.NEUTRAL;
         List<String> codes = new ArrayList<>();
@@ -127,10 +135,17 @@ public final class RequestLines {
         return out;
     }
 
+    /** The name of the plan a summary's request waits on (build order step 114); null for none, or for another shape. */
+    public static String planName(JsonNode v) {
+        return v != null && v.isTextual() && !v.asText().isBlank() && PLAN_NAME.matcher(v.asText()).matches()
+                ? v.asText() : null;
+    }
+
     /**
      * What a request that couldn't be read may do (build order step 54), for the request box's note on it, in the
      * door's words: read only, within the room an open request has. Null unless the summary is one the gateway words
-     * today and the request fell back to the safe defaults.
+     * today and the request fell back to the safe defaults, and null while a plan the person hasn't confirmed stands
+     * for the request (build order step 114): then nothing of it runs.
      */
     public static String safeDefaults(Map<String, ?> summary, Wording words) {
         if (summary == null) {
@@ -138,7 +153,8 @@ public final class RequestLines {
         }
         JsonNode p = JSON.valueToTree(summary);
         String kind = text(p.get(TaskSummary.KIND));
-        if (!TaskSummary.READ.equals(kind) && !TaskSummary.CHANGE.equals(kind) || !isTrue(p.get(TaskSummary.FALLBACK))) {
+        if (!TaskSummary.READ.equals(kind) && !TaskSummary.CHANGE.equals(kind) || !isTrue(p.get(TaskSummary.FALLBACK))
+                || planName(p.get(TaskSummary.PLAN)) != null) {
             return null;
         }
         Wording w = words != null ? words : Wording.NEUTRAL;

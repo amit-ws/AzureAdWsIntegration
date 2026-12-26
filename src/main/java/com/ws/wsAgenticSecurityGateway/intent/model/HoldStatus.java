@@ -9,10 +9,14 @@ public enum HoldStatus {
     /**
      * A value the person added to the request (build order step 69, ADD holds only): it counts as named for the
      * request's reads from now on. A waiting call the row carries runs once every value it needs is added (then
-     * EXECUTING); until then, or when one of them isn't added, it stays here.
+     * EXECUTING); until then, or when one of them isn't added, it stays here. Since build order step 114 also a plan
+     * the person confirmed (PLAN holds), until the first step goes on with it (then DONE).
      */
     APPROVED,
-    /** Ran, or (for a "continue?" with no call) the person continued. */
+    /**
+     * Ran, or (for a "continue?" with no call) the person continued, or (for a plan) the request went on with what
+     * they confirmed.
+     */
     DONE,
     /**
      * Approved, but it didn't go through: not sent (no delegation token, the server not connected), or the service
@@ -35,7 +39,7 @@ public enum HoldStatus {
 
     /**
      * Whether an ADD hold in this status means the person added its value (build order step 69): approved, and
-     * whatever its waiting call did since.
+     * whatever its waiting call did since. For a PLAN hold, that they confirmed the plan (build order step 114).
      */
     public boolean isAdded() {
         return this == APPROVED || this == EXECUTING || isRunResult();

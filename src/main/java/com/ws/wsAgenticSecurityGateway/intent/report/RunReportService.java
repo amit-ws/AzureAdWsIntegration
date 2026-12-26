@@ -15,6 +15,7 @@ import com.ws.wsAgenticSecurityGateway.intent.binding.Bindings;
 import com.ws.wsAgenticSecurityGateway.intent.service.GrantChain;
 import com.ws.wsAgenticSecurityGateway.intent.service.GrantChainStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.TaskStore;
+import com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.audit.constants.AuditModule;
 import com.ws.wsAgenticSecurityGateway.audit.entity.GatewayAuditLog;
@@ -172,6 +173,24 @@ public class RunReportService {
         this.doors = doors;
     }
 
+    /** Build order step 114: where a request's plan is read from; absent in tests that don't need it. */
+    private volatile TaskViewService views;
+
+    @Autowired(required = false)
+    void setTaskViews(TaskViewService views) {
+        this.views = views;
+    }
+
+    /**
+     * Build order step 114: the plan of the request a run uses: its own, or the one its turn goes on with, for the steps
+     * the person confirmed run in that turn. Null for a request with no plan, or one no step asked for.
+     */
+    private TaskViewService.PlanSeen planSeen(IntentRunEntity run, String tenant) {
+        TaskViewService v = views;
+        return v == null ? null
+                : v.planSeen(tenant, run.getTaskId() != null ? run.getTaskId() : run.getFinishTaskId());
+    }
+
     /** The name of a run's door: an active or removed door of the tenant; null for an app that was never a door. */
     private String doorName(IntentRunEntity run) {
         DoorRegistry d = doors;
@@ -272,8 +291,11 @@ public class RunReportService {
                 }
                 counts.put(UUID.fromString(String.valueOf(row[0])), c);
             }
+            // Build order step 114: a turn that goes on with an earlier request is listed by that request's line.
+            Set<UUID> read = new LinkedHashSet<>(ids);
+            shown.stream().map(IntentRunEntity::getFinishesRunId).filter(id -> id != null).forEach(read::add);
             for (GatewayAuditLog r : gatewayRows.findByWsTenantNameAndEventTypeAndRunIdIn(tenant,
-                    AuditEventType.INTENT_TASK_CREATED, ids)) {
+                    AuditEventType.INTENT_TASK_CREATED, List.copyOf(read))) {
                 requests.putIfAbsent(r.getRunId(), r.getRequestPayload());
             }
             // Step 23: what stopped each run's request, from its stop record (the first, if there were more).
@@ -285,7 +307,8 @@ public class RunReportService {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (IntentRunEntity run : shown) {
             Map<String, Object> m = runHeader(run, null);
-            m.put("request", requestView(run, requests.get(run.getId())));
+            m.put("request", requestView(run, requests.get(run.getId()), run.getFinishTaskId() == null ? null
+                    : goesOnWith(run, requests.get(run.getFinishesRunId()), planSeen(run, tenant))));
             GatewayAuditLog stop = stops.get(run.getId());
             m.put("stop", stop != null ? RunTexts.stop(stop.getRequestPayload()) : null);
             long[] c = counts.getOrDefault(run.getId(), new long[6]);
@@ -413,13 +436,15 @@ public class RunReportService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("format", FORMAT);
         Map<String, Object> header = runHeader(run, lastStep);
-        header.put("finishes", finishes(run, tenant));
-        header.put("finishedIn", finishedIn(run, tenant));
+        TaskViewService.PlanSeen plan = planSeen(run, tenant); // build order step 114
+        header.put("finishes", finishes(run, tenant, plan));
+        header.put("finishedIn", finishedIn(run, tenant, plan));
         header.put("endedEarlier", endedByThis(run, tenant));
         out.put("run", header);
         String state = RunTexts.stateOfRun(run.getModeAtStart());
         out.put("heading", "off".equals(state) ? RunTexts.OFF_HEADING : null);
-        Map<String, Object> requestSection = requestView(run, request);
+        Map<String, Object> requestSection = requestView(run, request, run.getFinishTaskId() == null ? null
+                : goesOnWith(run, recordedRequest(run.getFinishesRunId(), tenant), plan));
         Optional<IntentTaskRepository.SealView> sealed = sealedRequest(run, tenant);
         requestSection.put("seal", sealed.map(row -> sealOf(row, tenant)).orElse(null));
         // Build order step 74: what of the person's message they typed, from the same stored request.
@@ -466,7 +491,8 @@ public class RunReportService {
         out.put("counts", totals);
         List<Map<String, Object>> grants = grants(byRun);
         out.put("grants", grants); // values the person added, or chose not to (build order step 69)
-        out.put("grantRecord", grantRecord(run.getTaskId(), byRun, grants)); // build order step 70
+        out.put("grantRecord", grantRecord(run.getTaskId(), byRun, grants, plan != null ? plan.card() : null)); // step 70
+        out.put("plan", plan != null ? plan.shown() : null); // build order step 114
         out.put("bindings", bindingTrail(tenant, run.getTaskId())); // build order step 97
         // Build order step 101: the money of the request the run uses: its own, or the one its turn finishes (step 71).
         out.put("money", moneyTrail(tenant, run.getTaskId() != null ? run.getTaskId() : run.getFinishTaskId()));
@@ -560,30 +586,87 @@ public class RunReportService {
         }
     }
 
+    /** Build order step 114: how a later turn goes on with a request: it carries out its plan, or finishes its answer. */
+    static final String BY_PLAN = "plan";
+    static final String BY_ANSWER = "answer";
+
     /**
-     * Build order step 71: the earlier run whose answer this run's turn finished ("Finish the answer"), with a line
-     * saying so; null for a run that finishes none.
+     * Build order step 71: the earlier run whose answer this run's turn finished ("Finish the answer"), or whose request
+     * it went on with once the person confirmed its plan (build order step 114), with a line saying so; null for a run
+     * that goes on with none.
      */
-    private Map<String, Object> finishes(IntentRunEntity run, String tenant) {
+    private Map<String, Object> finishes(IntentRunEntity run, String tenant, TaskViewService.PlanSeen plan) {
         if (run.getFinishTaskId() == null) {
             return null;
         }
+        UUID earlier = run.getFinishesRunId();
+        boolean carriesOut = confirmed(plan) && firstToGoOn(run, tenant);
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("runId", run.getFinishesRunId() != null ? run.getFinishesRunId().toString() : null);
-        m.put("text", run.getFinishesRunId() != null ? RunTexts.FINISHES : RunTexts.FINISHES_UNKNOWN_RUN);
+        m.put("runId", earlier != null ? earlier.toString() : null);
+        m.put("kind", carriesOut ? BY_PLAN : BY_ANSWER);
+        m.put("text", carriesOut ? earlier != null ? RunTexts.GOES_ON : RunTexts.GOES_ON_UNKNOWN_RUN
+                : earlier != null ? RunTexts.FINISHES : RunTexts.FINISHES_UNKNOWN_RUN);
         return m;
     }
 
+    private static boolean confirmed(TaskViewService.PlanSeen plan) {
+        return plan != null && "confirmed".equals(plan.shown().get("at"));
+    }
+
     /**
-     * Build order step 71: the later runs whose turns finished this run's answer, oldest first, each with when it
-     * started. Empty when none did, or when they can't be read.
+     * Build order step 114: whether this run is the first that went on with its request. With a plan the person
+     * confirmed, that is the one that carries the plan out, as nothing of the request could run before it. True when it
+     * can't be told.
      */
-    private List<Map<String, Object>> finishedIn(IntentRunEntity run, String tenant) {
+    private boolean firstToGoOn(IntentRunEntity run, String tenant) {
+        if (run.getFinishesRunId() == null) {
+            return true;
+        }
+        try {
+            List<IntentRunEntity> later = runs.findFinishing(tenant, run.getFinishesRunId());
+            return later.isEmpty() || later.get(0).getId().equals(run.getId());
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
+     * Build order step 114: what a run whose turn goes on with an earlier request says in place of its own: that request
+     * in one line, as the person confirmed its plan or, with none, as it was read.
+     */
+    private String goesOnWith(IntentRunEntity run, JsonNode earlier, TaskViewService.PlanSeen plan) {
+        if (confirmed(plan) && plan.shown().get("line") instanceof String line) {
+            return RunTexts.goesOnWith(line);
+        }
+        ObjectNode summary = safeSummary(earlier);
+        return RunTexts.goesOnWith(summary != null ? RequestLines.of(summary, lineWords(run)) : null);
+    }
+
+    /** What was recorded of a run's request when it was read; null when nothing was, or it can't be read now. */
+    private JsonNode recordedRequest(UUID runId, String tenant) {
+        if (runId == null) {
+            return null;
+        }
+        try {
+            return gatewayRows.findByWsTenantNameAndEventTypeAndRunIdIn(tenant, AuditEventType.INTENT_TASK_CREATED,
+                    List.of(runId)).stream().map(GatewayAuditLog::getRequestPayload).filter(p -> p != null).findFirst()
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            return null; // the report still shows the run, and says it goes on with an earlier request
+        }
+    }
+
+    /**
+     * Build order step 71: the later runs whose turns finished this run's answer, or carried out its request's plan
+     * (build order step 114), oldest first, each with when it started. Empty when none did, or when they can't be read.
+     */
+    private List<Map<String, Object>> finishedIn(IntentRunEntity run, String tenant, TaskViewService.PlanSeen plan) {
         List<Map<String, Object>> out = new ArrayList<>();
         try {
             for (IntentRunEntity r : runs.findFinishing(tenant, run.getId())) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("runId", r.getId().toString());
+                m.put("kind", confirmed(plan) && out.isEmpty() ? BY_PLAN : BY_ANSWER);
                 m.put("startedAt", r.getStartedAt().toInstant(ZoneOffset.UTC).toString());
                 out.add(m);
             }
@@ -612,8 +695,9 @@ public class RunReportService {
     }
 
     /** The request as the gateway read it: the safe summary recorded when it was read, the request in one line in the
-     *  words of the door it came through (build order step 54), its step allowance, or, when it wasn't read, why. */
-    private Map<String, Object> requestView(IntentRunEntity run, JsonNode recorded) {
+     *  words of the door it came through (build order step 54), its step allowance, or, when it wasn't read, why: its
+     *  turn goes on with an earlier request (build order step 114), or it had none. */
+    private Map<String, Object> requestView(IntentRunEntity run, JsonNode recorded, String goesOn) {
         ObjectNode summary = safeSummary(recorded);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("read", summary != null);
@@ -621,7 +705,8 @@ public class RunReportService {
         m.put("line", summary != null ? RequestLines.of(summary, lineWords(run)) : null);
         m.put("allowance", RunTexts.allowance(recorded));
         m.put("text", summary != null ? null
-                : "off".equals(RunTexts.stateOfRun(run.getModeAtStart())) ? RunTexts.NOT_READ_OFF : RunTexts.NOT_READ);
+                : "off".equals(RunTexts.stateOfRun(run.getModeAtStart())) ? RunTexts.NOT_READ_OFF
+                : goesOn != null ? goesOn : RunTexts.NOT_READ);
         return m;
     }
 
@@ -923,14 +1008,20 @@ public class RunReportService {
     /** A copy of the recorded summary holding only short single-token values (numbers, true or false, codes, times),
      *  lists of them and one level of such fields (a list among them only for the values the request leaves out): the
      *  summary never holds the person's words, and a value shaped like words could never reach a report even if one
-     *  were recorded. The task's own id stays out. */
+     *  were recorded. The one exception is the name of the plan a request waits on, which comes from the config pack
+     *  (build order step 114). The task's own id stays out. */
     static ObjectNode safeSummary(JsonNode recorded) {
         if (recorded == null || !recorded.isObject() || recorded.size() > SUMMARY_FIELDS) {
             return null;
         }
         ObjectNode out = JsonNodeFactory.instance.objectNode();
         recorded.fields().forEachRemaining(f -> {
-            if (!"taskId".equals(f.getKey()) && SUMMARY_KEY.matcher(f.getKey()).matches()) {
+            if ("plan".equals(f.getKey())) { // build order step 114: a plan's name, the one piece that is words
+                String name = RequestLines.planName(f.getValue());
+                if (name != null) {
+                    out.put(f.getKey(), name);
+                }
+            } else if (!"taskId".equals(f.getKey()) && SUMMARY_KEY.matcher(f.getKey()).matches()) {
                 JsonNode v = SUMMARY_ROWS.contains(f.getKey()) ? summaryRows(f.getValue())
                         : summaryValue(f.getValue(), true, SUMMARY_LISTED.contains(f.getKey()));
                 if (v != null) {
@@ -1346,6 +1437,15 @@ public class RunReportService {
      * its record checks out (nothing to show).
      */
     Map<String, Object> grantRecord(UUID taskId, List<GatewayAuditLog> byRun, List<Map<String, Object>> grants) {
+        return grantRecord(taskId, byRun, grants, null);
+    }
+
+    /**
+     * As above. The request's plan (build order step 114) is answered in the same record: it is checked with it, and
+     * never counted as a value ({@code planCard} is its card, when it has one).
+     */
+    Map<String, Object> grantRecord(UUID taskId, List<GatewayAuditLog> byRun, List<Map<String, Object>> grants,
+                                    UUID planCard) {
         GrantChainStore chains = grantChains;
         if (chains == null || taskId == null) {
             return null;
@@ -1362,21 +1462,36 @@ public class RunReportService {
         if (!c.intact() || !holdsRecordedAnswers(c, taskId, byRun)) {
             return grantRecord("changed", 0, 0, RunTexts.GRANT_RECORD_CHANGED);
         }
-        if (c.count() == 0 && grants.isEmpty()) {
+        List<GrantChain.Answer> values = c.answers().entrySet().stream().filter(e -> !e.getKey().equals(planCard)
+                && !answersPlan(e.getKey(), taskId, byRun)).map(Map.Entry::getValue).toList();
+        if (values.isEmpty() && grants.isEmpty()) {
             return null;
         }
-        int added = c.count(GrantChain.Answer.ADDED);
-        int notAdded = c.count(GrantChain.Answer.NOT_ADDED);
+        int added = Math.toIntExact(values.stream().filter(a -> a == GrantChain.Answer.ADDED).count());
+        int notAdded = values.size() - added;
         return grantRecord("intact", added, notAdded, String.format(java.util.Locale.ROOT,
                 RunTexts.GRANT_RECORD_INTACT, added, notAdded));
     }
 
-    /** Whether every answer about a value to add of the request that this run recorded is in its chain, as recorded. */
+    /** Whether this run recorded the answer to this card as one about the request's plan (build order step 114). */
+    private static boolean answersPlan(UUID card, UUID taskId, List<GatewayAuditLog> byRun) {
+        return byRun.stream().filter(r -> r.getEventType() == AuditEventType.INTENT_HOLD_ANSWERED)
+                .map(GatewayAuditLog::getRequestPayload).anyMatch(p -> p != null && p.isObject()
+                        && HoldKind.PLAN.name().equals(p.path("kind").asText(""))
+                        && taskId.toString().equals(p.path("taskId").asText(""))
+                        && card.toString().equals(p.path("holdId").asText("")));
+    }
+
+    /**
+     * Whether every answer about a value to add of the request, or about its plan (build order step 114), that this run
+     * recorded is in its chain, as recorded.
+     */
     private static boolean holdsRecordedAnswers(GrantChain.Check c, UUID taskId, List<GatewayAuditLog> byRun) {
         for (GatewayAuditLog r : byRun) {
             JsonNode p = r.getRequestPayload();
             if (r.getEventType() != AuditEventType.INTENT_HOLD_ANSWERED || p == null || !p.isObject()
                     || !HoldKind.ADD.name().equals(p.path("kind").asText(""))
+                    && !HoldKind.PLAN.name().equals(p.path("kind").asText(""))
                     || !taskId.toString().equals(p.path("taskId").asText(""))) {
                 continue;
             }

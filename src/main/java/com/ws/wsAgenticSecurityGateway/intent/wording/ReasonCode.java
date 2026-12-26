@@ -58,6 +58,11 @@ public enum ReasonCode {
     TASK_STOPPED(Group.REQUEST, "the task was stopped"),
     /** The request was revoked. */
     TASK_REVOKED(Group.REQUEST, "the task was revoked"),
+    /**
+     * Build order step 114: a step the person approved, in a request whose record of the plan they confirmed no longer
+     * checks out.
+     */
+    PLAN_CHANGED(Group.REQUEST, "the record of the plan you confirmed for this request couldn't be verified"),
     /** The request belongs to someone else. */
     TASK_OTHER_OWNER(Group.REQUEST, "the task belongs to someone else"),
     /** The request belongs to another tenant. */
@@ -336,6 +341,9 @@ public enum ReasonCode {
      */
     ADD_WIDE(Group.ASK, "your request doesn't ask for {what}, so you're asked whether to add it"),
 
+    /** Build order step 114: a step of a request with a plan the person hasn't confirmed. */
+    PLAN_TO_CONFIRM(Group.ASK, "your request needs a plan you confirm before anything runs"),
+
     // ── The person's step list ──────────────────────────────────────────────────────────────────────────────
 
     /** The person's words were passed on by something other than the app they typed in. */
@@ -449,6 +457,19 @@ public enum ReasonCode {
      */
     ADD_RECORD_CHANGED(Group.HOLD, "the record of the values you added or chose not to add for this request couldn't "
             + "be verified, so no value your request doesn't name can be used"),
+    /** Build order step 114: the step that asked the person to confirm the request's plan. */
+    PLAN_ASKED(Group.HOLD, "your request needs a plan you confirm first; nothing runs until you do"),
+    /** Build order step 114: a step of a request whose plan already waits for the person. */
+    PLAN_WAITING(Group.HOLD, "your request needs a plan you confirm first; nothing runs until you do"),
+    /** Build order step 114: a step of a request whose plan the person chose not to go ahead with. */
+    PLAN_DECLINED_EARLIER(Group.HOLD, "you chose not to go ahead with the plan for this request"),
+    /** Build order step 114: a step of a request whose plan nobody confirmed in time. */
+    PLAN_EXPIRED_EARLIER(Group.HOLD, "the plan for this request wasn't confirmed in time"),
+    /** Build order step 114: a step whose request's plan was confirmed while it was checked. */
+    PLAN_RETRY(Group.HOLD, "you confirmed the plan while this step was being checked; it can be tried again"),
+    /** Build order step 114: a step of a request whose record of its plan doesn't check out. */
+    PLAN_RECORD_CHANGED(Group.HOLD, "the record of the plan for this request couldn't be verified, so none of its "
+            + "steps can run"),
 
     /** The person was blocked (a door refused the call; build order step 48). */
     DOOR_PERSON_BLOCKED(Group.DOOR, "your account was blocked by an administrator"),

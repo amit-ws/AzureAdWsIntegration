@@ -230,7 +230,7 @@ public class MyRequestsService {
         int waiting = 0;
         if (readOn) {
             TaskEnvelope env = t.envelope();
-            Map<String, Object> request = view.summary(env);
+            Map<String, Object> request = view.summary(t);
             status = TaskViewService.statusOf(t, now);
             cause = TaskViewService.causeOf(t, status);
             request.put("status", status);

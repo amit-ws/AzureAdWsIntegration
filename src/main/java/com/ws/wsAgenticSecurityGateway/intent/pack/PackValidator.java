@@ -226,6 +226,7 @@ public final class PackValidator {
         kinds(p, out);
         aliases(p, out);
         examples(p, out);
+        plans(p, out);
         return out;
     }
 
@@ -599,6 +600,42 @@ public final class PackValidator {
     private static String kindName(Pack p, String key) {
         PackFile.Item k = p.kindsByKey.get(key);
         return k != null ? q(k) : "\"" + key + "\"";
+    }
+
+    // ── Plans (build order step 114) ───────────────────────────────────────
+
+    /** Two plans can't be asked for with the same words: the gateway couldn't tell which one a request means. */
+    private static void plans(Pack p, List<Finding> out) {
+        Map<String, PackFile.Item> named = new LinkedHashMap<>();
+        for (PackFile.Item i : p.all) {
+            if (i.section() != PackSection.PLAN) {
+                continue;
+            }
+            for (String w : words(i.body().get("words"))) {
+                PackFile.Item had = named.putIfAbsent(DoorPlans.plain(w), i);
+                if (had != null && had != i) {
+                    refuse(out, WORD_TWICE, "The words \"" + w + "\" ask for both " + q(had) + " and " + q(i)
+                            + ", so the gateway couldn't tell which plan a request asks for.", had, i);
+                }
+            }
+        }
+    }
+
+    /**
+     * The request forms a plan's steps use, in step order (build order step 114): a plan is offered only while every
+     * one of them is in force. Empty for anything but a plan.
+     */
+    static List<PackFile.Item> formsNamed(List<PackFile.Item> items, PackFile.Item item) {
+        if (item.section() != PackSection.PLAN) {
+            return List.of();
+        }
+        List<PackFile.Item> out = new ArrayList<>();
+        for (JsonNode s : item.body().path("steps")) {
+            String form = text(s, "form");
+            items.stream().filter(i -> i.section() == PackSection.FORM && i.key().equals(form)).findFirst()
+                    .ifPresent(out::add);
+        }
+        return out;
     }
 
     // ── Actions: their fields and words ─────────────────────────────────────────────────────────────────

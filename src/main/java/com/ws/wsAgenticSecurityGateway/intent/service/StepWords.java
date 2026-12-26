@@ -271,6 +271,13 @@ public final class StepWords {
             case ADD_LIMIT -> notRun(words.reason(ReasonCode.ADD_LIMIT_REACHED), null);
             case ADD_RETRY -> notRun(words.reason(ReasonCode.ADD_RETRY), null);
             case ADD_RECORD_CHANGED -> notRun(words.reason(ReasonCode.ADD_RECORD_CHANGED), null);
+            // A plan to confirm (build order step 114) keeps no step: the request goes on once the person confirms it.
+            case PLAN_ASKED -> notRun(words.reason(ReasonCode.PLAN_ASKED), id);
+            case PLAN_WAITING -> notRun(words.reason(ReasonCode.PLAN_WAITING), id);
+            case PLAN_DECLINED -> notRun(words.reason(ReasonCode.PLAN_DECLINED_EARLIER), id);
+            case PLAN_EXPIRED -> notRun(words.reason(ReasonCode.PLAN_EXPIRED_EARLIER), id);
+            case PLAN_RETRY -> notRun(words.reason(ReasonCode.PLAN_RETRY), id);
+            case PLAN_RECORD_CHANGED -> notRun(words.reason(ReasonCode.PLAN_RECORD_CHANGED), null);
         };
     }
 

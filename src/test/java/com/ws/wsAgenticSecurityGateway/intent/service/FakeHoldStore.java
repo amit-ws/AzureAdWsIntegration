@@ -6,6 +6,9 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.NewHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanAnswer;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
 
 import java.time.Instant;
@@ -202,7 +205,7 @@ public class FakeHoldStore extends HoldStore {
 
     @Override
     public Optional<String> addValueJson(HoldCheck check) {
-        return check == null || check.hold() == null ? Optional.empty()
+        return check == null || check.hold() == null || check.hold().kind() != HoldKind.ADD ? Optional.empty()
                 : Optional.ofNullable(addValues.get(check.hold().id()));
     }
 
@@ -238,14 +241,84 @@ public class FakeHoldStore extends HoldStore {
     @Override
     public synchronized boolean markNotAdded(HoldCheck check, String reason, Instant now) {
         StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
-        if (r != null && r.kind() != HoldKind.ADD) {
-            throw new IllegalArgumentException("Only a value to add is left out");
+        if (r != null && r.kind() != HoldKind.ADD && r.kind() != HoldKind.PLAN) {
+            throw new IllegalArgumentException("Only a value to add or a plan is left out");
         }
         boolean moved = move(check, HoldStatus.REJECTED, now);
         if (moved && !changedChains.contains(r.taskId())) {
             answerOrder.add(r.id());
         }
         return moved;
+    }
+
+    // ── A request's plan (build order step 114): the real store's rules, without the sealing ─────────────
+
+    /** What the person confirmed on each plan card, as the real store keeps it encrypted. */
+    public final Map<UUID, PlanAnswer> planAnswers = new ConcurrentHashMap<>();
+
+    @Override
+    public String planKey(UUID taskId) {
+        return CanonicalJson.s256("the plan of " + taskId);
+    }
+
+    @Override
+    public PlanState planState(UUID taskId, RequestPlan plan, Instant now) {
+        if (failFind != null) {
+            throw failFind;
+        }
+        if (taskId == null || plan == null) {
+            return PlanState.NONE;
+        }
+        StoredHold h = rows.values().stream().filter(r -> r.kind() == HoldKind.PLAN && r.taskId().equals(taskId))
+                .findFirst().orElse(null);
+        if (h == null) {
+            return PlanState.NOT_ASKED;
+        }
+        if (edited.contains(h.id())) {
+            return new PlanState(PlanState.At.CHANGED, h.id(), null, null, false);
+        }
+        return switch (h.status()) {
+            case PENDING -> new PlanState(h.pendingAt(now) ? PlanState.At.WAITING : PlanState.At.ENDED, h.id(),
+                    h.expiresAt(), null, false);
+            case REJECTED -> new PlanState(PlanState.At.DECLINED, h.id(), h.expiresAt(), null, false);
+            case EXPIRED, CANCELLED -> new PlanState(PlanState.At.ENDED, h.id(), h.expiresAt(), null, false);
+            default -> planAnswers.get(h.id()) == null || changedChains.contains(taskId)
+                    ? new PlanState(PlanState.At.CHANGED, h.id(), h.expiresAt(), null, false)
+                    : new PlanState(PlanState.At.CONFIRMED, h.id(), h.expiresAt(), planAnswers.get(h.id()),
+                    h.status() == HoldStatus.DONE);
+        };
+    }
+
+    /** Like the real update: only a waiting plan before its expiry, to APPROVED, with the person's answer. */
+    @Override
+    public synchronized boolean confirmPlan(HoldCheck check, PlanAnswer answer, String reason, Instant now) {
+        StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
+        if (r == null || r.kind() != HoldKind.PLAN || answer == null) {
+            throw new IllegalArgumentException("Only a plan is confirmed, with an answer of ordinary size");
+        }
+        if (changedChains.contains(r.taskId())) {
+            throw new GrantChainStore.Changed(r.taskId());
+        }
+        boolean moved = move(check, HoldStatus.APPROVED, now);
+        if (moved) {
+            planAnswers.put(r.id(), answer);
+            answerOrder.add(r.id());
+        }
+        return moved;
+    }
+
+    /** Like the real update: only a confirmed plan, to DONE. */
+    @Override
+    public synchronized boolean goOnWithPlan(UUID id, String reason, Instant now) {
+        if (failChange != null) {
+            throw failChange;
+        }
+        StoredHold r = id == null ? null : rows.get(id);
+        if (r == null || r.kind() != HoldKind.PLAN || r.status() != HoldStatus.APPROVED) {
+            return false;
+        }
+        rows.put(id, with(r, HoldStatus.DONE, r.expiresAt()));
+        return true;
     }
 
     /** Like the real update: only an added value that keeps a waiting call, before its expiry, to EXECUTING. */
@@ -363,8 +436,8 @@ public class FakeHoldStore extends HoldStore {
     @Override
     public synchronized boolean startExecuting(HoldCheck check, String reason, Instant now) {
         StoredHold r = check != null && check.hold() != null ? rows.get(check.hold().id()) : null;
-        if (r != null && r.kind() == HoldKind.ADD) {
-            return false; // a value to add runs its waiting call only once added (build order step 69)
+        if (r != null && (r.kind() == HoldKind.ADD || r.kind() == HoldKind.PLAN)) {
+            return false; // a value to add runs its waiting call only once added (step 69); a plan keeps none (step 114)
         }
         return move(check, HoldStatus.EXECUTING, now);
     }

@@ -33,6 +33,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentReservation;
 import com.ws.wsAgenticSecurityGateway.intent.model.LabelRole;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
 import com.ws.wsAgenticSecurityGateway.intent.model.PreviewFacts;
 import com.ws.wsAgenticSecurityGateway.intent.model.SealOutcome;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -637,9 +638,9 @@ public class IntentFactsService {
             return switch (held.result()) {
                 case ALREADY_HANDLED, DECLINED, EXPIRED, CANCELLED, NOT_HOLDABLE, CAP_REACHED, HOLD_LIMIT, TOO_LARGE,
                      DENY_FACT, ADD_DECLINED, ADD_EXPIRED, ADD_LIMIT, ADD_RECORD_CHANGED, APPROVED_CHANGE_MADE,
-                     APPROVED_RUN_NO_ASK, OWN_CREDENTIALS -> true;
+                     APPROVED_RUN_NO_ASK, OWN_CREDENTIALS, PLAN_DECLINED, PLAN_EXPIRED, PLAN_RECORD_CHANGED -> true;
                 case OFF, HELD, SAME, BUDGET_ASKED, BUDGET_WAITING, NOT_HELD, NO_TASK, NOT_CHECKED, ADD_ASKED,
-                     ADD_WAITING, ADD_RETRY, SERVED -> false;
+                     ADD_WAITING, ADD_RETRY, SERVED, PLAN_ASKED, PLAN_WAITING, PLAN_RETRY -> false;
             };
         }
         return "DENY".equalsIgnoreCase(hop.policyDecision()) && !"EVAL_ERROR".equals(hop.decidedBy());
@@ -895,18 +896,14 @@ public class IntentFactsService {
             keptWindow(ref.id(), tenant, checkedAt).ifPresent(w -> state.keepUntil(w.until()
                     .plus(properties.getApprovalTtl()).plusSeconds(StsService.TOKEN_SECONDS)));
         }
-        // The person's answers about values to add (build order step 69): read only if this step reads a value the
-        // request doesn't name, and shared with a label in preview. A Watch only step also counts the values earlier
-        // Watch only steps would have asked about, as On would have asked the person.
-        HoldService hs = holdService;
-        AddAnswers given = hs != null
-                ? hs.answersFor(ref.id(), state, hop.stepMode().mode() == IntentMode.WATCH) : null;
-        AddAnswers answers = given != null ? given : AddAnswers.NONE;
-        Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
-                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom(), card,
-                state.outsideContentRead());
+        PlanState plan = check.task().plan();
+        if (plan.at() != PlanState.At.NONE) {
+            // Build order step 114: a request with a plan lasts as long as its card may wait, and then as long as what
+            // the person confirmed does, with the margin a request's own cards get.
+            state.keepUntil(Instant.ofEpochSecond(envelope.exp()).plus(properties.getApprovalTtl())
+                    .plusSeconds(StsService.TOKEN_SECONDS));
+        }
 
-        // Reserve: the repeat count and one step. Given back if anything fails.
         if (hop.stepMode().mode().enforces() && state.firstEnforcedUse()) {
             taskStore.markEnforced(ref.id()); // a request captured in Watch only is shown from its first On step (M0b)
         }
@@ -927,6 +924,34 @@ public class IntentFactsService {
             return invalid(hop, TaskCheck.Result.AGENT_MOVED_ON.name(), statusReason(TaskCheck.Result.AGENT_MOVED_ON),
                     ref.id());
         }
+        HoldService hs = holdService;
+        if (plan.open()) {
+            if (executingApproval || replay) {
+                // Every card of such a request was made after the person confirmed its plan, so the plan's record was
+                // changed since: what they approved can't be checked against it any more.
+                return invalid(hop, TaskCheck.Result.EDITED.name(), words.reason(ReasonCode.PLAN_CHANGED), ref.id());
+            }
+            // In Watch only the step still goes ahead, so what it brings in is noted as for any other step.
+            boolean outside = readByKind || label.isEmpty() || labelBroken(label.get(), inputSchema)
+                    || label.get().outsideContent();
+            return planFacts(hop, ref.id(), spec, envelope, state, readByKind, label.orElse(null), preview, outside,
+                    open, fallback, limits.allowance(namedCount(spec, kinds), state.allowanceGrants()), words);
+        }
+        if (plan.confirmed() && !plan.going() && !executingApproval && !replay && hs != null
+                && hop.stepMode().mode().enforces()) {
+            hs.wentOnWithPlan(plan.cardId(), checkedAt); // the request goes on with what the person confirmed
+        }
+        // The person's answers about values to add (build order step 69): read only if this step reads a value the
+        // request doesn't name, and shared with a label in preview. A Watch only step also counts the values earlier
+        // Watch only steps would have asked about, as On would have asked the person.
+        AddAnswers given = hs != null
+                ? hs.answersFor(ref.id(), state, hop.stepMode().mode() == IntentMode.WATCH) : null;
+        AddAnswers answers = given != null ? given : AddAnswers.NONE;
+        Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
+                fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, answers, limits.openRoom(), card,
+                state.outsideContentRead());
+
+        // Reserve: the repeat count and one step. Given back if anything fails.
         boolean loopReserved = false;
         int loopCount;
         int step;
@@ -1011,6 +1036,17 @@ public class IntentFactsService {
             List<MessageScanner.Retype> all = new ArrayList<>(retypes.values());
             all.addAll(outside.values());
             return List.copyOf(all);
+        }
+
+        /**
+         * Build order step 114: a step whose own checks weren't made, because its request's plan isn't confirmed: only
+         * what it does is known, and nothing is found wrong with it or asked about it.
+         */
+        static Reading notChecked(ToolEffect effect) {
+            return new Reading(false, false, false, effect, false, false, false, OffTask.ON, false, false, false, false,
+                    ValueScan.Result.NONE, false, null, false, MessageScanner.Result.NONE, Clause.Mood.PLAIN, false,
+                    List.of(), List.of(), List.of(), List.of(), FreeText.NONE, false, MessageScanner.Retypes.NONE,
+                    false, MessageScanner.Retypes.NONE, null, null, false, null);
         }
     }
 
@@ -1307,7 +1343,7 @@ public class IntentFactsService {
     }
 
     /** Build order step 89: whether an input's name says it holds an amount of money ("amount", "refund_total"). */
-    private static boolean moneyInput(String input) {
+    static boolean moneyInput(String input) {
         return ValueShapes.hints(TextForms.normalise(input)).contains(ValueShapes.NameHint.MONEY);
     }
 
@@ -1791,6 +1827,7 @@ public class IntentFactsService {
         facts.put(IntentFacts.UNCOVERED_INPUT, !s.uncovered().isEmpty()); // build order step 83, rule 45
         facts.put(IntentFacts.FREE_TEXT_VALUE, s.freeText().asks()); // build order step 86
         facts.put(IntentFacts.OVER_LIMIT, moneyWhy != null); // build order step 101
+        facts.put(IntentFacts.PLAN_TO_CONFIRM, false); // build order step 114: see planFacts
         Reason reason = firstReason(hop, new Why(fallback, s.sendNotAsked(), offTask, offWhy, loop,
                 s.unlabelled(), s.broken(), s.toolChanged(), s.unknownTool(), s.handover(), s.unmarked(),
                 s.carried(), s.unlabelledValue(), s.scan(), s.changeInReadOnly(), s.changeNotConfirmed(),
@@ -1799,6 +1836,39 @@ public class IntentFactsService {
         putReason(facts, notReadWhy(spec, reason, words));
         // Last: only now has every fact been worked out.
         facts.put(IntentFacts.TASK_VALID, true);
+        return facts;
+    }
+
+    /**
+     * Build order step 114: the facts of a step of a request whose plan the person hasn't confirmed. Nothing of such a
+     * request runs, so the step's own checks aren't made and nothing is counted for it: the one fact that holds is that
+     * its plan waits, and its rule asks for it. A label in preview changes nothing about that.
+     */
+    private Map<String, Object> planFacts(Hop hop, UUID taskId, TaskSpec spec, TaskEnvelope envelope, TaskState state,
+                                          boolean readByKind, ToolLabel label, LabelPreviews.Applied preview,
+                                          boolean outside, boolean open, boolean fallback, long allowance,
+                                          Wording words) {
+        Map<String, Object> facts = planFacts(hop, taskId, spec, state, readByKind, label, open, fallback, allowance,
+                words);
+        hop.setIntentReservation(new IntentReservation(taskId, state, null, false, Map.of(), false, outside,
+                hop.publicName(), envelope));
+        if (preview != null) {
+            hop.setPreviewFacts(PreviewFacts.of(preview.id(), planFacts(hop, taskId, spec, state, false,
+                    preview.label(), open, fallback, allowance, words)));
+        }
+        return facts;
+    }
+
+    private Map<String, Object> planFacts(Hop hop, UUID taskId, TaskSpec spec, TaskState state, boolean readByKind,
+                                          ToolLabel label, boolean open, boolean fallback, long allowance,
+                                          Wording words) {
+        ToolEffect effect = readByKind ? ToolEffect.READ : label != null ? label.effect() : null;
+        Map<String, Object> facts = validFacts(hop, taskId, spec, state, Reading.notChecked(effect), 0,
+                state.stepsUsed(), allowance, open, fallback, words, null);
+        facts.put(IntentFacts.PLAN_TO_CONFIRM, true);
+        if (!wrongPlace(hop)) {
+            putReason(facts, words.reason(ReasonCode.PLAN_TO_CONFIRM));
+        }
         return facts;
     }
 
@@ -1856,6 +1926,11 @@ public class IntentFactsService {
         Wording words = wordsFor(tenant, envelope);
         // A test run is the request's first step: nobody has answered anything about values to add yet.
         TaskState state = new TaskState(true, Instant.ofEpochSecond(envelope.exp()));
+        if (spec.plan() != null) {
+            // Build order step 114: nor confirmed the request's plan.
+            return planFacts(hop, uuidOf(envelope.id()), spec, state, readByKind, label.orElse(null), open, fallback,
+                    limits.allowance(namedCount(spec, kinds), 0), words);
+        }
         Reading reading = reading(hop, chain, inputSchema, label.orElse(null), toolChanged, readByKind, spec, envelope,
                 fallback, named, () -> gatewayOnly(hop, tenant), words, kinds, AddAnswers.NONE, limits.openRoom(),
                 null, state.outsideContentRead());

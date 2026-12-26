@@ -168,6 +168,13 @@ final class RunTexts {
         if ("held".equals(outcome) && RunSteps.MEANT_ANOTHER.equals(holdEnd)) {
             return "Not sent: the person meant a different one than it used";
         }
+        // Build order step 114: a step that waited for its request's plan is never sent itself.
+        if ("held".equals(outcome) && RunSteps.PLAN_CONFIRMED.equals(holdEnd)) {
+            return "Not sent: it waited for the plan, which the person then confirmed";
+        }
+        if ("held".equals(outcome) && RunSteps.PLAN_NOT_CONFIRMED.equals(holdEnd)) {
+            return "Not sent: the person chose not to go ahead with the plan";
+        }
         // Build order step 72: the person's newer message.
         if ("held".equals(outcome) && "replaced".equals(holdEnd)) {
             return "Not sent: replaced by the person's newer request for the same action";
@@ -199,10 +206,10 @@ final class RunTexts {
     /** The request's record of the person's answers about values to add (build order step 70). */
     static final String GRANT_RECORD_INTACT = "The request's record of the values the person added or chose not to "
             + "add checks out: %d added, %d not added.";
-    static final String GRANT_RECORD_CHANGED = "The request's record of the values the person added or chose not to "
-            + "add was changed outside the gateway, so no value the request doesn't name is used in it.";
-    static final String GRANT_RECORD_UNCHECKED = "The request's record of the values the person added or chose not "
-            + "to add can't be checked right now.";
+    static final String GRANT_RECORD_CHANGED = "The request's record of the person's answers was changed outside the "
+            + "gateway, so nothing they added or confirmed counts in it.";
+    static final String GRANT_RECORD_UNCHECKED = "The request's record of the person's answers can't be checked right "
+            + "now.";
 
     /** How a run started: a person's message through a front door, or a call the gateway gave a run of its own (a
      *  joined call never starts a run, but is named if one is ever stored). */
@@ -372,6 +379,16 @@ final class RunTexts {
                     + "tried again"),
             Map.entry("ADD_RECORD_CHANGED", "Refused without asking: the request's record of the person's answers "
                     + "about values to add was changed outside the gateway"),
+            // Build order step 114: a request with a plan the person confirms before any of it runs.
+            Map.entry("PLAN_WAITING", "Waited on the card already asking the person to confirm the request's plan"),
+            Map.entry("PLAN_DECLINED", "Refused without asking again: the person chose not to go ahead with the "
+                    + "request's plan"),
+            Map.entry("PLAN_EXPIRED", "Refused without asking again: nobody confirmed the request's plan in time, or "
+                    + "its card was withdrawn"),
+            Map.entry("PLAN_RETRY", "Not run: the person confirmed the request's plan while it was checked, so it can "
+                    + "be tried again"),
+            Map.entry("PLAN_RECORD_CHANGED", "Refused without asking: the record of the request's plan was changed "
+                    + "outside the gateway"),
             Map.entry("DECLINED", "Refused without asking again: the person declined this exact call"),
             Map.entry("EXPIRED", "Refused without asking again: nobody answered this exact call in time"),
             Map.entry("ALREADY_HANDLED", "Refused: this exact call was already approved and handled"),
@@ -389,7 +406,22 @@ final class RunTexts {
     /** Build order step 71: the line on a run whose turn finished an earlier run's answer. */
     static final String FINISHES = "This turn finished the answer of an earlier run, with the result of an action the "
             + "person approved there.";
+    /** Build order step 114: a turn that went on with an earlier run's request once the person confirmed its plan. */
+    static final String GOES_ON = "This turn went on with the request of an earlier run, once the person confirmed its "
+            + "plan.";
     /** The same, when the earlier run isn't on record. */
+    static final String GOES_ON_UNKNOWN_RUN = "This turn went on with an earlier request, once the person confirmed its "
+            + "plan.";
+
+    /**
+     * Build order step 114: in place of its own request, which it has none of, for a run whose turn goes on with an
+     * earlier one: that request in its one line, when it is known.
+     */
+    static String goesOnWith(String line) {
+        return line == null || line.isBlank() ? "Goes on with an earlier request" : "Goes on with: " + line;
+    }
+
+    /** {@link #FINISHES}, when the earlier run isn't on record. */
     static final String FINISHES_UNKNOWN_RUN = "This turn finished the answer of an earlier request, with the result "
             + "of an action the person approved there.";
 
@@ -666,6 +698,16 @@ final class RunTexts {
         }
         if (add && type == AuditEventType.INTENT_HOLD_RUN) {
             return "A step waiting on values the person added ran once";
+        }
+        // Build order step 114: the request's plan. Never what the person filled in.
+        if (payload != null && HoldKind.PLAN.name().equals(payload.path("kind").asText(""))) {
+            if (type == AuditEventType.INTENT_HOLD_ANSWERED) {
+                return "APPROVE".equals(answer) ? "The person confirmed the request's plan"
+                        : "The person chose not to go ahead with the request's plan";
+            }
+            if (type == AuditEventType.INTENT_HOLD_EXPIRED) {
+                return "The request's plan wasn't confirmed in time";
+            }
         }
         return switch (type) {
             case INTENT_TASK_CREATED -> "The request was read";

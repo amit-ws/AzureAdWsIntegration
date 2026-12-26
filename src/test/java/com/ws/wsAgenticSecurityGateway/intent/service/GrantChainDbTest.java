@@ -167,11 +167,15 @@ class GrantChainDbTest {
 
     /** The person's answer as the gateway records it: in the records chain, with its request and value. */
     private void answered(UUID hold, String answer) {
+        answered(taskId, hold, HoldKind.ADD, answer);
+    }
+
+    private void answered(UUID request, UUID hold, HoldKind kind, String answer) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("holdId", hold.toString());
-        payload.put("taskId", taskId.toString());
-        payload.put("kind", HoldKind.ADD.name());
-        payload.put("card", HoldCard.ADD.name());
+        payload.put("taskId", request.toString());
+        payload.put("kind", kind.name());
+        payload.put("card", kind.name());
         payload.put("answer", answer);
         audit.recordIntentApprovalNow(AuditGapTracker.Reason.SAVE_FAILED, AuditEventType.INTENT_HOLD_ANSWERED,
                 AuditStatus.SUCCESS, tenant, "trace-db", "corr-answer", "person", "sub-db",
@@ -261,9 +265,42 @@ class GrantChainDbTest {
                         && taskId.equals(x.record()))
                 .singleElement().satisfies(x -> {
                     assertThat(x.record()).isEqualTo(taskId);
-                    assertThat(x.words()).startsWith("The record of the values the person added or chose not to add "
-                            + "in a request made ").endsWith(" was changed outside the gateway.");
+                    assertThat(x.words()).startsWith("The record of the person's answers in a request made ")
+                            .endsWith(" was changed outside the gateway.");
                 });
+    }
+
+    @Test
+    @DisplayName("build order step 114: a plan the person confirmed, and one they didn't, are answers of their request "
+            + "like any other: the records check finds them in its chain, and one changed or taken out is found")
+    void planAnswers() {
+        UUID yes = store.create(PlanHoldTest.hold(store, tenant, taskId, TASK_S256, PlanHoldTest.PLAN), now()).hold()
+                .id();
+        assertThat(holds.confirmPlan(verified(yes), PlanHoldTest.ANSWER, state, now(),
+                () -> answered(taskId, yes, HoldKind.PLAN, "APPROVE"))).isEqualTo(HoldService.Claim.WON);
+        UUID other = request(true);
+        UUID no = store.create(PlanHoldTest.hold(store, tenant, other, TASK_S256, PlanHoldTest.PLAN), now()).hold()
+                .id();
+        assertThat(store.markNotAdded(verified(no), "not confirmed by the person", now())).isTrue();
+        answered(other, no, HoldKind.PLAN, "REJECT");
+        assertThat(chains.check(taskId).answers()).containsExactly(Map.entry(yes, GrantChain.Answer.ADDED));
+        assertThat(chains.check(other).answers()).containsExactly(Map.entry(no, GrantChain.Answer.NOT_ADDED));
+        RecordsCheckService.Result clean = checks.check(tenant, 1);
+        assertThat(clean.clean()).as(String.valueOf(clean.findings())).isTrue();
+
+        // A second Confirm of the same card changes nothing and writes nothing.
+        assertThat(holds.confirmPlan(verified(yes), PlanHoldTest.ANSWER, state, now(), () -> {
+            throw new AssertionError("nothing to record");
+        })).isEqualTo(HoldService.Claim.LOST);
+
+        // The person's no turned into a yes, and a confirmed plan's answer taken out of its request's record.
+        jdbc.update("update " + S + "intent_hold set status = 'APPROVED' where id = ?", no);
+        jdbc.update("update " + S + "intent_hold set grant_seq = null, grant_answer = null, grant_at = null, "
+                + "grant_link = null where id = ?", yes);
+        RecordsCheckService.Result r = checks.check(tenant, 1);
+        assertThat(count(r, RecordsCheckService.Problem.ANSWERS_CHANGED)).isEqualTo(2);
+        assertThat(store.planState(other, PlanHoldTest.PLAN, now()).confirmed()).isFalse();
+        assertThat(store.planState(taskId, PlanHoldTest.PLAN, now()).confirmed()).isFalse();
     }
 
     @Test

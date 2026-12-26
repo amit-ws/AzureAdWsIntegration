@@ -97,9 +97,18 @@ public final class RunSteps {
      */
     static final String REPLACED = "replaced";
     static final String NO_LONGER_NEEDED = "no longer needed";
+    /**
+     * Build order step 114: how a step that waited for its request's plan ended: the person confirmed the plan, or chose
+     * not to go ahead. Either way the step itself was never sent: the assistant takes it again when they go on.
+     */
+    static final String PLAN_CONFIRMED = "plan confirmed";
+    static final String PLAN_NOT_CONFIRMED = "plan not confirmed";
+    private static final Map<String, String> PLAN_ENDS = Map.of("APPROVE", PLAN_CONFIRMED, "REJECT",
+            PLAN_NOT_CONFIRMED);
     /** Every way a held step can end, in the order a report's contract lists their words. */
     public static final List<String> HELD_ENDS = List.of("expired", "withdrawn", "approved", "declined", "stopped",
-            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN, REPLACED, NO_LONGER_NEEDED, MEANT_ANOTHER);
+            "continued", ADDED, NOT_ADDED, ADDED_NOT_RUN, REPLACED, NO_LONGER_NEEDED, MEANT_ANOTHER, PLAN_CONFIRMED,
+            PLAN_NOT_CONFIRMED);
 
     /** Where a step's call went: the server, the tool, and whether its tool-call record says it succeeded. */
     public record SentTo(String server, String tool, boolean ok) {
@@ -543,7 +552,7 @@ public final class RunSteps {
      * is ignored.
      */
     public static void answered(Step step, String answer) {
-        String end = answer == null ? null : ANSWER_ENDS.get(answer);
+        String end = answer == null ? null : waitsOnPlan(step) ? PLAN_ENDS.get(answer) : ANSWER_ENDS.get(answer);
         if (end != null && "held".equals(step.outcome) && step.holdEnd == null) {
             step.holdEnd = end;
         }
@@ -565,7 +574,12 @@ public final class RunSteps {
     /** Whether a held step's card was answered by the person. */
     public static boolean answeredEnd(String holdEnd) {
         return holdEnd != null && (ANSWER_ENDS.containsValue(holdEnd) || ADDED.equals(holdEnd)
-                || NOT_ADDED.equals(holdEnd) || ADDED_NOT_RUN.equals(holdEnd));
+                || NOT_ADDED.equals(holdEnd) || ADDED_NOT_RUN.equals(holdEnd) || PLAN_ENDS.containsValue(holdEnd));
+    }
+
+    /** Whether a step was held until the person confirms its request's plan (build order step 114). */
+    private static boolean waitsOnPlan(Step step) {
+        return step.hold != null && HoldKind.PLAN.name().equals(step.hold.kind());
     }
 
     /** Whether a step was held until the person added the values it reads (build order step 69). */

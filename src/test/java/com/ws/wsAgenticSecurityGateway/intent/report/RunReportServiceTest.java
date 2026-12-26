@@ -193,7 +193,7 @@ class RunReportServiceTest {
         when(runs.findFinishing(TENANT, RUN)).thenReturn(List.of());
         Map<String, Object> report = service.report(finishing);
         Map<?, ?> header = (Map<?, ?>) report.get("run");
-        assertThat(header.get("finishes")).isEqualTo(Map.of("runId", earlier.toString(),
+        assertThat(header.get("finishes")).isEqualTo(Map.of("runId", earlier.toString(), "kind", "answer",
                 "text", "This turn finished the answer of an earlier run, with the result of an action the person "
                         + "approved there."));
         assertThat(header.get("finishedIn")).isEqualTo(List.of());
@@ -216,7 +216,7 @@ class RunReportServiceTest {
         Map<?, ?> askedHeader = (Map<?, ?>) service.report(asked).get("run");
         assertThat(askedHeader.get("finishes")).isNull();
         assertThat(askedHeader.get("finishedIn")).isEqualTo(List.of(Map.of("runId", later.getId().toString(),
-                "startedAt", "2026-12-12T23:57:00Z")));
+                "kind", "answer", "startedAt", "2026-12-12T23:57:00Z")));
         when(runs.findFinishing(TENANT, RUN)).thenThrow(new IllegalStateException("db down"));
         assertThat(((Map<?, ?>) service.report(asked).get("run")).get("finishedIn")).as("still readable")
                 .isEqualTo(List.of());
@@ -496,6 +496,122 @@ class RunReportServiceTest {
                 com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.CHANGED, Map.of()));
         assertThat(service.report(run("ON")).get("grantRecord")).isEqualTo(Map.of("state", "changed", "added", 0,
                 "notAdded", 0, "text", RunTexts.GRANT_RECORD_CHANGED));
+    }
+
+    /** The scenario's hold records of one step, as a step held until the person confirmed the plan (step 114). */
+    private static Stored asPlan(Stored s, String correlation, String outcome, String card) {
+        for (GatewayAuditLog r : s.byCorrelation()) {
+            if (correlation.equals(r.getCorrelationId()) && (r.getEventType() == AuditEventType.INTENT_HOLD_CREATED
+                    || r.getEventType() == AuditEventType.INTENT_HOLD_REUSED)) {
+                ObjectNode p = JSON.createObjectNode();
+                p.put("holdId", card);
+                p.put("outcome", outcome);
+                p.put("kind", "PLAN");
+                p.put("card", "PLAN");
+                r.setRequestPayload(p);
+            }
+        }
+        return s;
+    }
+
+    private static GatewayAuditLog planAnswer(String card, String answer) {
+        ObjectNode p = JSON.createObjectNode();
+        p.put("holdId", card);
+        p.put("taskId", TASK.toString());
+        p.put("kind", "PLAN");
+        p.put("card", "PLAN");
+        p.put("answer", answer);
+        p.put("stepsKept", 2);
+        p.put("stepsLeftOut", 1);
+        p.put("valuesFilledIn", 3);
+        return GatewayAuditLog.builder().id(UUID.randomUUID()).wsTenantName(TENANT)
+                .eventType(AuditEventType.INTENT_HOLD_ANSWERED).module(AuditModule.INTENT).runId(RUN)
+                .correlationId("corr-answer").requestPayload(p).timestamp(LocalDateTime.parse("2026-12-13T05:21:30"))
+                .build();
+    }
+
+    @Test
+    @DisplayName("step 114: a step held until the plan was confirmed never ran, and says how its wait ended; the events "
+            + "say what the person did; their answer is no value added")
+    @SuppressWarnings("unchecked")
+    void planAnswered() throws IOException {
+        String card = "7f3e9a10-2b4c-4d5e-8f60-718293a4b5c6";
+        Object[][] cases = {
+                {"APPROVE", "Not sent: it waited for the plan, which the person then confirmed",
+                        "The person confirmed the request's plan", 0L},
+                {"REJECT", "Not sent: the person chose not to go ahead with the plan",
+                        "The person chose not to go ahead with the request's plan", 0L},
+                {null, "Waiting for the person", null, 1L}};
+        for (Object[] c : cases) {
+            for (String outcome : List.of("PLAN_ASKED", "PLAN_WAITING")) {
+                Stored s = asPlan(stored("support-refund-same-hold"), "corr-07-refund", outcome, card);
+                given(run("ON"), s, c[0] == null ? new GatewayAuditLog[0]
+                        : new GatewayAuditLog[]{planAnswer(card, (String) c[0])});
+                Map<String, Object> report = service.report(run("ON"));
+                String as = c[0] + " " + outcome;
+                Map<String, Object> held = step(report, "corr-07-refund");
+                assertThat(held.get("outcomeLabel")).as(as).isEqualTo(c[1]);
+                assertThat((Map<String, Object>) report.get("counts")).as(as).containsEntry("held", c[3]);
+                assertThat(records(held).get("outcome").asText()).as("the contract keeps the step's own outcome")
+                        .isEqualTo("held");
+                assertThat((List<?>) report.get("grants")).as(as).isEmpty();
+                List<String> texts = ((List<Map<String, Object>>) report.get("events")).stream()
+                        .map(e -> (String) e.get("text")).toList();
+                if (c[2] != null) {
+                    assertThat(texts).as(as).contains((String) c[2]);
+                }
+                assertThat(texts).as(as).doesNotContain("The person added a value to the request",
+                        "The person approved it", "The person declined it");
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("step 114: the report carries the request's plan as the request's own view gives it, its own or the one "
+            + "its turn goes on with; the plan's answer is checked with the request's record, and never counted as a "
+            + "value added")
+    void planShown() {
+        assertThat(service.report(run("ON"))).as("nothing to read plans from").containsEntry("plan", null);
+        var views = mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
+        service.setTaskViews(views);
+        assertThat(service.report(run("ON"))).as("no plan").containsEntry("plan", null);
+        UUID card = UUID.randomUUID();
+        Map<String, Object> shown = Map.of("at", "confirmed", "title", "Handle a return");
+        when(views.planSeen(TENANT, TASK)).thenReturn(
+                new com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.PlanSeen(card, shown));
+        assertThat(service.report(run("ON"))).containsEntry("plan", shown);
+
+        UUID original = UUID.randomUUID();
+        IntentRunEntity going = run("ON");
+        going.setTaskId(null);
+        going.setFinishTaskId(original);
+        when(views.planSeen(TENANT, original)).thenReturn(
+                new com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.PlanSeen(card, shown));
+        assertThat(service.report(going)).as("a turn that goes on with it").containsEntry("plan", shown);
+
+        var chains = mock(com.ws.wsAgenticSecurityGateway.intent.service.GrantChainStore.class);
+        service.setGrantChains(chains);
+        var intact = com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.State.INTACT;
+        var added = com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer.ADDED;
+        var notAdded = com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer.NOT_ADDED;
+        when(chains.check(TASK)).thenReturn(chain(intact, Map.of(card, added)));
+        List<GatewayAuditLog> answered = List.of(planAnswer(card.toString(), "APPROVE"));
+        assertThat(service.grantRecord(TASK, answered, List.of(), card)).as("only the plan was answered").isNull();
+        assertThat(service.grantRecord(TASK, answered, List.of(), null)).as("known from the run's own record too")
+                .isNull();
+        UUID gm = UUID.randomUUID();
+        Map<UUID, com.ws.wsAgenticSecurityGateway.intent.service.GrantChain.Answer> both = new java.util.LinkedHashMap<>();
+        both.put(card, added);
+        both.put(gm, notAdded);
+        when(chains.check(TASK)).thenReturn(chain(intact, both));
+        assertThat(service.grantRecord(TASK, answered, List.of(), card)).containsEntry("state", "intact")
+                .containsEntry("added", 0).containsEntry("notAdded", 1);
+        when(chains.check(TASK)).thenReturn(chain(intact, Map.of(card, notAdded)));
+        assertThat(service.grantRecord(TASK, answered, List.of(), card)).as("the yes this run recorded turned around")
+                .containsEntry("state", "changed").containsEntry("text", RunTexts.GRANT_RECORD_CHANGED);
+        when(chains.check(TASK)).thenReturn(chain(intact, Map.of()));
+        assertThat(service.grantRecord(TASK, answered, List.of(), card)).as("the yes this run recorded is missing")
+                .containsEntry("state", "changed");
     }
 
     private static ObjectNode hidden() {
@@ -1829,6 +1945,109 @@ class RunReportServiceTest {
             many.append(i == 0 ? "" : ",").append("{\"effect\":\"read\"}");
         }
         assertThat(RunReportService.safeSummary(JSON.readTree(many + "]}"))).as("too many rows: none kept").isNull();
+    }
+
+    /** A recorded request: what was read of it, for one run. */
+    private static GatewayAuditLog read(UUID run, String json) throws IOException {
+        GatewayAuditLog r = taskCreated(json);
+        r.setRunId(run);
+        return r;
+    }
+
+    /** A run whose turn goes on with an earlier run's request. */
+    private static IntentRunEntity goingOn(UUID id, UUID request, UUID earlier) {
+        IntentRunEntity r = run("ON");
+        r.setId(id);
+        r.setTaskId(null);
+        r.setFinishTaskId(request);
+        r.setFinishesRunId(earlier);
+        return r;
+    }
+
+    @Test
+    @DisplayName("build order step 114: a run that went on with a request once its plan was confirmed says so, by the "
+            + "request as confirmed; a later turn of that request finished its answer; the first run lists both")
+    void goesOnWithThePlan() throws IOException {
+        UUID request = UUID.randomUUID();
+        UUID first = UUID.randomUUID();
+        IntentRunEntity going = goingOn(UUID.randomUUID(), request, first);
+        IntentRunEntity answered = goingOn(UUID.randomUUID(), request, first);
+        when(runs.findFinishing(TENANT, first)).thenReturn(List.of(going, answered));
+        var views = mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
+        service.setTaskViews(views);
+        Map<String, Object> plan = Map.of("at", "confirmed", "title", "Handle a return", "line", "A refund on PAY-90314");
+        when(views.planSeen(TENANT, request)).thenReturn(
+                new com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.PlanSeen(UUID.randomUUID(), plan));
+
+        Map<String, Object> report = service.report(going);
+        assertThat(((Map<?, ?>) report.get("run")).get("finishes")).isEqualTo(Map.of("runId", first.toString(), "kind",
+                "plan", "text", "This turn went on with the request of an earlier run, once the person confirmed its "
+                        + "plan."));
+        assertThat((Map<?, ?>) report.get("request")).extracting("read", "line", "text")
+                .containsExactly(false, null, "Goes on with: A refund on PAY-90314");
+        assertThat(((Map<?, ?>) ((Map<?, ?>) service.report(answered).get("run")).get("finishes")).get("kind"))
+                .as("the result of what they approved came later").isEqualTo("answer");
+
+        IntentRunEntity asked = run("ON");
+        asked.setId(first);
+        asked.setTaskId(request);
+        assertThat((List<?>) ((Map<?, ?>) service.report(asked).get("run")).get("finishedIn")).extracting("kind")
+                .containsExactly("plan", "answer");
+
+        going.setFinishesRunId(null);
+        assertThat(((Map<?, ?>) service.report(going).get("run")).get("finishes").toString())
+                .contains("kind=plan").contains("went on with an earlier request, once the person confirmed its plan");
+        when(runs.findFinishing(TENANT, first)).thenThrow(new IllegalStateException("db down"));
+        assertThat(((Map<?, ?>) ((Map<?, ?>) service.report(answered).get("run")).get("finishes")).get("kind"))
+                .as("true of every turn of a request whose plan was confirmed").isEqualTo("plan");
+    }
+
+    @Test
+    @DisplayName("build order step 114: the run list shows a turn that goes on with an earlier request by that request's "
+            + "line: as its plan was confirmed, else as it was read; an earlier request nothing is known of says so")
+    @SuppressWarnings("unchecked")
+    void goesOnInTheList() throws IOException {
+        UUID planned = UUID.randomUUID();
+        UUID bought = UUID.randomUUID();
+        IntentRunEntity withPlan = goingOn(UUID.randomUUID(), planned, UUID.randomUUID());
+        IntentRunEntity withAnswer = goingOn(UUID.randomUUID(), bought, UUID.randomUUID());
+        IntentRunEntity unknown = goingOn(UUID.randomUUID(), UUID.randomUUID(), null);
+        IntentRunEntity none = run("ON");
+        none.setTaskId(null);
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(5))).thenReturn(List.of(withPlan, withAnswer, unknown, none));
+        when(gateway.countRunSteps(eq(TENANT), any())).thenReturn(List.of());
+        String readAs = "{\"kind\":\"read\",\"open\":false,\"named\":[\"TSLA\"]}";
+        when(gateway.findByWsTenantNameAndEventTypeAndRunIdIn(eq(TENANT), eq(AuditEventType.INTENT_TASK_CREATED),
+                any())).thenAnswer(inv -> {
+                    List<UUID> asked = List.copyOf(inv.getArgument(2, java.util.Collection.class));
+                    return asked.contains(withAnswer.getFinishesRunId())
+                            ? List.of(read(withAnswer.getFinishesRunId(), readAs)) : List.of();
+                });
+        var views = mock(com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.class);
+        service.setTaskViews(views);
+        when(views.planSeen(TENANT, planned)).thenReturn(
+                new com.ws.wsAgenticSecurityGateway.intent.service.TaskViewService.PlanSeen(UUID.randomUUID(),
+                        Map.of("at", "confirmed", "line", "A refund on PAY-90314")));
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) service.page(TENANT,
+                LocalDateTime.parse("2026-12-06T00:00:00"), LocalDateTime.parse("2026-12-13T00:00:00"), null, 4, null)
+                .get("runs");
+        String line = com.ws.wsAgenticSecurityGateway.intent.service.RequestLines.of(RunReportService.safeSummary(JSON.readTree(readAs)),
+                com.ws.wsAgenticSecurityGateway.intent.wording.Wording.NEUTRAL);
+        assertThat(line).contains("TSLA");
+        assertThat(rows).extracting(r -> ((Map<String, Object>) r.get("request")).get("text")).containsExactly(
+                "Goes on with: A refund on PAY-90314", "Goes on with: " + line, "Goes on with an earlier request",
+                "Not read");
+        org.mockito.Mockito.verify(views, org.mockito.Mockito.never()).planSeen(TENANT, TASK);
+    }
+
+    @Test
+    @DisplayName("build order step 114: the name of the plan a request waits on reaches the report; no other words do")
+    void planName() throws IOException {
+        assertThat(RunReportService.safeSummary(JSON.readTree("{\"kind\":\"read\",\"plan\":\"Handle a return\","
+                + "\"note\":\"two words\"}")).toString()).isEqualTo("{\"kind\":\"read\",\"plan\":\"Handle a return\"}");
+        assertThat(RunReportService.safeSummary(JSON.readTree("{\"kind\":\"read\",\"plan\":{\"title\":\"x\"}}"))
+                .toString()).isEqualTo("{\"kind\":\"read\"}");
     }
 
     @Test

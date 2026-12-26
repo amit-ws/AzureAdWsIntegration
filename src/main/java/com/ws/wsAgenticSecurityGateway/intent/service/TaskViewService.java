@@ -13,6 +13,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.OfferCause;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
@@ -71,6 +72,8 @@ public class TaskViewService {
     static final String NEXT_ASK_ADMIN = "ask-admin";
     /** Build order step 71: an action the person approved ran, so they finish the answer with its result. */
     static final String NEXT_FINISH = "finish-answer";
+    /** Build order step 114: the person confirmed the request's plan, so they go on with it in their chat. */
+    static final String NEXT_GO_ON = "go-on";
     /** Build order step 71: the box's words while the answer may be finished. */
     static final String FINISH_NOTE = "The action you approved has run. Finish the answer to get the agent's reply "
             + "with its result.";
@@ -158,7 +161,7 @@ public class TaskViewService {
         TaskEnvelope env = t.envelope();
         Optional<TaskState> state = states.find(t.id()); // never created here
 
-        Map<String, Object> task = summary(env);
+        Map<String, Object> task = summary(t);
         String status = statusOf(t, now);
         StopCause cause = causeOf(t, status);
         task.put("status", status);
@@ -202,7 +205,8 @@ public class TaskViewService {
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         List<Map<String, Object>> approvals = approvals(p, t, now);
         Map<String, Object> finish = finish(t, status, now, releasedOnly(approvals));
-        task.put("nextStep", nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available"))));
+        String next = nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available")));
+        task.put("nextStep", NEXT_FINISH.equals(next) && Boolean.TRUE.equals(finish.get("plan")) ? NEXT_GO_ON : next);
         body.put("approvals", approvals);
         body.put("values", values(p, t));
         body.put("bound", bound(p, t)); // build order step 97
@@ -211,8 +215,39 @@ public class TaskViewService {
         // before any send.
         body.put("found", t.envelope() != null && t.envelope().task() != null
                 ? t.envelope().task().foundRecipients() : List.of());
+        // Build order step 114: the request's plan: where it stands and, once confirmed, what they filled in.
+        body.put("plan", PlanCard.view(env.task().plan(), t.plan(), facts.kindsFor(env.tenant(), env)));
         body.put("finish", finish);
         return new ApprovalService.Reply(200, body, null);
+    }
+
+    /**
+     * Build order step 114: a request's plan as an admin's run report shows it, with the card that asked for it.
+     *
+     * @param card  that card
+     * @param shown where the plan stands and its steps; once the person confirmed it, which they kept and the request
+     *              as they confirmed it, in the one line every screen shows a request in
+     */
+    public record PlanSeen(UUID card, Map<String, Object> shown) {
+    }
+
+    /** The plan of one of the tenant's requests; null when it has none, no step asked for it, or it can't be read. */
+    public PlanSeen planSeen(String tenant, UUID taskId) {
+        if (tenant == null || taskId == null) {
+            return null;
+        }
+        try {
+            StoredTask t = tasks.findInTenant(tenant, taskId).orElse(null);
+            Map<String, Object> shown = t == null ? null : PlanCard.report(t.envelope().task().plan(), t.plan());
+            if (shown == null) {
+                return null;
+            }
+            shown.put("line", t.plan().confirmed() ? summary(t).get("line") : null);
+            return new PlanSeen(t.plan().cardId(), shown);
+        } catch (RuntimeException e) {
+            log.warn("Run report: a request's plan couldn't be read ({})", e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /** The most values from earlier messages the box lists by name; the rest are counted. */
@@ -263,7 +298,8 @@ public class TaskViewService {
     /**
      * Build order step 71: whether the person can finish the answer now ("Finish the answer"): a result of an action
      * they approved is kept for the request and hasn't been used yet, and the request wasn't stopped. {@code until}
-     * is when that time ends.
+     * is when that time ends. Also while the person confirmed the request's plan and no step went on with it yet (build
+     * order step 114, {@code plan}): the same turn then goes on with the plan.
      */
     private Map<String, Object> finish(StoredTask t, String status, Instant now, boolean released) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -278,9 +314,12 @@ public class TaskViewService {
             }
         }
         boolean available = w.isPresent() && w.get().served() < w.get().kept();
-        out.put("available", available);
-        out.put("until", available ? w.get().until().toString() : null);
-        out.put("note", available ? released ? RELEASED_NOTE : FINISH_NOTE : null);
+        boolean goOn = !available && "active".equals(status) && t.plan().confirmed() && !t.plan().going();
+        out.put("available", available || goOn);
+        out.put("until", available ? w.get().until().toString()
+                : goOn ? Instant.ofEpochSecond(t.envelope().exp()).toString() : null);
+        out.put("note", available ? released ? RELEASED_NOTE : FINISH_NOTE : goOn ? PlanCard.GO_ON_NOTE : null);
+        out.put("plan", goOn ? Boolean.TRUE : null);
         // Build order step 98: what the person approved was only to release an answer: nothing ran for it.
         out.put("released", available && released ? Boolean.TRUE : null);
         return out;
@@ -392,8 +431,8 @@ public class TaskViewService {
                     : Map.<UUID, GrantChain.Answer>of().entrySet()) {
                 HoldCheck c = holds.verify(e.getKey());
                 ApprovalService.Owned o = ApprovalService.owned(p, c);
-                if (o == null || !t.id().equals(o.hold().taskId())) {
-                    continue;
+                if (o == null || !t.id().equals(o.hold().taskId()) || o.hold().kind() != HoldKind.ADD) {
+                    continue; // another's, or the request's plan, which has a place of its own (build order step 114)
                 }
                 Map<String, Object> v = new LinkedHashMap<>();
                 v.put("value", holds.addValueShown(c).orElse(null));
@@ -418,14 +457,16 @@ public class TaskViewService {
     /**
      * A request's state for the person's screens: {@code stopped} (a stop, a limit, checks off or an administrator),
      * {@code ended} (its time ran out, or, from build order step 72, the person's newer message in its conversation
-     * ended it: its exact-action cards may still wait) or {@code active}.
+     * ended it: its exact-action cards may still wait) or {@code active}. A request whose plan nobody confirmed in time
+     * has ended too, whatever time it had left (build order step 114): its plan is asked for once.
      */
     static String statusOf(StoredTask t, Instant now) {
         if (t.superseded()) {
             return "ended";
         }
         return !TaskStore.ACTIVE.equals(t.status()) ? "stopped"
-                : now.getEpochSecond() >= t.envelope().exp() ? "ended" : "active";
+                : now.getEpochSecond() >= t.envelope().exp() || t.plan().at() == PlanState.At.ENDED ? "ended"
+                : "active";
     }
 
     /** Why a request stopped, or was ended by the person's newer message (step 72); null otherwise. */
@@ -497,11 +538,18 @@ public class TaskViewService {
      * box, the approval cards of its waiting actions (engine plan step 16), My requests and a policy test. With them,
      * the request in one line as the gateway words it in the words of the door it came through (build order step 54),
      * so no screen words a request itself, and, for a request that couldn't be read, what the safe defaults let it do
-     * in the same words. A new map each time.
+     * in the same words. A request whose plan the person hasn't confirmed is shown by the plan's name (build order step
+     * 114). A new map each time.
      */
-    Map<String, Object> summary(TaskEnvelope env) {
+    Map<String, Object> summary(StoredTask t) {
+        return summary(t.envelope(), t.plan());
+    }
+
+    /** As {@link #summary(StoredTask)}, for a request that isn't stored (a policy test's). */
+    Map<String, Object> summary(TaskEnvelope env, PlanState plan) {
         Map<String, Object> m = TaskSummary.of(env.task(), env.owner().email(), env.iat(), env.exp(),
                 facts.kindsFor(env.tenant(), env), TaskSummary.LISTED_MOST, limitsOf(env).openRoom());
+        TaskSummary.namePlan(m, env.task().plan(), plan);
         Wording words = lineWords(env);
         m.put("line", RequestLines.of(m, words));
         m.put("safeDefaults", RequestLines.safeDefaults(m, words));

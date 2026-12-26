@@ -52,7 +52,7 @@ public final class InMemoryGrantRows implements GrantRows {
                 id -> new GrantChain.End(0, null, GrantChain.end(crypto, tasks.keyIdOf(id), id, 0, null)));
         List<GrantChain.Row> rows;
         synchronized (holds) {
-            rows = holds.values().stream().filter(h -> taskId.equals(h.getTaskId()) && "ADD".equals(h.getKind()))
+            rows = holds.values().stream().filter(h -> taskId.equals(h.getTaskId()) && answered(h))
                     .sorted(Comparator.comparing(IntentHoldEntity::getCreatedAt,
                             Comparator.nullsFirst(Comparator.naturalOrder())).thenComparing(IntentHoldEntity::getId))
                     .map(h -> new GrantChain.Row(h.getId(), h.getAddKey(), h.getStatus(), h.getGrantSeq(),
@@ -60,6 +60,11 @@ public final class InMemoryGrantRows implements GrantRows {
                     .toList();
         }
         return Optional.of(new Snapshot(end, rows));
+    }
+
+    /** The holds whose answers a request's chain keeps: a value to add, and since build order step 114 its plan. */
+    private static boolean answered(IntentHoldEntity h) {
+        return "ADD".equals(h.getKind()) || "PLAN".equals(h.getKind());
     }
 
     @Override
@@ -71,7 +76,7 @@ public final class InMemoryGrantRows implements GrantRows {
     public synchronized int writeLink(UUID holdId, int seq, String answer, LocalDateTime at, String link) {
         synchronized (holds) {
             IntentHoldEntity h = holds.get(holdId);
-            if (h == null || !"ADD".equals(h.getKind()) || h.getGrantSeq() != null || h.getGrantAnswer() != null
+            if (h == null || !answered(h) || h.getGrantSeq() != null || h.getGrantAnswer() != null
                     || h.getGrantAt() != null || h.getGrantLink() != null) {
                 return 0;
             }

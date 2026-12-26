@@ -5,6 +5,8 @@ import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.CaptureMethod;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.Money;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -97,6 +99,8 @@ final class TaskSummary {
     static final String RECORDED = "recorded";
     // Build order step 67: the values the request leaves out.
     static final String EXCLUDED = "excluded";
+    // Build order step 114: the plan the person hasn't confirmed for the request yet, by its name.
+    static final String PLAN = "plan";
 
     /** The most parts a summary lists; the store keeps at most this many. */
     static final int PARTS_MOST = 20;
@@ -158,6 +162,17 @@ final class TaskSummary {
         out.put("createdAt", Instant.ofEpochSecond(iat).toString());
         out.put("expiresAt", Instant.ofEpochSecond(exp).toString());
         return out;
+    }
+
+    /**
+     * Build order step 114: names, on a request's summary, the plan the person hasn't confirmed for it. Nothing of the
+     * request runs until they do, so every screen shows it by that name and not by what was read of the message. A plan
+     * made of the message's own parts has no name: what the message asks for stays.
+     */
+    static void namePlan(Map<String, Object> summary, RequestPlan plan, PlanState state) {
+        if (plan != null && plan.title() != null && (state == null || !state.confirmed())) {
+            summary.put(PLAN, plan.title());
+        }
     }
 
     /** The values listed by name, and how many more there are. */

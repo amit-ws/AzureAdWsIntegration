@@ -14,7 +14,7 @@ import java.util.UUID;
 /**
  * The request chains of build order step 70, kept in the database. Read straight from the tables in one statement (one
  * moment: an answer committed between two reads can't make an intact chain look broken), never from copies of rows a
- * web request may still hold.
+ * web request may still hold. Since build order step 114 a request's chain also keeps the person's answer to its plan.
  */
 @Component
 public class JdbcGrantRows implements GrantRows {
@@ -22,7 +22,7 @@ public class JdbcGrantRows implements GrantRows {
     private static final String SCHEMA = "ws_agentic_security";
     private static final String READ = "select t.grants_count, t.grants_head, t.grants_seal, h.id as hold_id, "
             + "h.add_key, h.status, h.grant_seq, h.grant_answer, h.grant_at, h.grant_link from " + SCHEMA
-            + ".intent_task t left join " + SCHEMA + ".intent_hold h on h.task_id = t.id and h.kind = 'ADD' "
+            + ".intent_task t left join " + SCHEMA + ".intent_hold h on h.task_id = t.id and h.kind in ('ADD', 'PLAN') "
             + "where t.id = ? order by h.created_at, h.id";
 
     private final JdbcTemplate jdbc;
@@ -46,7 +46,8 @@ public class JdbcGrantRows implements GrantRows {
     @Override
     public int writeLink(UUID holdId, int seq, String answer, LocalDateTime at, String link) {
         return jdbc.update("update " + SCHEMA + ".intent_hold set grant_seq = ?, grant_answer = ?, grant_at = ?, "
-                + "grant_link = ? where id = ? and kind = 'ADD' and grant_seq is null and grant_answer is null "
+                + "grant_link = ? where id = ? and kind in ('ADD', 'PLAN') and grant_seq is null "
+                + "and grant_answer is null "
                 + "and grant_at is null and grant_link is null", seq, answer, at, link, holdId);
     }
 

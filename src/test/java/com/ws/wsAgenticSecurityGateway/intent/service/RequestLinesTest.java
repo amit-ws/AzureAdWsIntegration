@@ -132,6 +132,23 @@ class RequestLinesTest {
     }
 
     @Test
+    @DisplayName("step 114: a request whose plan the person hasn't confirmed reads as that plan, whatever was read of the "
+            + "message, and says nothing of safe defaults; a name of another shape is left out")
+    void waitsForAPlan() throws IOException {
+        String unread = "{\"kind\":\"read\",\"named\":[],\"open\":true,\"fallback\":true,\"openLimit\":3,\"plan\":";
+        assertThat(neutral(unread + "\"Handle a return\"}")).isEqualTo("Handle a return, with a plan to confirm first");
+        assertThat(neutral("{\"kind\":\"change\",\"named\":[\"ABC\"],\"send\":{\"to\":\"you\"},\"plan\":\"Close out\"}"))
+                .isEqualTo("Close out, with a plan to confirm first");
+        assertThat(RequestLines.safeDefaults(Map.of("kind", "read", "fallback", true, "openLimit", 3, "plan",
+                "Handle a return"), Wording.NEUTRAL)).isNull();
+        for (String odd : List.of("\"\"", "\"  \"", "7", "null", "[\"Handle a return\"]", "\"two\\nlines\"",
+                "\"" + "x".repeat(81) + "\"")) {
+            assertThat(neutral(unread + odd + "}")).as(odd)
+                    .isEqualTo("Information on up to 3 values you add (the request couldn't be read exactly)");
+        }
+    }
+
+    @Test
     @DisplayName("what the safe defaults let a request that couldn't be read do, in the door's words; none otherwise")
     void safeDefaults() {
         Map<String, Object> fell = new java.util.LinkedHashMap<>();

@@ -335,8 +335,9 @@ public class RecordsCheckService {
     }
 
     /**
-     * Every request's record of the person's answers about values to add (build order step 70) must check out, and
-     * must hold each such answer on record (the answers' own records, in the chain checked above) as recorded.
+     * Every request's record of the person's answers about values to add (build order step 70) and about its plan
+     * (step 114) must check out, and must hold each such answer on record (the answers' own records, in the chain
+     * checked above) as recorded.
      */
     void answers(String name, Map<Problem, Long> counts, List<Finding> findings) {
         boolean system = "system".equals(name);
@@ -344,7 +345,8 @@ public class RecordsCheckService {
         Map<UUID, Map<UUID, GrantChain.Answer>> onRecord = new HashMap<>();
         jdbc.query("select g.request_payload ->> 'taskId' as task, g.request_payload ->> 'holdId' as hold, "
                 + "g.request_payload ->> 'answer' as answer from " + SCHEMA + ".gateway_audit_log g where "
-                + "g.event_type = 'INTENT_HOLD_ANSWERED' and g.request_payload ->> 'kind' = 'ADD' and " + auditTenant,
+                + "g.event_type = 'INTENT_HOLD_ANSWERED' and g.request_payload ->> 'kind' in ('ADD', 'PLAN') and "
+                + auditTenant,
                 rs -> {
                     UUID task = uuid(rs.getString("task"));
                     UUID hold = uuid(rs.getString("hold"));
@@ -358,13 +360,13 @@ public class RecordsCheckService {
         String taskTenant = system ? "(t.ws_tenant_name = ? or t.ws_tenant_name is null)" : "t.ws_tenant_name = ?";
         RequestAnswers[] current = {null};
         jdbc.query(con -> {
-            // The same requests the status check reads (its first MAX_REQUESTS), each with its values to add.
+            // The same requests the status check reads (its first MAX_REQUESTS), each with its values to add and plan.
             var ps = con.prepareStatement("select t.id, t.key_id, t.created_at, t.grants_count, t.grants_head, "
                     + "t.grants_seal, h.id as hold_id, h.add_key, h.status, h.grant_seq, h.grant_answer, h.grant_at, "
                     + "h.grant_link from (select t.id, t.key_id, t.created_at, t.grants_count, t.grants_head, "
                     + "t.grants_seal from " + SCHEMA + ".intent_task t where " + taskTenant + " order by t.created_at "
                     + "limit " + MAX_REQUESTS + ") t left join " + SCHEMA + ".intent_hold h on h.task_id = t.id and "
-                    + "h.kind = 'ADD' order by t.created_at, t.id, h.created_at, h.id");
+                    + "h.kind in ('ADD', 'PLAN') order by t.created_at, t.id, h.created_at, h.id");
             ps.setString(1, name);
             ps.setFetchSize(1000);
             return ps;
@@ -392,6 +394,9 @@ public class RecordsCheckService {
         }
     }
 
+    /** What a request's record of answers holds: its values to add, and its plan (build order step 114). */
+    private static final String ANSWERS_RECORD = "The record of the person's answers in a request made ";
+
     /** One request's record of answers, as read. */
     private record RequestAnswers(UUID id, String keyId, String madeAt, GrantChain.End end,
                                   List<GrantChain.Row> rows) {
@@ -403,16 +408,14 @@ public class RecordsCheckService {
         String when = RecordWords.instantOf(r.madeAt(), ZoneOffset.UTC);
         if (c.state() == GrantChain.State.KEY_UNAVAILABLE) {
             note(counts, findings, new Finding(Problem.KEY_MISSING, null, "A request", r.id(), when,
-                    "The record of the values the person added or chose not to add in a request made "
-                            + RecordWords.atUtc(r.madeAt()) + " can't be checked: its key isn't available."));
+                    ANSWERS_RECORD + RecordWords.atUtc(r.madeAt()) + " can't be checked: its key isn't available."));
             return;
         }
         boolean holdsRecorded = c.intact() && onRecord.getOrDefault(r.id(), Map.of()).entrySet().stream()
                 .allMatch(e -> c.answers().get(e.getKey()) == e.getValue());
         if (!holdsRecorded) {
             note(counts, findings, new Finding(Problem.ANSWERS_CHANGED, null, "A request", r.id(), when,
-                    "The record of the values the person added or chose not to add in a request made "
-                            + RecordWords.atUtc(r.madeAt()) + " was changed outside the gateway."));
+                    ANSWERS_RECORD + RecordWords.atUtc(r.madeAt()) + " was changed outside the gateway."));
         }
     }
 

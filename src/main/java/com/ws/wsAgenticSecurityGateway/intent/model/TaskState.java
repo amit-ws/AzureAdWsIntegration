@@ -368,6 +368,23 @@ public final class TaskState {
         return Collections.unmodifiableSet(watchAsked);
     }
 
+    /**
+     * Whether a Watch only step of this task would have asked the person to confirm its plan (build order step 114): no
+     * card is made in Watch only, so its later Watch only steps count the plan as asked and waiting, as On's card would
+     * be. Never read by On.
+     */
+    private final AtomicBoolean watchPlanAsked = new AtomicBoolean();
+
+    /** A Watch only step would have asked for the task's plan. */
+    public void noteWatchPlanAsked() {
+        watchPlanAsked.set(true);
+    }
+
+    /** Whether a Watch only step of this task would already have asked for its plan. */
+    public boolean watchPlanAsked() {
+        return watchPlanAsked.get();
+    }
+
     /** Whether this gateway already noted in the store that an On step uses this task. */
     private final AtomicBoolean enforcedNoted = new AtomicBoolean();
 

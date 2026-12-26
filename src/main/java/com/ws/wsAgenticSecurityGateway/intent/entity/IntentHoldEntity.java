@@ -123,6 +123,13 @@ public class IntentHoldEntity {
     @Column(name = "add_grant_mac", length = 43)
     private String addGrantMac;
 
+    /**
+     * Set once, when the person confirms a PLAN hold (build order step 114): the steps they kept with what they filled
+     * in, encrypted. {@link #addGrantMac} then covers the hold and this answer. Null otherwise.
+     */
+    @Column(name = "plan_answer_enc", columnDefinition = "text")
+    private String planAnswerEnc;
+
     /*
      * Build order step 70: an ADD hold's place in its request's chain of the person's answers (see GrantChain), set
      * once, with the answer, in the answer's transaction: where it is in the chain, the answer (ADDED or NOT_ADDED),

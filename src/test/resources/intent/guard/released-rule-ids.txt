@@ -20,3 +20,4 @@ intent-uncovered-input
 intent-free-text-value
 intent-handover-ask
 intent-over-limit
+intent-confirm-plan

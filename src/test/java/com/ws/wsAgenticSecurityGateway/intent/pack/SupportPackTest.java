@@ -37,6 +37,15 @@ class SupportPackTest {
         return new PackFiles().find("support").orElseThrow();
     }
 
+    /** The shipped support pack's file, as it is stored. */
+    static String json() {
+        try (InputStream in = new ClassPathResource("intent/packs/support/pack.json").getInputStream()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     /** The support tools as their labels say: a refund changes things and moves money, a reply is sent. */
     static PackValidator.Tool support(PackFile.Need n) {
         boolean refund = "create_refund".equals(n.key());
@@ -61,7 +70,7 @@ class SupportPackTest {
             + "like the finance order, a refund is flagged as asking the person every time")
     void shipsClean() {
         PackFile p = pack();
-        assertThat(p.packVersion()).isEqualTo(3);
+        assertThat(p.packVersion()).isEqualTo(4);
         assertThat(p.items()).hasSizeLessThanOrEqualTo(PackFile.MAX_ITEMS);
         List<PackValidator.Finding> alone = PackValidator.check(p.items(), PackValidatorTest.GATEWAY, null);
         assertThat(PackValidatorTest.refusals(alone)).isEmpty();

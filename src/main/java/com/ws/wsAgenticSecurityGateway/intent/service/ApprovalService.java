@@ -18,8 +18,11 @@ import com.ws.wsAgenticSecurityGateway.audit.constants.AuditStatus;
 import com.ws.wsAgenticSecurityGateway.audit.service.GatewayAuditService;
 import com.ws.wsAgenticSecurityGateway.audit.service.RunStamp;
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.capture.PlanReader;
 import com.ws.wsAgenticSecurityGateway.intent.door.DoorRegistry;
 import com.ws.wsAgenticSecurityGateway.intent.door.NewerMessage;
+import com.ws.wsAgenticSecurityGateway.intent.limit.DoorLimits;
+import com.ws.wsAgenticSecurityGateway.intent.limit.RequestLimits;
 import com.ws.wsAgenticSecurityGateway.intent.model.Clause;
 import com.ws.wsAgenticSecurityGateway.intent.model.EarlierUse;
 import com.ws.wsAgenticSecurityGateway.intent.model.EarlierValue;
@@ -29,7 +32,11 @@ import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldKind;
 import com.ws.wsAgenticSecurityGateway.intent.model.HoldStatus;
 import com.ws.wsAgenticSecurityGateway.intent.model.IntentRules;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanAnswer;
+import com.ws.wsAgenticSecurityGateway.intent.model.PlanState;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredTask;
 import com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore;
 import com.ws.wsAgenticSecurityGateway.intent.run.RunStore;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskCheck;
@@ -86,6 +93,9 @@ import java.util.function.BooleanSupplier;
  * <p>Continue answers the "over its allowance, continue?" question: it grants another allowance, and runs the call that
  * went over when one is waiting with it (if that call can no longer run, the question is still answered). Stop ends the
  * request: nothing more runs for it, and its waiting actions are withdrawn.
+ *
+ * <p>Confirm answers a request's plan (build order step 114): what the person filled in is read as their message is, and
+ * the request goes on as they confirmed it, once they go on in their chat. Not now ends the request.
  *
  * <p>It never logs or records argument values, what the person typed, results, rule ids or the person's words.
  */
@@ -277,6 +287,22 @@ public class ApprovalService {
         this.kinds = kinds != null ? kinds : ValueKinds.NONE;
     }
 
+    /** The request limits of each door (build order step 62): the gateway's own until it is set. */
+    private volatile RequestLimits limits;
+
+    /** Where a confirmed plan's time comes from (build order step 114): the pack of the door its request came through. */
+    @Autowired(required = false)
+    public void setLimits(RequestLimits limits) {
+        this.limits = limits;
+    }
+
+    /** The limits of the door a request came through, as they are in force now. */
+    private DoorLimits limitsOf(TaskEnvelope task) {
+        RequestLimits l = limits;
+        return (l != null ? l : RequestLimits.gateway(properties)).forApp(task.tenant(),
+                task.owner() != null ? task.owner().azp() : null);
+    }
+
     /** The kinds of value of the door a request came through, as they are in force now. */
     private DoorKinds kindsOf(TaskEnvelope task) {
         return task == null ? DoorKinds.NONE
@@ -422,7 +448,8 @@ public class ApprovalService {
         }
         for (Object item : listed) {
             if (item instanceof Owned o) {
-                cards.add(card(o, now, agentNames, wordsOf(p, o, words), appOf(p)));
+                cards.add(o.hold().kind() == HoldKind.PLAN ? planCard(o, now, agentNames, wordsOf(p, o, words))
+                        : card(o, now, agentNames, wordsOf(p, o, words), appOf(p)));
             } else {
                 List<Owned> group = adds.get((UUID) item);
                 cards.add(addCard(group, now, agentNames, wordsOf(p, group.get(0), words)));
@@ -559,6 +586,15 @@ public class ApprovalService {
      */
     public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, String reply,
                          String picked, Instant now) {
+        return approve(p, id, retyped, retypedValues, reply, picked, null, now);
+    }
+
+    /**
+     * Approve a held action, or confirm a request's plan with what the person filled in on its card (build order step
+     * 114): one entry for each of its steps, in order; null for any other card.
+     */
+    public Reply approve(ApprovalGuard.Person p, String id, String retyped, List<String> retypedValues, String reply,
+                         String picked, List<PlanReader.Given> plan, Instant now) {
         String answer = "APPROVE";
         Owned o = owned(p, id);
         if (o == null) {
@@ -566,6 +602,9 @@ public class ApprovalService {
         }
         if (o.hold().kind() == HoldKind.ADD) {
             return approveAdd(p, o, now);
+        }
+        if (o.hold().kind() == HoldKind.PLAN) {
+            return confirmPlan(p, o, plan, now);
         }
         if (o.hold().kind() == HoldKind.CALL && o.hold().card() == HoldCard.ANSWER_HELD) {
             return release(p, o, now); // build order step 98: nothing runs; the kept answer is released
@@ -736,6 +775,9 @@ public class ApprovalService {
         if (notWaiting != null) {
             return notWaiting;
         }
+        if (o.hold().kind() == HoldKind.PLAN) {
+            return notNow(p, o, now);
+        }
         EarlierUse uses = o.env().earlier();
         TaskEnvelope task = uses != null && picked != null ? requestOf(o, now) : null;
         List<EarlierValue> earlier = EarlierCard.valuesOf(uses, task);
@@ -791,8 +833,8 @@ public class ApprovalService {
             return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
         }
         if (o.hold().kind() != HoldKind.BUDGET) {
-            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER",
-                    o.hold().kind() == HoldKind.ADD ? USE_ADD : USE_APPROVE);
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", o.hold().kind() == HoldKind.ADD ? USE_ADD
+                    : o.hold().kind() == HoldKind.PLAN ? PlanCard.USE_PLAN : USE_APPROVE);
         }
         Reply notWaiting = notWaiting(p, o, answer, now);
         if (notWaiting != null) {
@@ -839,8 +881,8 @@ public class ApprovalService {
             return refused(p, null, answer, 404, "NOT_FOUND", NOT_FOUND);
         }
         if (o.hold().kind() != HoldKind.BUDGET) {
-            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER",
-                    o.hold().kind() == HoldKind.ADD ? USE_ADD : USE_DECLINE);
+            return refusedWaiting(p, o, answer, 409, "WRONG_ANSWER", o.hold().kind() == HoldKind.ADD ? USE_ADD
+                    : o.hold().kind() == HoldKind.PLAN ? PlanCard.USE_PLAN : USE_DECLINE);
         }
         UUID taskId = o.hold().taskId();
         TaskCheck t = tasks.check(taskId, o.env().task().s256(), o.env().owner().sub(), o.env().owner().idp(),
@@ -855,27 +897,9 @@ public class ApprovalService {
                 && result != TaskCheck.Result.REVOKED) {
             return refusedWaiting(p, o, answer, 409, "REQUEST_ENDED", NOT_CHECKED);
         }
-        TaskState state = t.task() != null && t.task().envelope() != null
-                ? states.get(taskId, Instant.ofEpochSecond(t.task().envelope().exp()))
-                : states.find(taskId).orElse(null);
-        // The same order as every stop (M1): in memory first, so every later decision refuses the request at once,
-        // then the store, then the cards, then the record. A store failure keeps the in-memory stop and still
-        // withdraws the cards; the person is told the stop wasn't saved.
-        boolean first = state != null && state.markStopped(TaskStore.STOP_PERSON);
-        boolean stored = false;
-        boolean saved;
-        try {
-            stored = tasks.stop(taskId, TaskStore.STOP_PERSON, now);
-            saved = true;
-        } catch (RuntimeException e) {
-            saved = false;
-            log.warn("Intent approval: request {} is stopped in this gateway, but the stop couldn't be saved ({})",
-                    taskId, e.getClass().getSimpleName());
-        }
-        holds.taskStopped(taskId, state, TaskStore.STOP_PERSON, RequestStopService.CARD_REASON, now);
-        boolean stoppedNow = RequestStopService.recordsTheStop(result == TaskCheck.Result.VALID, first, saved, stored,
-                state);
-        if (!saved && result == TaskCheck.Result.VALID) {
+        Stopped stopped = stopRequest(taskId, t, now);
+        boolean stoppedNow = stopped.recorded();
+        if (!stopped.saved() && result == TaskCheck.Result.VALID) {
             if (stoppedNow) {
                 recordTaskStopped(o, taskId);
             }
@@ -893,6 +917,35 @@ public class ApprovalService {
         body.put("message", checksOn(o.env().tenant(), activeCardDoor(o)) ? STOPPED_NOW : STOPPED_CHECKS_OFF);
         body.put("ref", ref(o.hold().id()));
         return ok(body);
+    }
+
+    /** What stopping a request did: whether it could be saved, and whether this is the stop its record names. */
+    private record Stopped(boolean saved, boolean recorded) {
+    }
+
+    /**
+     * Stops a request the person ended, in the same order as every stop (M1): in memory first, so every later decision
+     * refuses the request at once, then the store, then the cards; its record comes after. A store failure keeps the
+     * in-memory stop and still withdraws the cards.
+     */
+    private Stopped stopRequest(UUID taskId, TaskCheck t, Instant now) {
+        TaskState state = t.task() != null && t.task().envelope() != null
+                ? states.get(taskId, Instant.ofEpochSecond(t.task().envelope().exp()))
+                : states.find(taskId).orElse(null);
+        boolean first = state != null && state.markStopped(TaskStore.STOP_PERSON);
+        boolean stored = false;
+        boolean saved;
+        try {
+            stored = tasks.stop(taskId, TaskStore.STOP_PERSON, now);
+            saved = true;
+        } catch (RuntimeException e) {
+            saved = false;
+            log.warn("Intent approval: request {} is stopped in this gateway, but the stop couldn't be saved ({})",
+                    taskId, e.getClass().getSimpleName());
+        }
+        holds.taskStopped(taskId, state, TaskStore.STOP_PERSON, RequestStopService.CARD_REASON, now);
+        return new Stopped(saved, RequestStopService.recordsTheStop(t.result() == TaskCheck.Result.VALID, first, saved,
+                stored, state));
     }
 
     /** The record of a request the person's Stop stopped, under its run. Never throws. */
@@ -1113,6 +1166,152 @@ public class ApprovalService {
         return new Ran(claimed.get(), run, finished);
     }
 
+    // ── A request's plan (build order step 114) ─────────────────────────────────────────
+
+    /**
+     * Confirm a request's plan with what the person filled in: read the way their message is read, and confirmed only
+     * when all of it reads, with the answer's record in the same transaction. Nothing runs here: the request goes on as
+     * they confirmed it once they go on in their chat. What they typed is never recorded, only told back to them.
+     */
+    private Reply confirmPlan(ApprovalGuard.Person p, Owned o, List<PlanReader.Given> given, Instant now) {
+        String answer = "APPROVE";
+        Reply notWaiting = notWaiting(p, o, answer, now);
+        if (notWaiting != null) {
+            return notWaiting;
+        }
+        TaskCheck t = tasks.check(o.hold().taskId(), o.env().task().s256(), o.env().owner().sub(),
+                o.env().owner().idp(), o.env().tenant(), now, true);
+        Reply ended = requestEnded(p, o, answer, t, now);
+        if (ended != null) {
+            return ended;
+        }
+        TaskEnvelope task = t.task().envelope();
+        if (!waitsForThis(o, t.task())) {
+            // The card and the plan sealed in its request don't fit together: it was changed outside the gateway.
+            return refusedWaiting(p, o, answer, 409, "RECORD_CHANGED", PlanCard.RECORD_CHANGED);
+        }
+        if (given == null) {
+            return refusedWaiting(p, o, answer, 422, "PLAN_NEEDED", PlanCard.FILL_IN);
+        }
+        DoorKinds k = kindsOf(task);
+        DoorLimits last = limitsOf(task);
+        PlanReader.Reading read;
+        try {
+            read = PlanReader.read(task.task(), given, k, last.changeLifetime(), last.readLifetime(), now);
+        } catch (IllegalArgumentException e) {
+            return refusedWaiting(p, o, answer, 422, "PLAN_NEEDED", PlanCard.FILL_IN);
+        }
+        PlanAnswer said = read.answer();
+        if (said == null) {
+            // The record says only that it couldn't be read; what is wrong with each box goes back to the person alone.
+            Reply again = refusedWaiting(p, o, answer, 422, "PLAN_UNREAD", PlanCard.problem(read.problems()));
+            again.body().put("problems", PlanCard.problems(read.problems()));
+            return again;
+        }
+        TaskState state = states.get(o.hold().taskId(), Instant.ofEpochSecond(task.exp()));
+        HoldService.Claim claim = holds.confirmPlan(o.check(), said, state, now,
+                () -> answered(p, o, answer, null, null, PlanCard.counts(said), AuditGapTracker.Reason.ANSWER_REFUSED));
+        if (claim != HoldService.Claim.WON) {
+            return claimLost(p, o, answer, claim, now);
+        }
+        logAnswer(null, answer, "CONFIRMED", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", PlanCard.STATUS_CONFIRMED);
+        body.put("message", PlanCard.CONFIRMED);
+        body.put("ref", ref(o.hold().id()));
+        Map<String, Object> plan = new LinkedHashMap<>();
+        plan.put("title", task.task().plan().title());
+        plan.put("steps", PlanCard.confirmed(task.task().plan(), said, k));
+        body.put("plan", plan);
+        return ok(body);
+    }
+
+    /** Whether a card is the one its request's plan waits on, as the plan sealed in the request says. */
+    private static boolean waitsForThis(Owned o, StoredTask t) {
+        return t != null && t.envelope().task().plan() != null && t.plan().at() == PlanState.At.WAITING
+                && o.hold().id().equals(t.plan().cardId());
+    }
+
+    /**
+     * Not now: the person doesn't go ahead with the plan. Its card closes and the request stops with it, so nothing of
+     * it runs and every screen says it ended. A stop that can't be saved changes nothing about that: a plan the person
+     * didn't confirm lets no step run.
+     */
+    private Reply notNow(ApprovalGuard.Person p, Owned o, Instant now) {
+        String answer = "REJECT";
+        UUID taskId = o.hold().taskId();
+        TaskCheck t = null;
+        try {
+            // Read while the card still waits: until then the request lasts at least as long as its card.
+            t = tasks.check(taskId, o.env().task().s256(), o.env().owner().sub(), o.env().owner().idp(),
+                    o.env().tenant(), now, true);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: request {} couldn't be read to stop it ({}); its plan is declined all the same",
+                    taskId, e.getClass().getSimpleName());
+        }
+        boolean closed;
+        try {
+            closed = store.markNotAdded(o.check(), "not confirmed by the person", now);
+        } catch (RuntimeException e) {
+            log.warn("Intent approval: couldn't close the plan on hold {} ({})", o.hold().id(),
+                    e.getClass().getSimpleName());
+            return error(503, BUSY, true, true);
+        }
+        if (!closed) {
+            return afterLost(p, o, answer, now);
+        }
+        boolean stoppedNow = t != null && t.isValid() && stopRequest(taskId, t, now).recorded();
+        answeredAnyway(p, o, answer, Map.of("requestStopped", stoppedNow));
+        if (stoppedNow) {
+            recordTaskStopped(o, taskId);
+        }
+        logAnswer(null, answer, "NOT_CONFIRMED", o);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("outcome", "declined");
+        // Only On checks the request's later steps; outside On, saying "nothing will run" would be false.
+        body.put("message", checksOn(o.env().tenant(), activeCardDoor(o)) ? PlanCard.NOT_NOW
+                : PlanCard.NOT_NOW_CHECKS_OFF);
+        body.put("ref", ref(o.hold().id()));
+        return ok(body);
+    }
+
+    /**
+     * A request's plan as the approvals page shows it: what each step does, a box for each value it needs with what the
+     * person's message already says, the request it belongs to and the assistant that asked. When the plan can't be read
+     * or doesn't check out, it can only be answered with Not now.
+     */
+    private Map<String, Object> planCard(Owned o, Instant now, Map<String, String> agentNames, Wording said) {
+        StoredHold h = o.hold();
+        HoldEnvelope env = o.env();
+        StoredTask t = storedRequestOf(o, now);
+        TaskEnvelope task = t != null ? t.envelope() : null;
+        boolean waits = waitsForThis(o, t);
+        CardWords w = words;
+        Map<String, Object> card = new LinkedHashMap<>();
+        card.put("id", h.id().toString());
+        card.put("ref", ref(h.id()));
+        card.put("kind", kindWord(h.kind()));
+        card.put("title", title(h.card(), said));
+        card.put("label", label(o, now, said));
+        card.put("meaning", meaning(o, now, said));
+        card.put("ruleKind", ruleKind(env));
+        card.put("reason", sentence(env.reason()));
+        card.put("plan", waits ? PlanCard.toFill(task.task().plan(), kindsOf(task)) : null);
+        card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
+        card.put("request", w != null && t != null && w.views() != null ? w.views().summary(t) : null);
+        List<String> warned = new ArrayList<>();
+        unmatchedWarning(task, said, warned);
+        card.put("warnings", warned);
+        card.put("outside", outsideBanner(env, said));
+        card.put("answers", List.of("approve", "reject"));
+        card.put("canRun", waits);
+        card.put("note", waits ? null : (task == null ? PlanCard.UNREADABLE : PlanCard.RECORD_CHANGED) + " "
+                + PlanCard.STILL_NOT_NOW);
+        card.put("heldAt", Instant.ofEpochSecond(env.iat()).toString());
+        card.put("expiresAt", Instant.ofEpochSecond(env.exp()).toString());
+        return card;
+    }
+
     // ── Values to add (build order step 69) ──────────────────────────────────────────────────────────────
 
     /**
@@ -1260,9 +1459,10 @@ public class ApprovalService {
         card.put("values", values);
         card.put("waiting", waitingSteps(first.hold().taskId(), now));
         CardWords w = words;
-        TaskEnvelope task = w != null ? requestOf(first, now) : null;
+        StoredTask stored = w != null ? storedRequestOf(first, now) : null;
+        TaskEnvelope task = stored != null ? stored.envelope() : null;
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
-        card.put("request", task != null && w.views() != null ? w.views().summary(task) : null);
+        card.put("request", stored != null && w.views() != null ? w.views().summary(stored) : null);
         // adding a value raises the allowance: no allowance warning
         List<String> warned = warnings(env, true, said);
         warned.addAll(0, EarlierCard.lines(task, shown, task != null ? kindsOf(task) : null, said));
@@ -1362,7 +1562,12 @@ public class ApprovalService {
 
     /** What a hold is on every screen: a "continue?" question, a value to add (build order step 69), or an action. */
     static String kindWord(HoldKind kind) {
-        return kind == HoldKind.BUDGET ? "continue" : kind == HoldKind.ADD ? "add" : "action";
+        return switch (kind) {
+            case BUDGET -> "continue";
+            case ADD -> "add";
+            case PLAN -> "plan"; // build order step 114
+            default -> "action";
+        };
     }
 
     /** Finishes a claimed hold with its run's outcome, and records the run. Never throws. */
@@ -1512,8 +1717,8 @@ public class ApprovalService {
         }
         if (claim == HoldService.Claim.RECORD_CHANGED) {
             // Build order step 70: nothing changed; the card still waits and can only be left out.
-            recordRefused(p, o, answer, "RECORD_CHANGED", ADD_RECORD_CHANGED);
-            return error(409, ADD_RECORD_CHANGED, true, false);
+            return refusedWaiting(p, o, answer, 409, "RECORD_CHANGED", o.hold().kind() == HoldKind.PLAN
+                    ? PlanCard.RECORD_CHANGED : ADD_RECORD_CHANGED);
         }
         return afterLost(p, o, answer, now);
     }
@@ -1632,6 +1837,14 @@ public class ApprovalService {
         if (h.kind() == HoldKind.ADD && h.status().isAdded()) {
             // The person decides whether to add the value; whatever its waiting look-up did since is another matter.
             return refused(p, o, answer, 409, "NOT_WAITING", "This was already added.");
+        }
+        if (h.kind() == HoldKind.PLAN && h.status() != HoldStatus.CANCELLED) {
+            // Build order step 114: a plan in its own words; one withdrawn says by what, as every card does.
+            return switch (h.status()) {
+                case PENDING, EXPIRED -> refused(p, o, answer, 410, "EXPIRED", PlanCard.TOO_LATE);
+                case REJECTED -> refused(p, o, answer, 409, "NOT_WAITING", PlanCard.ALREADY_DECLINED);
+                default -> refused(p, o, answer, 409, "NOT_WAITING", PlanCard.ALREADY_CONFIRMED);
+            };
         }
         return switch (h.status()) {
             case PENDING, EXPIRED -> refused(p, o, answer, 410, "EXPIRED", EXPIRED);
@@ -1843,16 +2056,36 @@ public class ApprovalService {
             return refusedWaiting(p, o, answer, 409, "CANNOT_RUN", "The value to confirm is missing from this action, "
                     + "so it can't be run from here. You can decline it.");
         }
-        String what = retypeWhat(env.flags().effect());
+        String what = retypeWhat(env);
         if (retyped == null || retyped.isBlank()) {
             return refusedWaiting(p, o, answer, 422, "RETYPE_NEEDED", "Type the " + what + " to confirm this action.");
         }
-        if (retyped.length() > MAX_RETYPED
-                || !IntentFactsService.retypeMatches(env.flags().effect(), held, retyped, task, kindsOf(task))) {
+        if (retyped.length() > MAX_RETYPED || !typedAgain(env, r.args(), held, retyped, task)) {
             return refusedWaiting(p, o, answer, 422, "RETYPE_MISMATCH", "That doesn't match this action's " + what
                     + ". Nothing was run.");
         }
         return null;
+    }
+
+    /**
+     * Whether what the person typed is the held step's value. An amount of money is read as the amounts in a message
+     * are, in the step's own currency (build order step 114): 42.5 is what "42.50", "$42.50" and "USD 42.50" say, and
+     * not what "EUR 42.50" says. Any other value, and one that can't be read as one amount, is compared as the facts
+     * compare it.
+     */
+    private boolean typedAgain(HoldEnvelope env, Map<String, Object> args, Object held, String typed,
+                               TaskEnvelope task) {
+        DoorKinds k = kindsOf(task);
+        if (ToolEffect.WRITE.name().equals(env.flags().effect()) && IntentFactsService.moneyInput(env.retypeArg())) {
+            MessageScanner scanner = scanner();
+            MessageScanner.Retypes read = scanner.inputRetypes(args, env.retypeArg(), k);
+            if (read.typable() && read.values().size() == 1
+                    && read.values().get(0).kind().startsWith(MessageScanner.AMOUNT_KIND + ":")) {
+                MessageScanner.Retype want = read.values().get(0);
+                return want.key().equals(scanner.typedKey(want.kind(), typed, k));
+            }
+        }
+        return IntentFactsService.retypeMatches(env.flags().effect(), held, typed, task, k);
     }
 
     private static boolean needsRetype(HoldEnvelope env) {
@@ -1903,8 +2136,10 @@ public class ApprovalService {
         return newRecipient(env) ? "unnamed" : retypeBecause(env.flags());
     }
 
-    private static String retypeWhat(String effect) {
-        return ToolEffect.SEND.name().equals(effect) ? "recipient" : "quantity";
+    /** What the person types again: who a send goes to, else how much a change is, an amount when it is money. */
+    private static String retypeWhat(HoldEnvelope env) {
+        return ToolEffect.SEND.name().equals(env.flags().effect()) ? "recipient"
+                : IntentFactsService.moneyInput(env.retypeArg()) ? "amount" : "quantity";
     }
 
     // ── Cards ────────────────────────────────────────────────────────────────────────────────────────────
@@ -1918,7 +2153,8 @@ public class ApprovalService {
         Prepared r = env.call() != null ? prepare(o) : null;
         CardWords w = words;
         EarlierUse uses = env.earlier();
-        TaskEnvelope task = w != null || uses != null ? requestOf(o, now) : null;
+        StoredTask stored = w != null || uses != null ? storedRequestOf(o, now) : null;
+        TaskEnvelope task = stored != null ? stored.envelope() : null;
         // Build order step 113: a step with values from earlier messages can be approved only while the request's list of
         // them can be read: what the card can't restate, or ask about, nobody agrees to.
         List<EarlierValue> earlier = EarlierCard.valuesOf(uses, task);
@@ -1964,7 +2200,7 @@ public class ApprovalService {
         Map<String, Object> roles = w != null ? roles(held, env, values, task, cardKinds) : null;
         card.put("roles", blind ? null : roles);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
-        card.put("request", w != null && task != null && w.views() != null ? w.views().summary(task) : null);
+        card.put("request", w != null && stored != null && w.views() != null ? w.views().summary(stored) : null);
         // Build order step 79: the request's first card for a change or a send says what the gateway understood the
         // request to be, once, so a misread request is caught before anything that matters runs.
         card.put("understood", card.get("request") != null && firstConsequential(o) ? understood(said) : null);
@@ -2016,7 +2252,7 @@ public class ApprovalService {
         if (needsRetype(env) && r != null && r.args() != null && r.args().get(env.retypeArg()) != null) {
             retype = new LinkedHashMap<>();
             retype.put("field", env.retypeArg());
-            retype.put("what", retypeWhat(env.flags().effect()));
+            retype.put("what", retypeWhat(env));
             retype.put("because", retypeBecause(env)); // build order step 91: "unnamed" for a new recipient
         }
         card.put("retype", retype);
@@ -2075,6 +2311,12 @@ public class ApprovalService {
      * tenant), also once it has ended or was stopped; null otherwise.
      */
     private TaskEnvelope requestOf(Owned o, Instant now) {
+        StoredTask t = storedRequestOf(o, now);
+        return t != null ? t.envelope() : null;
+    }
+
+    /** As {@link #requestOf}, with where it stands: its status, and its plan when it has one (build order step 114). */
+    private StoredTask storedRequestOf(Owned o, Instant now) {
         HoldEnvelope env = o.env();
         if (o.hold().taskId() == null || env.task() == null || env.owner() == null) {
             return null;
@@ -2083,7 +2325,8 @@ public class ApprovalService {
             TaskCheck t = tasks.check(o.hold().taskId(), env.task().s256(), env.owner().sub(), env.owner().idp(),
                     env.tenant(), now, true);
             return switch (t.result()) {
-                case VALID, STOPPED, REVOKED, SUPERSEDED, EXPIRED -> t.task() != null ? t.task().envelope() : null;
+                case VALID, STOPPED, REVOKED, SUPERSEDED, EXPIRED -> t.task() != null && t.task().envelope() != null
+                        ? t.task() : null;
                 default -> null;
             };
         } catch (RuntimeException e) {
@@ -2391,6 +2634,7 @@ public class ApprovalService {
      */
     static String title(HoldCard card, Wording w) {
         return switch (card) {
+            case PLAN -> "A plan for you to confirm before anything runs"; // build order step 114
             case HANDOVER -> "This hands your request to another assistant";
             case CHANGED_TOOL -> "This uses a tool that changed since it was reviewed";
             case UNLABELLED -> "This uses a tool nobody has reviewed yet";
@@ -2488,6 +2732,10 @@ public class ApprovalService {
     static String label(Owned o, Instant now, Wording w) {
         StoredHold h = o.hold();
         boolean question = h.kind() == HoldKind.BUDGET;
+        if (h.kind() == HoldKind.PLAN) {
+            String stands = PlanCard.label(h, now); // build order step 114
+            return stands != null ? stands : withdrawnLabel(h, "Withdrawn");
+        }
         if (answerHeld(h)) {
             // Build order step 98: an answer kept for the person, released to the assistant or not.
             return switch (statusWord(h, now)) {
@@ -2558,6 +2806,9 @@ public class ApprovalService {
         boolean question = h.kind() == HoldKind.BUDGET;
         boolean carriesCall = o.env().call() != null;
         String status = statusWord(h, now);
+        if (h.kind() == HoldKind.PLAN) {
+            return PlanCard.meaning(h, now); // build order step 114
+        }
         if (h.kind() == HoldKind.ADD) {
             if ("expired".equals(status)) {
                 return "Nobody answered in time, so it wasn't added and nothing waiting on it ran. Send your message "
@@ -2589,7 +2840,14 @@ public class ApprovalService {
         return com.ws.wsAgenticSecurityGateway.intent.model.RuleKind.ofAsk(env != null ? env.askedBy() : null).name();
     }
 
+    /**
+     * Where a card stands, in one word for every screen. A confirmed plan (build order step 114) reads "confirmed",
+     * also once the request went on with it: nothing ran for the card itself, as "done" would say.
+     */
     static String statusWord(StoredHold h, Instant now) {
+        if (h.kind() == HoldKind.PLAN && h.status().isAdded()) {
+            return PlanCard.STATUS_CONFIRMED;
+        }
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "waiting" : "expired";
             case EXECUTING -> "running";
@@ -2613,6 +2871,9 @@ public class ApprovalService {
         boolean question = h.kind() == HoldKind.BUDGET;
         if (h.kind() == HoldKind.ADD) {
             return addStatusMessage(o, now, w);
+        }
+        if (h.kind() == HoldKind.PLAN && h.status() != HoldStatus.CANCELLED) {
+            return PlanCard.message(h, now); // build order step 114
         }
         if (answerHeld(h)) {
             return heldStatusMessage(h, now);
@@ -2738,10 +2999,15 @@ public class ApprovalService {
             // Build order step 69: which value, hidden with its match (step 58), for the run's grants.
             payload.put("value", holds.hiddenValue(env.tenant(), shownOf(o.check())));
         }
+        boolean yes = "APPROVE".equals(answer);
         String comment = PICKED_OTHER.equals(extra.get(PICK)) ? "The person meant a different one than this action used"
-                : o.hold().kind() != HoldKind.ADD ? answerComment(answer)
-                : "APPROVE".equals(answer) ? "The person added a value to this request"
-                : "The person chose not to add a value to this request";
+                : switch (o.hold().kind()) {
+                    case ADD -> yes ? "The person added a value to this request"
+                            : "The person chose not to add a value to this request";
+                    case PLAN -> yes ? "The person confirmed this request's plan"
+                            : "The person chose not to go ahead with this request's plan";
+                    default -> answerComment(answer);
+                };
         audit.recordIntentApprovalNow(ifLost, AuditEventType.INTENT_HOLD_ANSWERED, AuditStatus.SUCCESS, env.tenant(),
                 traceId != null ? traceId : env.traceId(), runCorrelationId, p.username(), p.sub(),
                 env.capability().publicName(), env.capability().server(), payload, comment,

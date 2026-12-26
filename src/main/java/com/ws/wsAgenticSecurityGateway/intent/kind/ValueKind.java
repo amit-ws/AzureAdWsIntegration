@@ -135,6 +135,12 @@ public final class ValueKind {
     private final Pattern amount;
     private final Map<String, String> choiceOf;
     private final Map<String, List<String>> choices;
+
+    /** A choice's names, each with the words people write for it, in the pack's order; empty for any other kind. */
+    public Map<String, List<String>> choices() {
+        return choices;
+    }
+
     private final Set<String> selfWords;
     private final Strength strength;
     private final String strengthWhy;

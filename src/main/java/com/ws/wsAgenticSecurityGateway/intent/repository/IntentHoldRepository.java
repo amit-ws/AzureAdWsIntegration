@@ -84,14 +84,35 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
                          @Param("exp") LocalDateTime exp);
 
     /**
+     * Build order step 114: a request's plan, confirmed by the person: PENDING to APPROVED with what they filled in,
+     * encrypted, and the keyed fingerprint of their answer, only for a PLAN hold and only before the verified expiry.
+     */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'APPROVED', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.addGrantMac = :grant, h.planAnswerEnc = :answer, h.version = h.version + 1 "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.kind = 'PLAN' AND h.expiresAt = :exp "
+            + "AND h.expiresAt > :at")
+    int markPlanConfirmed(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
+                          @Param("exp") LocalDateTime exp, @Param("grant") String grant,
+                          @Param("answer") String answer);
+
+    /** Build order step 114: the request went on with its confirmed plan: APPROVED to DONE, once, only for a PLAN hold. */
+    @Modifying
+    @Transactional
+    @Query("UPDATE IntentHoldEntity h SET h.status = 'DONE', h.statusReason = :reason, h.statusChangedAt = :at, "
+            + "h.version = h.version + 1 WHERE h.id = :id AND h.status = 'APPROVED' AND h.kind = 'PLAN'")
+    int markPlanGoing(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at);
+
+    /**
      * PENDING to EXECUTING, only before the verified expiry: the one approval that may run it (piece 9). Never a value
-     * to add, which is added first (build order step 69).
+     * to add, which is added first (build order step 69), nor a plan, which runs nothing itself (build order step 114).
      */
     @Modifying
     @Transactional
     @Query("UPDATE IntentHoldEntity h SET h.status = 'EXECUTING', h.statusReason = :reason, h.statusChangedAt = :at, "
             + "h.budgetSlot = NULL, h.version = h.version + 1 "
-            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.kind <> 'ADD' AND h.expiresAt = :exp "
+            + "WHERE h.id = :id AND h.status = 'PENDING' AND h.kind NOT IN ('ADD', 'PLAN') AND h.expiresAt = :exp "
             + "AND h.expiresAt > :at")
     int markExecuting(@Param("id") UUID id, @Param("reason") String reason, @Param("at") LocalDateTime at,
                       @Param("exp") LocalDateTime exp);
@@ -166,8 +187,9 @@ public interface IntentHoldRepository extends JpaRepository<IntentHoldEntity, UU
                              @Param("at") LocalDateTime at);
 
     /**
-     * Build order step 72: every waiting open-ended hold of a task (a "continue?" question, a value to add) to CANCELLED,
-     * because the person's newer message ended the task; its exact-action holds keep waiting. Returns how many.
+     * Build order step 72: every waiting open-ended hold of a task (a "continue?" question, a value to add, a plan) to
+     * CANCELLED, because the person's newer message ended the task; its exact-action holds keep waiting. Returns how
+     * many.
      */
     @Modifying
     @Transactional

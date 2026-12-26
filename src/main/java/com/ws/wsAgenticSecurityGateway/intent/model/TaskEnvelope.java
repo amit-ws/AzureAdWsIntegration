@@ -15,7 +15,8 @@ package com.ws.wsAgenticSecurityGateway.intent.model;
  * @param wordsS256 fingerprint of the person's exact words (unpadded base64url SHA-256 of their UTF-8 bytes)
  * @param task      the typed task
  * @param iat       when the task was created (epoch seconds)
- * @param exp       when the task expires (epoch seconds); fixed at creation, never extended
+ * @param exp       when the task expires (epoch seconds); fixed at creation, never extended. Only a request read with
+ *                  its plan (build order step 114) ends when the person's answer to it says, or with its waiting card
  * @param seal      who the request came from, the door and conversation it belongs to, the form it was read with and
  *                  the key that sealed it (build order step 65); null only in requests of earlier formats
  */

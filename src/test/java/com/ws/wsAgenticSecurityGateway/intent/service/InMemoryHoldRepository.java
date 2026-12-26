@@ -91,7 +91,7 @@ public final class InMemoryHoldRepository {
         });
 
         when(repository.markExecuting(any(), any(), any(), any())).thenAnswer(inv -> change(rows, inv.getArgument(0),
-                r -> "PENDING".equals(r.getStatus()) && !"ADD".equals(r.getKind())
+                r -> "PENDING".equals(r.getStatus()) && !"ADD".equals(r.getKind()) && !"PLAN".equals(r.getKind())
                         && r.getExpiresAt().equals(inv.getArgument(3))
                         && r.getExpiresAt().isAfter(inv.getArgument(2, LocalDateTime.class)),
                 "EXECUTING", inv.getArgument(1), inv.getArgument(2), true));
@@ -108,6 +108,23 @@ public final class InMemoryHoldRepository {
                 return 1;
             }
         });
+        when(repository.markPlanConfirmed(any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            synchronized (rows) {
+                IntentHoldEntity r = rows.get((UUID) inv.getArgument(0));
+                if (r == null || !"PENDING".equals(r.getStatus()) || !"PLAN".equals(r.getKind())
+                        || !r.getExpiresAt().equals(inv.getArgument(3))
+                        || !r.getExpiresAt().isAfter(inv.getArgument(2, LocalDateTime.class))) {
+                    return 0;
+                }
+                set(r, "APPROVED", inv.getArgument(1), inv.getArgument(2), false);
+                r.setAddGrantMac(inv.getArgument(4));
+                r.setPlanAnswerEnc(inv.getArgument(5));
+                return 1;
+            }
+        });
+        when(repository.markPlanGoing(any(), any(), any())).thenAnswer(inv -> change(rows, inv.getArgument(0),
+                r -> "APPROVED".equals(r.getStatus()) && "PLAN".equals(r.getKind()), "DONE", inv.getArgument(1),
+                inv.getArgument(2), false));
         when(repository.markAddedRunning(any(), any(), any(), any())).thenAnswer(inv -> change(rows,
                 inv.getArgument(0), r -> "APPROVED".equals(r.getStatus()) && "ADD".equals(r.getKind())
                         && r.getArgsEnc() != null && r.getExpiresAt().equals(inv.getArgument(3))

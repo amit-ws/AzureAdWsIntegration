@@ -30,6 +30,8 @@ import java.util.Set;
  *                 send that would use one is restated on a card ({@link EarlierValue}); since build order step 113 also
  *                 the values their answers brought back and who their sends went to; left out of the stored request
  *                 when there are none, so a request with none is stored as before
+ * @param plan     build order step 114: the steps the person must fill in and confirm before the request runs
+ *                 anything; null, and left out of the stored request, when it needs none
  */
 public record TaskSpec(
         List<Clause> clauses,
@@ -39,7 +41,8 @@ public record TaskSpec(
         CaptureInfo capture,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<EarlierValue> earlier,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<TaskSlot> unmatched,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Found> found) {
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Found> found,
+        @JsonInclude(JsonInclude.Include.NON_NULL) RequestPlan plan) {
 
     /**
      * Build order step 98: a recipient a directory tool found for a name the person wrote.
@@ -53,6 +56,12 @@ public record TaskSpec(
     /** The record's own constructor reads a stored request: the shorter ones are for code, never for stored bytes. */
     @JsonCreator
     public TaskSpec {
+    }
+
+    /** A request with no plan to confirm (every request before build order step 114). */
+    public TaskSpec(List<Clause> clauses, List<ExcludedValue> excluded, List<Money> ceilings, List<OfferCause> offer,
+                    CaptureInfo capture, List<EarlierValue> earlier, List<TaskSlot> unmatched, List<Found> found) {
+        this(clauses, excluded, ceilings, offer, capture, earlier, unmatched, found, null);
     }
 
     /** A request with no recipient found in a directory (every request before build order step 98). */
@@ -76,7 +85,12 @@ public record TaskSpec(
     /** The same request with these earlier values as its context (build order step 75). */
     public TaskSpec withEarlier(List<EarlierValue> values) {
         return new TaskSpec(clauses, excluded, ceilings, offer, capture,
-                values == null || values.isEmpty() ? null : List.copyOf(values), unmatched, found);
+                values == null || values.isEmpty() ? null : List.copyOf(values), unmatched, found, plan);
+    }
+
+    /** The same request, which runs nothing until the person confirms this plan (build order step 114). */
+    public TaskSpec withPlan(RequestPlan steps) {
+        return new TaskSpec(clauses, excluded, ceilings, offer, capture, earlier, unmatched, found, steps);
     }
 
     /**
@@ -85,7 +99,7 @@ public record TaskSpec(
      */
     public TaskSpec withUnmatched(List<TaskSlot> names) {
         return new TaskSpec(clauses, excluded, ceilings, offer, capture, earlier,
-                names == null || names.isEmpty() ? null : List.copyOf(names), found);
+                names == null || names.isEmpty() ? null : List.copyOf(names), found, plan);
     }
 
     /**
@@ -108,7 +122,7 @@ public record TaskSpec(
             all.add(one);
         }
         return new TaskSpec(List.copyOf(parts), excluded, ceilings, offer, capture, earlier, unmatched,
-                List.copyOf(all));
+                List.copyOf(all), plan);
     }
 
     /**

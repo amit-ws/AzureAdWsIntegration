@@ -9,12 +9,14 @@ Each folder here holds one reference setup in two files:
   below).
 
 `finance/` is the finance demo's setup: one label per tool or skill of the finance demo, and its config pack (version
-13; placing an order moves money, so it asks the person every time).
+14; placing an order moves money, so it asks the person every time; "prepare my board summary" shows a plan to fill in
+first).
 
 `support/` is the customer support setup (build order step 104), a second business set up with no engine change. Its
 twelve labels are the ones the gateway drafted once the support samples' three servers (help desk, commerce, billing)
-and three agents were connected, approved as drafted and exported. Its config pack (version 2) is written by hand while
-drafting packs waits (build order steps 80 to 82); version 2 shows the request reader a refund and a reply in one request, each record
+and three agents were connected, approved as drafted and exported. Its config pack (version 4) is written by hand while
+drafting packs waits (build order steps 80 to 82); version 4 adds the plan for handling a return (build order step 114)
+and version 2 shows the request reader a refund and a reply in one request, each record
 named (build order step 106: shown only one-part requests, the reader left out the ticket a reply was about). It reads requests about the tickets, orders, payments,
 subscriptions and customers a person names by their numbers, a search across tickets, a refund of a payment (it moves
 money, so it asks the person every time; a refund's reason is the way it goes) and a public reply on a ticket to its
@@ -86,6 +88,7 @@ The sections:
 - `FORM`: one part of a request the door reads (`read`, `change` or `send`, at most one form each), through one of the
   pack's actions with a matching effect. Its `slots` say which roles it keeps, of which kind, and how (`is`,
   `exactly`, `as typed`, `at most`); `openWords` and `openPhrases` let a read reach values the request doesn't name.
+  A slot may also say how a plan's card asks for it: its `label` there, and the `type` of its kind it must be.
   `wideWords` are the words that ask for data about no one value (the finance pack's "top movers" and "markets"): a
   read that reaches no value runs only in a request the person typed one of them in; otherwise it becomes one row on
   the request's "Add these to your request?" card. Only a read form may list them, and a word so common it also
@@ -107,6 +110,12 @@ The sections:
   any case, with any run of spaces as one and signs around them left out; a name typed with a trailing "'s" is looked
   up without it, and each value is also one of its own names. A name the person typed that no alias matches gives
   nothing: the request keeps it, and a card that asks to add a value says so.
+- `PLAN`: the steps a big goal takes (build order step 114): the `words` that ask for it ("board summary") and its
+  `steps` in order, each one a request form of the pack (`form`) with the line its card shows (`text`); a step with
+  `optional: true` may be left out by the person. At most 12 per pack. When a typed message has one of a plan's phrases
+  and leaves out something a step needs, nothing runs until the person fills in the plan's card and confirms it; what
+  they type on the card counts as typed. A message that names everything needed gets no card. The gateway takes plans
+  only from a pack an admin approved; the assistant never writes one.
 
 ### What the gateway checks
 
@@ -127,6 +136,8 @@ checks it. A pack that could misread requests is refused with a plain message na
   form reads, of that part's kind, quoted from its words, and the way a change goes in the action's own words.
 - An alias is for a kind whose names may be read as values, and gives a value written as that kind writes it. No name
   may mean two values, and an example that reads a name as such a value needs an alias that gives it that value.
+- No two plans may be asked for with the same words, and a plan is offered only while every request form its steps use
+  is in force.
 - An action that moves money (the pack says so, or what its tool declares does, or that can't be read) asks the person
   every time: the gateway doesn't check the amount a request names yet, so the pack needs an approval for it that asks
   every time, and its form and action decide only while that approval is in force. Such an action is flagged

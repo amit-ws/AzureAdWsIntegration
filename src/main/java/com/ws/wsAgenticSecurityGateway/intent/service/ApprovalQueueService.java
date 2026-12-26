@@ -298,6 +298,9 @@ public class ApprovalQueueService {
         if (h.kind() == HoldKind.ADD) {
             return addStatusMessage(h, now);
         }
+        if (h.kind() == HoldKind.PLAN && h.status() != HoldStatus.CANCELLED) {
+            return PlanCard.adminMessage(h, now); // build order step 114: never what the person filled in
+        }
         return switch (h.status()) {
             case PENDING -> h.pendingAt(now) ? "Waiting for the person." : "Nobody answered in time.";
             case APPROVED -> "Approved.";
