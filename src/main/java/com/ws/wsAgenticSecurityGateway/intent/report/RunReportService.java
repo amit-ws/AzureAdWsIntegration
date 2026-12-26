@@ -173,6 +173,34 @@ public class RunReportService {
         this.doors = doors;
     }
 
+    /** Build order step 115: the cards each request asked its person; absent in tests that don't need them. */
+    private volatile CardCounts cardCounts;
+
+    @Autowired(required = false)
+    void setCardCounts(CardCounts cardCounts) {
+        this.cardCounts = cardCounts;
+    }
+
+    /**
+     * Build order step 115: how many cards each of these runs' requests asked its person, by request; null when
+     * nothing counts them here. The cards of a turn that goes on with an earlier request belong to that request.
+     */
+    private Map<UUID, Long> cards(String tenant, List<IntentRunEntity> shown) {
+        CardCounts c = cardCounts;
+        if (c == null) {
+            return null;
+        }
+        List<UUID> tasks = shown.stream().map(IntentRunEntity::getTaskId).filter(java.util.Objects::nonNull).toList();
+        Map<UUID, Long> out = new HashMap<>();
+        c.of(tenant, tasks).forEach((task, asked) -> out.put(task, (long) asked.size()));
+        return out;
+    }
+
+    /** A run's own request's cards: null for a run with no request of its own, and when nothing counts them here. */
+    private static Long cardsOf(IntentRunEntity run, Map<UUID, Long> cards) {
+        return run.getTaskId() == null || cards == null ? null : cards.getOrDefault(run.getTaskId(), 0L);
+    }
+
     /** Build order step 114: where a request's plan is read from; absent in tests that don't need it. */
     private volatile TaskViewService views;
 
@@ -304,6 +332,7 @@ public class RunReportService {
                 stops.merge(r.getRunId(), r, (a, b) -> earlier(a, b));
             }
         }
+        Map<UUID, Long> cards = cards(tenant, shown); // build order step 115
         List<Map<String, Object>> rows = new ArrayList<>();
         for (IntentRunEntity run : shown) {
             Map<String, Object> m = runHeader(run, null);
@@ -316,6 +345,7 @@ public class RunReportService {
             n.put("steps", c[0]);
             n.put("stopped", c[1]);
             n.put("asked", c[2]);
+            n.put("cards", cardsOf(run, cards));
             n.put("wouldStop", c[3]);
             n.put("wouldAsk", c[4]);
             n.put("refusedAtDoor", c[5]);
@@ -339,6 +369,12 @@ public class RunReportService {
     @Transactional(readOnly = true, timeout = 20)
     public List<RunSteps.Step> steps(IntentRunEntity run) {
         return gather(run).steps();
+    }
+
+    /** Build order step 115: the runs of later turns that went on with this run's request, oldest first. */
+    @Transactional(readOnly = true, timeout = 5)
+    public List<IntentRunEntity> goneOnWith(IntentRunEntity run) {
+        return run == null || run.getId() == null ? List.of() : runs.findFinishing(run.getWsTenantName(), run.getId());
     }
 
     private Gathered gather(IntentRunEntity run) {
@@ -488,6 +524,7 @@ public class RunReportService {
         // Steps a door refused for who was asking (build order step 48): listed with the events, counted here.
         totals.put("refusedAtDoor", gateway.values().stream().filter(r -> DoorRefusalSteps.isRefusedStep(
                 r.getEventType(), r.getProtocolMethod(), r.getErrorCode())).count());
+        totals.put("cards", cardsOf(run, cards(tenant, List.of(run)))); // build order step 115
         out.put("counts", totals);
         List<Map<String, Object>> grants = grants(byRun);
         out.put("grants", grants); // values the person added, or chose not to (build order step 69)

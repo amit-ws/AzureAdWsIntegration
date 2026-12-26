@@ -824,8 +824,8 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
                  ToolChanged=false UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE
                  WordsWrongPlace=false
           hold: HELD <hold-1> (waiting)
-          new hold: CALL card=CHANGE_NOT_CONFIRMED asks=[CHANGE_NOT_CONFIRMED] askedBy=[intent-change-not-confirmed]
-                    retype=quantity actor=advisor ownCredentials=false hasCall=true
+          new hold: CALL card=CHANGE_NOT_CONFIRMED asks=[CHANGE_NOT_CONFIRMED] askedBy=[intent-change-not-confirmed] retype=-
+                    actor=advisor ownCredentials=false hasCall=true
                     reason: orders need your confirmation
                     call: {"quantity":10,"side":"BUY","symbol":"MSFT"}
                     flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=WRITE
@@ -1004,7 +1004,7 @@ request: READ; closed; companies TSLA (literal); side -; quantity -; send to me;
                  TaskValid=true ToolChanged=false UncoveredInput=false Unlabelled=false UnlabelledValue=false
                  WordsOutcome=NONE WordsWrongPlace=false
           hold: HELD <hold-2> (waiting)
-          new hold: CALL card=SEND asks=[SEND] askedBy=[intent-any-send] retype=to actor=advisor ownCredentials=false
+          new hold: CALL card=SEND asks=[SEND] askedBy=[intent-any-send] retype=- actor=advisor ownCredentials=false
                     hasCall=true
                     reason: sends need your confirmation
                     call: {"body":"TSLA news summary","to":"me"}
@@ -1522,8 +1522,8 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
                  ToolChanged=false UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE
                  WordsWrongPlace=false
           hold: HELD <hold-1> (waiting)
-          new hold: CALL card=CHANGE_NOT_CONFIRMED asks=[CHANGE_NOT_CONFIRMED] askedBy=[intent-change-not-confirmed]
-                    retype=quantity actor=advisor ownCredentials=false hasCall=true
+          new hold: CALL card=CHANGE_NOT_CONFIRMED asks=[CHANGE_NOT_CONFIRMED] askedBy=[intent-change-not-confirmed] retype=-
+                    actor=advisor ownCredentials=false hasCall=true
                     reason: orders need your confirmation
                     call: {"quantity":10,"side":"BUY","symbol":"MSFT"}
                     flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=WRITE
@@ -2265,100 +2265,142 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
                     call: {"function":"GLOBAL_QUOTE","symbol":"TM"}
                     flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.5     market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"HMC"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-4>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company HMC, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-4> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"HMC","shown":"HMC"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"HMC"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.6     market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"RIVN"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-5>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company RIVN, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-5> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"RIVN","shown":"RIVN"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"RIVN"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.7     market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"LCID"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-6>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company LCID, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-6> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"LCID","shown":"LCID"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"LCID"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.8     market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"NIO"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-7>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company NIO, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-7> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"NIO","shown":"NIO"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"NIO"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.9     market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"XPEV"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-8>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company XPEV, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-8> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"XPEV","shown":"XPEV"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"XPEV"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.10    market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"LI"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-9>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company LI, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-9> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"LI","shown":"LI"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"LI"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.11    market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"STLA"}
-          DENY by intent-off-task; not sent
-          agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
-          facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
+          REQUIRE_APPROVAL by intent-add-offered; not sent
+          agent: [-33020] Waiting for approval: tool 'broker_market_data' on server 'broker' — The person was asked whether to add values this step uses to the request (ref <hold-10>). This step wasn't run: if they add them, it runs once and the result goes to them, and later steps that use them run as part of the request.
+          reason: your request doesn't name the company STLA, so you're asked whether to add it
+          facts: AddOffered=true AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
                  InputNotAllowed=false LabelBroken=false Loop=false LoopCount=1 Narrowed=false NarrowedValues=0
-                 NewRecipient=false OffTask=true On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
+                 NewRecipient=false OffTask=false On=true OpenTargetsUsed=0 OpenTask=true OutsideContentRead=false
                  OutsideContentSource=none OverLimit=false PastedValue=false PlanToConfirm=false PlantedInstructions=false
-                 QuestionOrCondition=false ReasonCode=OPEN_ROOM_USED SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
+                 QuestionOrCondition=false ReasonCode=ADD_TO_REQUEST SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=4 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
+          hold: ADD_ASKED <hold-10> (waiting)
+          new hold: ADD card=ADD asks=[ADD] askedBy=[intent-add-offered] retype=- actor=market-data ownCredentials=false
+                    hasCall=false add={"key":"STLA","shown":"STLA"} carriesCall=true needs=1
+                    reason: a value your request doesn't name
+                    call: {"function":"GLOBAL_QUOTE","symbol":"STLA"}
+                    flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 1.1.12    market-data -> broker_market_data {"function":"GLOBAL_QUOTE","symbol":"BYDDY"}
           DENY by intent-off-task; not sent
           agent: [-33003] Policy decision: access denied: tool 'broker_market_data' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
+          reason: a request can ask to add at most 10 companies you didn't name, and this step would go past that
           facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
@@ -2374,13 +2416,27 @@ step list:
   WAITING tool broker.market_data <hold-1>
   WAITING tool broker.market_data <hold-2>
   WAITING tool broker.market_data <hold-3>
-  BLOCKED x8 tool broker.market_data: a request can ask to add at most 3 companies you didn't name, and this step would go past that
+  WAITING tool broker.market_data <hold-4>
+  WAITING tool broker.market_data <hold-5>
+  WAITING tool broker.market_data <hold-6>
+  WAITING tool broker.market_data <hold-7>
+  WAITING tool broker.market_data <hold-8>
+  WAITING tool broker.market_data <hold-9>
+  WAITING tool broker.market_data <hold-10>
+  BLOCKED tool broker.market_data: a request can ask to add at most 10 companies you didn't name, and this step would go past that
   DONE agent market-data.quote
   DONE agent advisor.analyze (from you)
 holds:
   <hold-1> ADD ADD broker_market_data PENDING
   <hold-2> ADD ADD broker_market_data PENDING
   <hold-3> ADD ADD broker_market_data PENDING
+  <hold-4> ADD ADD broker_market_data PENDING
+  <hold-5> ADD ADD broker_market_data PENDING
+  <hold-6> ADD ADD broker_market_data PENDING
+  <hold-7> ADD ADD broker_market_data PENDING
+  <hold-8> ADD ADD broker_market_data PENDING
+  <hold-9> ADD ADD broker_market_data PENDING
+  <hold-10> ADD ADD broker_market_data PENDING
 -- intent off
 1         console -> advisor.analyze {"input":"Compare Tesla with its main rivals"} [words]
           ALLOW by allow-all; sent
@@ -2865,7 +2921,7 @@ holds:
 1.1       advisor -> broker_send_report {"body":"TSLA news summary","to":"me"}
           ALLOW by allow-all; sent
 
-== d3-open-one-call-over: an open request: one news look-up names four companies the person didn't name, then the same look-up with three
+== d3-open-one-call-over: an open request: one news look-up names eleven companies the person didn't name, then the same look-up with three
 words: Compare Tesla with its main rivals
 request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captured by model
 -- intent on
@@ -2893,10 +2949,10 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
                  QuestionOrCondition=false ReasonCode=ON_TASK SealOutcome=CARRIED SendNotAsked=false StepAllowance=30
                  StepMood=PLAIN StepsUsed=2 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
-1.1.1     news -> broker_news_sentiment {"tickers":"TSLA,GM,F,TM,HMC"}
+1.1.1     news -> broker_news_sentiment {"tickers":"TSLA,GM,F,TM,HMC,RIVN,LCID,NIO,XPEV,LI,STLA,BYDDY"}
           DENY by intent-off-task; not sent
           agent: [-33003] Policy decision: access denied: tool 'broker_news_sentiment' on server 'broker' — Policy violation: This step is outside what the person asked for, so it was not run.
-          reason: a request can ask to add at most 3 companies you didn't name, and this step would go past that
+          reason: a request can ask to add at most 10 companies you didn't name, and this step would go past that
           facts: AddOffered=false AnswerHeld=false AnySend=false BoundValues=0 BudgetQuestionPending=false BudgetReached=false
                  ChangeInResearch=false ChangeNotConfirmed=false EarlierValue=false Effect=READ Fallback=false
                  FreeTextValue=false Handover=false HandoverAsk=false HandoverCarries=0 HandoverValues=none HandsOn=false
@@ -2935,7 +2991,7 @@ request: READ; open; companies TSLA (mapped); side -; quantity -; no send; captu
                     flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=READ
 end: request ACTIVE; steps used 2; companies added 0; extra allowances 0; outside content news.sentiment; continue? question none
 step list:
-  BLOCKED tool broker.news_sentiment: a request can ask to add at most 3 companies you didn't name, and this step would go past that
+  BLOCKED tool broker.news_sentiment: a request can ask to add at most 10 companies you didn't name, and this step would go past that
   WAITING tool broker.news_sentiment <hold-1>
   DONE agent news.sentiment
   DONE agent advisor.analyze (from you)
@@ -2948,7 +3004,7 @@ holds:
           ALLOW by allow-all; sent
 1.1       advisor -> news.sentiment {"input":"News for TSLA and its rivals"}
           ALLOW by allow-all; sent
-1.1.1     news -> broker_news_sentiment {"tickers":"TSLA,GM,F,TM,HMC"}
+1.1.1     news -> broker_news_sentiment {"tickers":"TSLA,GM,F,TM,HMC,RIVN,LCID,NIO,XPEV,LI,STLA,BYDDY"}
           ALLOW by allow-all; sent
 1.1.2     news -> broker_news_sentiment {"tickers":"TSLA,GM,F,TM"}
           ALLOW by allow-all; sent
@@ -2984,8 +3040,8 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
                  ToolChanged=false UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE
                  WordsWrongPlace=false
           hold: HELD <hold-1> (waiting)
-          new hold: CALL card=CHANGE_NOT_CONFIRMED asks=[CHANGE_NOT_CONFIRMED] askedBy=[intent-change-not-confirmed]
-                    retype=quantity actor=advisor ownCredentials=false hasCall=true
+          new hold: CALL card=CHANGE_NOT_CONFIRMED asks=[CHANGE_NOT_CONFIRMED] askedBy=[intent-change-not-confirmed] retype=-
+                    actor=advisor ownCredentials=false hasCall=true
                     reason: orders need your confirmation
                     call: {"quantity":10,"side":"BUY","symbol":"MSFT"}
                     flags: outsideContent=false source=- fallback=false budgetReached=false labelBroken=false effect=WRITE
@@ -3049,7 +3105,7 @@ request: WRITE; closed; companies MSFT (literal); side BUY; quantity 10; no send
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
           hold: HELD <hold-1> (waiting)
           new hold: CALL card=CONDITION asks=[CONDITION, CHANGE_NOT_CONFIRMED]
-                    askedBy=[intent-change-not-confirmed, intent-question-or-condition] retype=quantity actor=advisor
+                    askedBy=[intent-change-not-confirmed, intent-question-or-condition] retype=- actor=advisor
                     ownCredentials=false hasCall=true
                     reason: your request asked for this only on a condition the gateway can't check, so it needs your OK
                     call: {"quantity":10,"side":"BUY","symbol":"MSFT"}
@@ -4295,7 +4351,7 @@ request: READ; closed; companies none; side -; quantity -; no send; captured by 
                  StepMood=PLAIN StepsUsed=5 TaskId=<task> TaskMode=READ TaskStatus=VALID TaskValid=true ToolChanged=false
                  UncoveredInput=false Unlabelled=false UnlabelledValue=false WordsOutcome=NONE WordsWrongPlace=false
           hold: HELD <hold-5> (waiting)
-          new hold: CALL card=SEND asks=[SEND] askedBy=[intent-any-send] retype=to actor=advisor ownCredentials=false
+          new hold: CALL card=SEND asks=[SEND] askedBy=[intent-any-send] retype=- actor=advisor ownCredentials=false
                     hasCall=true
                     reason: sends need your confirmation
                     call: {"body":"TSLA news summary","to":"ana@example.com"}

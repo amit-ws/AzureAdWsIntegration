@@ -80,6 +80,9 @@ public class TaskViewService {
     /** Build order step 98: the box's words while the answer may be finished with an answer the person released. */
     static final String RELEASED_NOTE = "The answer you released is ready. Finish the answer to get the agent's reply "
             + "with it.";
+    /** Build order step 115: the box's words while the answer may be finished with what the person added. */
+    static final String ADDED_NOTE = "What you added is part of your request now. Finish the answer to get the agent's "
+            + "reply with it.";
 
     private final TaskStore tasks;
     private final TaskStateRegistry states;
@@ -143,6 +146,14 @@ public class TaskViewService {
         this.results = results;
     }
 
+    /** Build order step 115: whether an answer can be finished with what the person added. Absent: never offered. */
+    private volatile GoOnWithAdded goOnWithAdded;
+
+    @Autowired(required = false)
+    public void setGoOnWithAdded(GoOnWithAdded goOnWithAdded) {
+        this.goOnWithAdded = goOnWithAdded;
+    }
+
     /** The door the person's turns are at: the app they signed in to (build order step 44), the console by default. */
     private String doorOf(ApprovalGuard.Person p) {
         return p.client() != null ? p.client() : properties.getFrontDoorAzp();
@@ -204,11 +215,13 @@ public class TaskViewService {
         body.put("steps", steps);
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         List<Map<String, Object>> approvals = approvals(p, t, now);
-        Map<String, Object> finish = finish(t, status, now, releasedOnly(approvals));
+        Map<String, Object> values = values(p, t);
+        Map<String, Object> finish = finish(t, status, now, releasedOnly(approvals),
+                values.get("added") instanceof List<?> added && !added.isEmpty());
         String next = nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available")));
         task.put("nextStep", NEXT_FINISH.equals(next) && Boolean.TRUE.equals(finish.get("plan")) ? NEXT_GO_ON : next);
         body.put("approvals", approvals);
-        body.put("values", values(p, t));
+        body.put("values", values);
         body.put("bound", bound(p, t)); // build order step 97
         body.put("money", money(t, now)); // build order step 101
         // Build order step 98: the recipients a directory tool found for names the person wrote, so they see them
@@ -299,9 +312,12 @@ public class TaskViewService {
      * Build order step 71: whether the person can finish the answer now ("Finish the answer"): a result of an action
      * they approved is kept for the request and hasn't been used yet, and the request wasn't stopped. {@code until}
      * is when that time ends. Also while the person confirmed the request's plan and no step went on with it yet (build
-     * order step 114, {@code plan}): the same turn then goes on with the plan.
+     * order step 114, {@code plan}): the same turn then goes on with the plan. And, while the request may still run,
+     * once they added a value to it that no turn has gone on with yet (build order step 115, {@code added}).
+     *
+     * @param anyAdded whether the person added any value to the request: without one the last is never looked up
      */
-    private Map<String, Object> finish(StoredTask t, String status, Instant now, boolean released) {
+    private Map<String, Object> finish(StoredTask t, String status, Instant now, boolean released, boolean anyAdded) {
         Map<String, Object> out = new LinkedHashMap<>();
         Optional<RequestResultStore.Window> w = Optional.empty();
         RequestResultStore r = results;
@@ -315,11 +331,15 @@ public class TaskViewService {
         }
         boolean available = w.isPresent() && w.get().served() < w.get().kept();
         boolean goOn = !available && "active".equals(status) && t.plan().confirmed() && !t.plan().going();
-        out.put("available", available || goOn);
+        GoOnWithAdded g = goOnWithAdded;
+        boolean added = !available && !goOn && anyAdded && g != null && "active".equals(status) && g.ready(t, null, now);
+        out.put("available", available || goOn || added);
         out.put("until", available ? w.get().until().toString()
-                : goOn ? Instant.ofEpochSecond(t.envelope().exp()).toString() : null);
-        out.put("note", available ? released ? RELEASED_NOTE : FINISH_NOTE : goOn ? PlanCard.GO_ON_NOTE : null);
+                : goOn || added ? Instant.ofEpochSecond(t.envelope().exp()).toString() : null);
+        out.put("note", available ? released ? RELEASED_NOTE : FINISH_NOTE : goOn ? PlanCard.GO_ON_NOTE
+                : added ? ADDED_NOTE : null);
         out.put("plan", goOn ? Boolean.TRUE : null);
+        out.put("added", added ? Boolean.TRUE : null);
         // Build order step 98: what the person approved was only to release an answer: nothing ran for it.
         out.put("released", available && released ? Boolean.TRUE : null);
         return out;

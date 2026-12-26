@@ -816,13 +816,19 @@ class ApprovedRunTest {
 
     /** The real facts on this test's task (an order of 10 TSLA, sending asked or not), with the given reviews. */
     private IntentFactsService realFacts(boolean sendAsked, ToolLabelCatalog labels) {
+        return realFacts(sendAsked, "10", labels);
+    }
+
+    /** As above, for an order of this many TSLA; null when the request doesn't say how many. */
+    private IntentFactsService realFacts(boolean sendAsked, String quantity, ToolLabelCatalog labels) {
         IntentProperties props = new IntentProperties();
         registry = new TaskStateRegistry(props);
         TaskStore store = mock(TaskStore.class);
         long exp = Instant.now().getEpochSecond() + 900;
         TaskSpec spec = TaskFixtures.spec(TaskMode.WRITE, false,
                 List.of(new TaskTarget("TSLA", 0, 4, TaskTarget.Provenance.LITERAL)), new TaskSlot("BUY", 0, 1),
-                new TaskSlot("10", 0, 1), sendAsked, sendAsked ? new TaskSlot("me", 0, 1) : null,
+                quantity == null ? null : new TaskSlot(quantity, 0, 1), sendAsked,
+                sendAsked ? new TaskSlot("me", 0, 1) : null,
                 new CaptureInfo(CaptureMethod.MODEL, null, "m", "h", "p", "v"));
         TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT,
                 new TaskEnvelope.Owner(SUB, IDP, "agent-console", "person@example.com"), "turn-1", "w", spec,
@@ -852,7 +858,8 @@ class ApprovedRunTest {
     @Test
     @DisplayName("M1: in a request that asked for a send, a tool whose review no longer matches it runs through its "
             + "card, marks the request as having read outside content (its stale review said it reads none), and a "
-            + "later order card asks the person to type the quantity")
+            + "later order card asks the person to type the quantity, which their request doesn't say (build order "
+            + "step 115)")
     void brokenLabelCardRunMarksOutsideContent() {
         // The stale review names an input the tool no longer has (it now takes none) and says it reads nothing
         // from outside.
@@ -862,7 +869,7 @@ class ApprovedRunTest {
                 .put(new ToolLabel(CapabilityType.TOOL,
                         ORDER, ToolEffect.WRITE, "symbol", false, "side", "quantity", null, false, "n"))
                 .catalog();
-        IntentFactsService real = realFacts(true, labels);
+        IntentFactsService real = realFacts(true, null, labels);
 
         ApprovedRun run = orchestrator.runApproved(call(List.of(IntentRules.UNLABELLED, IntentRules.CHANGE_NOT_CONFIRMED,
                 IntentRules.ANY_SEND)), hop(), claim(true));

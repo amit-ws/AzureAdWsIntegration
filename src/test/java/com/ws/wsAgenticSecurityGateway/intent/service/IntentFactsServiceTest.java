@@ -519,11 +519,18 @@ class IntentFactsServiceTest {
 
     /** The same, by each value's key (the row for data about no one value has {@link AddAnswers#WIDE}). */
     private void givenKeyAnswers(int asked, Map<String, Boolean> byKey) {
+        givenAnswers(asked, byKey, HoldStatus.PENDING);
+    }
+
+    /** The same, each value the person didn't add standing like this (by its key). */
+    private void givenAnswers(int asked, Map<String, Boolean> byKey, HoldStatus notAdded) {
         Map<String, HoldStore.AddAnswer> answers = new LinkedHashMap<>();
         List<String> added = new ArrayList<>();
         byKey.forEach((key, isAdded) -> {
             String id = "add:" + key;
-            answers.put(id, new HoldStore.AddAnswer(null, isAdded));
+            answers.put(id, new HoldStore.AddAnswer(new StoredHold(UUID.randomUUID(), HoldKind.ADD, HoldCard.ADD,
+                    isAdded ? HoldStatus.APPROVED : notAdded, taskId, null, QUOTE, TENANT,
+                    Instant.now().plusSeconds(600), null), isAdded));
             if (isAdded) {
                 added.add(id);
             }
@@ -542,8 +549,9 @@ class IntentFactsServiceTest {
 
     @Test
     @DisplayName("step 69: a read of an unnamed company offers to add it and never runs on its own; an added one reads "
-            + "like a named one; past the 3 values one request may ask to add, a new one is refused")
+            + "like a named one; past the most values one request may ask to add (3 here), a new one is refused")
     void openTaskLimit() {
+        props.setOpenTargetLimit(3);
         givenTask(research()); // no company named: open
         for (int i = 0; i < 3; i++) {
             assertThat(facts(tool(QUOTE, args("symbol", "CO" + i)))).as("company %%d", i)
@@ -598,6 +606,7 @@ class IntentFactsServiceTest {
     @DisplayName("the words come from the door the request came through (build order step 52): the console's finance "
             + "pack, another app's neutral defaults, the same code for both; a step's hold words follow its door")
     void wordsByDoor() {
+        props.setOpenTargetLimit(3);
         service.setWording(new WordingRenderer((tenant, door) ->
                 "agent-console".equals(door) ? FinanceWording.get() : Wording.NEUTRAL));
         givenTask(research());
@@ -642,9 +651,10 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("step 69: the most values one request may ask to add is 3 whatever the request (open by the model's "
-            + "flag, a fallback, a named company and its rivals, or naming only its own)")
+    @DisplayName("step 69: the most values one request may ask to add is the same whatever the request (open by the "
+            + "model's flag, a fallback, a named company and its rivals, or naming only its own)")
     void openLimitWhateverOpenedIt() {
+        props.setOpenTargetLimit(3);
         List<TaskSpec> requests = List.of(
                 spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL),
                 spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.FALLBACK),
@@ -669,6 +679,7 @@ class IntentFactsServiceTest {
     @DisplayName("step 69: a call asking to add two new companies with one left to ask is refused whole, and says why; "
             + "one already asked about doesn't count again")
     void openTaskAllOrNothing() {
+        props.setOpenTargetLimit(3);
         givenTask(research());
         givenAnswers(2, Map.of("CO0", false, "CO1", true));
         Map<String, Object> f = facts(tool(NEWS, args("tickers", "NEWA,NEWB")));
@@ -683,6 +694,7 @@ class IntentFactsServiceTest {
     @DisplayName("step 69: one call asking to add more companies than one request may is refused whole, with a true "
             + "reason")
     void oneCallOverTheRoom() {
+        props.setOpenTargetLimit(3);
         givenTask(spec(TaskMode.READ, true, null, null, false, null, CaptureMethod.MODEL, "TSLA"));
         Map<String, Object> f = facts(tool(NEWS, args("tickers", "TSLA,GM,F,TM,HMC")));
         assertThat(f).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON, ROOM_REASON)
@@ -742,7 +754,7 @@ class IntentFactsServiceTest {
         assertThat(r.loopKey()).endsWith("|TOOL|" + QUOTE + "|"
                 + CanonicalJson.s256(CanonicalJson.bytes(Map.of("symbol", List.of("NEWCO"))))).doesNotContain("NEWCO|");
         assertThat(r.toAdd()).containsExactly(Map.entry(FINANCE.key(DoorKinds.TARGET, "NEWCO"), "NEWCO"));
-        assertThat(r.addLimit()).isEqualTo(3);
+        assertThat(r.addLimit()).isEqualTo(10);
         assertThat(state().stepsUsed()).isEqualTo(1);
         assertThat(r.source()).isEqualTo(QUOTE);
     }
@@ -2026,10 +2038,10 @@ class IntentFactsServiceTest {
     // ── Settings ──────────────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("a count setting below 1, or an open limit above 3, stops startup, whatever state the gateway "
+    @DisplayName("a count setting below 1, or an open limit above 10, stops startup, whatever state the gateway "
             + "starts in")
     void settingsValidation() {
-        for (String setting : List.of("loop", "open", "open-above-3", "per", "max", "refusals",
+        for (String setting : List.of("loop", "open", "open-above-10", "per", "max", "refusals",
                 "refusals-not-above-loop")) {
             for (boolean startsOn : new boolean[]{true, false}) {
                 IntentProperties p = new IntentProperties();
@@ -2037,7 +2049,7 @@ class IntentFactsServiceTest {
                 switch (setting) {
                     case "loop" -> p.setLoopCap(0);
                     case "open" -> p.setOpenTargetLimit(0);
-                    case "open-above-3" -> p.setOpenTargetLimit(4);
+                    case "open-above-10" -> p.setOpenTargetLimit(11);
                     case "per" -> p.setPerTargetCalls(0);
                     case "refusals" -> p.setRefusalCap(0);
                     case "refusals-not-above-loop" -> p.setRefusalCap(p.getLoopCap());
@@ -2052,18 +2064,18 @@ class IntentFactsServiceTest {
         above.setRefusalCap(above.getLoopCap() + 1);
         new IntentFactsService(above, store, registry, mock(ToolLabelCatalog.class)).validateSettings();
         for (boolean startsOn : new boolean[]{true, false}) {
-            IntentProperties four = new IntentProperties();
-            four.setEnabled(startsOn);
-            four.setOpenTargetLimit(4);
-            IntentFactsService tooOpen = new IntentFactsService(four, store, registry, mock(ToolLabelCatalog.class));
+            IntentProperties eleven = new IntentProperties();
+            eleven.setEnabled(startsOn);
+            eleven.setOpenTargetLimit(11);
+            IntentFactsService tooOpen = new IntentFactsService(eleven, store, registry, mock(ToolLabelCatalog.class));
             assertThatThrownBy(tooOpen::validateSettings)
-                    .hasMessage("The ws.gateway.intent setting open-target-limit must be from 1 to 3.");
-            IntentProperties three = new IntentProperties();
-            three.setEnabled(startsOn);
-            three.setOpenTargetLimit(3);
-            new IntentFactsService(three, store, registry, mock(ToolLabelCatalog.class)).validateSettings();
+                    .hasMessage("The ws.gateway.intent setting open-target-limit must be from 1 to 10.");
+            IntentProperties ten = new IntentProperties();
+            ten.setEnabled(startsOn);
+            ten.setOpenTargetLimit(10);
+            new IntentFactsService(ten, store, registry, mock(ToolLabelCatalog.class)).validateSettings();
         }
-        assertThat(new IntentProperties().getOpenTargetLimit()).as("the shipped default").isEqualTo(3);
+        assertThat(new IntentProperties().getOpenTargetLimit()).as("the shipped default").isEqualTo(10);
         IntentProperties equal = new IntentProperties();
         equal.setRefusalCap(equal.getLoopCap());
         IntentFactsService equalCaps = new IntentFactsService(equal, store, registry, mock(ToolLabelCatalog.class));
@@ -4418,13 +4430,29 @@ class IntentFactsServiceTest {
     }
 
     @Test
-    @DisplayName("Build order step 84: a notice to a group the request didn't name is refused; in a request that "
-            + "sends nothing it is a send nobody asked for")
+    @DisplayName("Build order step 84: a notice to a group the request didn't name asks the person, its card saying "
+            + "which group (build order step 115); in a request that sends nothing it is a send nobody asked for")
     void audienceNotNamed() {
         airlineDesk();
         givenTask(withParts(null, part(SEND_PART, null, null, "AI202")));
         assertThat(facts(tool(NOTICE, args("flight_number", "AI202", "audience", "CREW"))))
-                .containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_NOT_NAMED");
+                .containsEntry(IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ANY_SEND, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, true).containsEntry(IntentFacts.UNCOVERED_INPUT, false)
+                .containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_NOT_NAMED")
+                .containsEntry(IntentFacts.REASON, "your request didn't say who to tell, so check who it goes to: "
+                        + "CREW");
+        assertThat(facts(tool(NOTICE, args("flight_number", "BA117", "audience", "CREW"))))
+                .as("about something the request doesn't send about").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.NEW_RECIPIENT, false);
+
+        taskId = UUID.randomUUID();
+        givenTask(withParts(null, part(SEND_PART, null, null, "AI202"), part(SEND_PART, null, "CREW", "BA117")));
+        assertThat(facts(tool(NOTICE, args("flight_number", "BA117", "audience", "PASSENGERS"))))
+                .as("another group than the one named").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "AUDIENCE_DIFFERS");
+        assertThat(facts(tool(NOTICE, args("flight_number", "BA117", "audience", "CREW"))))
+                .as("the group named").containsEntry(IntentFacts.NEW_RECIPIENT, false)
+                .containsEntry(IntentFacts.REASON_CODE, "SEND_TO_CONFIRM");
 
         taskId = UUID.randomUUID();
         givenTask(withParts(null, part(com.ws.wsAgenticSecurityGateway.intent.model.Clause.Effect.READ, null, null,
@@ -4538,6 +4566,7 @@ class IntentFactsServiceTest {
                 .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.OFF_TASK, false);
 
         taskId = UUID.randomUUID();
+        props.setOpenTargetLimit(3);
         givenTask(research("TSLA"));
         givenKeyAnswers(3, Map.of());
         assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, true)
@@ -5079,6 +5108,281 @@ class IntentFactsServiceTest {
         when(bound.records(DoorKinds.TARGET, "MSFT")).thenReturn(null);
         assertThat(refundFacts("EUR 1.00", "EUR")).as("a record that can't be read").containsEntry(
                 IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+    }
+
+    // ── Look-ups left out, and nothing typed twice (build order step 115) ────────────────────────────────────
+
+    /** The console's app has the finance pack's request forms: what an order and an email need. */
+    private void givenForms() {
+        com.ws.wsAgenticSecurityGateway.intent.pack.PackStore packs =
+                mock(com.ws.wsAgenticSecurityGateway.intent.pack.PackStore.class);
+        when(packs.plans(TENANT, "agent-console")).thenReturn(
+                com.ws.wsAgenticSecurityGateway.intent.pack.TestPlans.of(TestKinds.FINANCE));
+        when(packs.plans(TENANT, "other-app")).thenReturn(com.ws.wsAgenticSecurityGateway.intent.pack.DoorPlans.NONE);
+        service.setPackStore(packs);
+    }
+
+    /** "Buy 10 shares of Microsoft": everything an order needs. */
+    private static TaskSpec buyTen() {
+        return spec(TaskMode.WRITE, false, "BUY", "10", false, null, CaptureMethod.MODEL, "MSFT");
+    }
+
+    @Test
+    @DisplayName("step 115: a look-up of a company that a request saying everything its order needs doesn't name is "
+            + "left out, saying so, instead of asked about; the same call made again is asked about; its own company "
+            + "reads as before")
+    void extraLookUpLeftOut() {
+        givenForms();
+        givenTask(buyTen());
+        assertThat(facts(tool(QUOTE, args("symbol", "MSFT")))).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        Hop extra = tool(QUOTE, args("symbol", "AAPL"));
+        assertThat(facts(extra)).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT")
+                .containsEntry(IntentFacts.REASON, "your request already says what to act on and doesn't name AAPL, so "
+                        + "this look-up was left out");
+        assertThat(extra.intentReservation().toAdd()).isEmpty();
+        service.finish(extra);
+        assertThat(facts(tool(NEWS, args("tickers", "MSFT,F")))).as("only what it doesn't name")
+                .containsEntry(IntentFacts.REASON, "your request already says what to act on and doesn't name F, so "
+                        + "this look-up was left out");
+        Hop again = tool(QUOTE, args("symbol", " aapl "));
+        assertThat(facts(again)).as("the same call again").containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ADD_OFFERED, true).containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST");
+        assertThat(again.intentReservation().toAdd()).containsValue("AAPL");
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")), "news", QUOTE_SCHEMA)).as("another agent's first")
+                .containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT");
+        assertThat(facts(tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)))).as("an order is refused "
+                + "as before").containsEntry(IntentFacts.REASON_CODE, "CHANGE_NOT_NAMED");
+    }
+
+    @Test
+    @DisplayName("step 115: a request that asks to send says what it needs once it names who gets it; one that leaves "
+            + "something open, only reads, or lacks how many keeps asking, and so does an app with no request forms")
+    void whichRequestsLeaveOut() {
+        givenForms();
+        record Case(String about, TaskSpec request, String code) {
+        }
+        TaskSpec open = new TaskSpec(buyTen().clauses(), List.of(), List.of(),
+                List.of(com.ws.wsAgenticSecurityGateway.intent.model.OfferCause.UNNAMED), capture(CaptureMethod.MODEL));
+        for (Case c : List.of(
+                new Case("a send naming who", spec(TaskMode.READ, false, null, null, true, "ana@example.com",
+                        CaptureMethod.MODEL, "MSFT"), "LOOKUP_LEFT_OUT"),
+                new Case("a send naming nobody", spec(TaskMode.READ, false, null, null, true, null,
+                        CaptureMethod.MODEL, "MSFT"), "ADD_TO_REQUEST"),
+                new Case("only a look-up", research("MSFT"), "ADD_TO_REQUEST"),
+                new Case("no number of shares", spec(TaskMode.WRITE, false, "BUY", null, false, null,
+                        CaptureMethod.MODEL, "MSFT"), "ADD_TO_REQUEST"),
+                new Case("something left open", open, "ADD_TO_REQUEST"))) {
+            taskId = UUID.randomUUID();
+            givenTask(c.request());
+            assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).as(c.about())
+                    .containsEntry(IntentFacts.REASON_CODE, c.code());
+        }
+        taskId = UUID.randomUUID();
+        givenTask(buyTen(), EMAIL, "other-app");
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).as("an app with no forms")
+                .containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST");
+        service.setPackStore(null);
+        taskId = UUID.randomUUID();
+        givenTask(buyTen());
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST");
+    }
+
+    @Test
+    @DisplayName("step 115: a company the person was already asked about keeps its card, and one they added is read")
+    void askedKeepsItsCard() {
+        givenForms();
+        givenTask(buyTen());
+        givenAnswers(2, Map.of("AAPL", false, "F", true));
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).containsEntry(IntentFacts.ADD_OFFERED, true)
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        assertThat(facts(tool(NEWS, args("tickers", "AAPL,GM")))).as("one of them asked about before")
+                .containsEntry(IntentFacts.ADD_OFFERED, true);
+        assertThat(facts(tool(NEWS, args("tickers", "GM,IBM")))).as("both new")
+                .containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT");
+    }
+
+    @Test
+    @DisplayName("step 115: a look-up about no one company is left out the same way, then asked about; one the person "
+            + "was asked about keeps its card")
+    void wideLookUpLeftOut() {
+        givenForms();
+        givenTask(buyTen());
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "WIDE_LEFT_OUT")
+                .containsEntry(IntentFacts.REASON, "your request already says what to act on and doesn't ask for "
+                        + "market-wide data, so this look-up was left out");
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+        givenKeyAnswers(1, Map.of(AddAnswers.WIDE, false));
+        assertThat(facts(tool(NEWS, args()))).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+    }
+
+    @Test
+    @DisplayName("step 115: once the person said what to add to a request that leaves it open, a look-up of another "
+            + "company, or about none, is left out the first time and asked about when it is made again; one they were "
+            + "already asked about, and a request that says it all, are as before")
+    void moreLeftOutOnceAnswered() {
+        givenTask(research("MSFT"));
+        assertThat(facts(tool(QUOTE, args("symbol", "GM")))).as("nobody answered anything yet")
+                .containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST");
+        givenAnswers(1, Map.of("F", true));
+        Hop more = tool(QUOTE, args("symbol", "AAPL"));
+        assertThat(facts(more)).containsEntry(IntentFacts.OFF_TASK, true).containsEntry(IntentFacts.ADD_OFFERED, false)
+                .containsEntry(IntentFacts.REASON_CODE, "MORE_LEFT_OUT")
+                .containsEntry(IntentFacts.REASON, "you already said what to add to your request, and that didn't "
+                        + "include AAPL, so this look-up was left out");
+        assertThat(more.intentReservation().toAdd()).isEmpty();
+        assertThat(facts(tool(QUOTE, args("symbol", "F")))).as("the one they added")
+                .containsEntry(IntentFacts.REASON_CODE, "ON_TASK");
+        Hop again = tool(QUOTE, args("symbol", "AAPL"));
+        assertThat(facts(again)).as("the same call again").containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.REASON_CODE, "ADD_TO_REQUEST");
+        assertThat(again.intentReservation().toAdd()).containsValue("AAPL");
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.REASON_CODE, "MORE_LEFT_OUT")
+                .containsEntry(IntentFacts.REASON, "you already said what to add to your request, and that didn't "
+                        + "include market-wide data, so this look-up was left out");
+        assertThat(facts(tool(MOVERS, args()))).containsEntry(IntentFacts.REASON_CODE, "ADD_WIDE");
+        assertThat(facts(tool(NEWS, args("tickers", "F,GM,IBM")))).as("two new ones beside it")
+                .containsEntry(IntentFacts.REASON, "you already said what to add to your request, and that didn't "
+                        + "include GM, IBM, so this look-up was left out");
+        givenForms();
+        givenTask(buyTen());
+        assertThat(facts(tool(QUOTE, args("symbol", "IBM")))).as("it says it all")
+                .containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT");
+    }
+
+    @Test
+    @DisplayName("step 115: saying no counts as saying what to add; while a card still waits, or when nobody answered "
+            + "one, the next company is asked about as before")
+    void moreLeftOutOnlyOnceAnswered() {
+        record Case(String about, Map<String, Boolean> answers, HoldStatus notAdded, String code) {
+        }
+        String f = FINANCE.key(DoorKinds.TARGET, "F");
+        String gm = FINANCE.key(DoorKinds.TARGET, "GM");
+        for (Case c : List.of(
+                new Case("declined", Map.of(f, false), HoldStatus.REJECTED, "MORE_LEFT_OUT"),
+                new Case("one added, one declined", Map.of(f, true, gm, false), HoldStatus.REJECTED, "MORE_LEFT_OUT"),
+                new Case("one added, one never answered", Map.of(f, true, gm, false), HoldStatus.EXPIRED,
+                        "MORE_LEFT_OUT"),
+                new Case("one added, one waiting", Map.of(f, true, gm, false), HoldStatus.PENDING, "ADD_TO_REQUEST"),
+                new Case("waiting", Map.of(f, false), HoldStatus.PENDING, "ADD_TO_REQUEST"),
+                new Case("never answered", Map.of(f, false), HoldStatus.EXPIRED, "ADD_TO_REQUEST"),
+                new Case("taken away by a stop", Map.of(f, false), HoldStatus.CANCELLED, "ADD_TO_REQUEST"))) {
+            taskId = UUID.randomUUID();
+            givenTask(research("MSFT"));
+            givenAnswers(c.answers().size(), c.answers(), c.notAdded());
+            assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).as(c.about())
+                    .containsEntry(IntentFacts.REASON_CODE, c.code());
+        }
+    }
+
+    @Test
+    @DisplayName("step 115: a look-up of something an earlier answer brought back is left out only when nothing its "
+            + "own answer says could tie it to the request; made again, it runs and its answer waits as before")
+    void heldLookUpLeftOut() {
+        givenForms();
+        Bindings chain = mock(Bindings.class);
+        bound = mock(Bindings.View.class);
+        when(bound.any()).thenReturn(true);
+        when(bound.seen(any(), any())).thenReturn(Optional.empty());
+        when(bound.seen(DoorKinds.TARGET, "GM")).thenReturn(Optional.of(Bindings.NotBound.CUSTOMER_WRITTEN));
+        when(chain.view(TENANT, taskId)).thenReturn(bound);
+        service.setBindings(chain);
+        givenTask(buyTen());
+        assertThat(facts(quoteAt("GM"))).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.ANSWER_HELD, false).containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT");
+        assertThat(facts(quoteAt("GM"))).as("again").containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.ANSWER_HELD, true);
+        taskId = UUID.randomUUID();
+        when(chain.view(TENANT, taskId)).thenReturn(bound);
+        when(chain.tiesAnswers(TENANT, "alphavantage", "GLOBAL_QUOTE")).thenReturn(true);
+        givenTask(buyTen());
+        assertThat(facts(quoteAt("GM"))).as("its answer may tie it to the request").containsEntry(IntentFacts.OFF_TASK,
+                false).containsEntry(IntentFacts.ANSWER_HELD, true);
+        taskId = UUID.randomUUID();
+        when(chain.view(TENANT, taskId)).thenReturn(bound);
+        when(chain.tiesAnswers(TENANT, "alphavantage", "GLOBAL_QUOTE")).thenReturn(false);
+        givenTask(research("MSFT"));
+        givenAnswers(1, Map.of("F", true));
+        assertThat(facts(quoteAt("GM"))).as("what they said to add says nothing about it").containsEntry(
+                IntentFacts.OFF_TASK, false).containsEntry(IntentFacts.ANSWER_HELD, true);
+    }
+
+    private Hop quoteAt(String company) {
+        Hop h = tool(QUOTE, args("symbol", company));
+        h.resolve("alphavantage", "GLOBAL_QUOTE");
+        return h;
+    }
+
+    @Test
+    @DisplayName("step 115: a label in preview and a policy test say an extra look-up would be left out, and note "
+            + "nothing: the step's own next one is still its first")
+    void leftOutInPreviewAndTests() {
+        givenForms();
+        givenTask(buyTen());
+        inPreview(new ToolLabel(CapabilityType.TOOL, NEW_TOOL, ToolEffect.READ, "symbol", false, null, null, null,
+                false, null), "MCP", "alphavantage");
+        for (int i = 0; i < 2; i++) {
+            Hop h = tool(NEW_TOOL, args("symbol", "AAPL"));
+            facts(h, "advisor", QUOTE_SCHEMA);
+            assertThat(h.takePreviewFacts().facts()).containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT");
+        }
+        TaskEnvelope env = new TaskEnvelope(1, taskId.toString(), TENANT, new TaskEnvelope.Owner(SUB, IDP,
+                "agent-console", EMAIL), "turn-1", "w", buyTen(), exp - 900, exp);
+        for (int i = 0; i < 2; i++) {
+            assertThat(service.sampleFacts(tool(QUOTE, args("symbol", "AAPL")), chain("advisor"), TENANT, env,
+                    QUOTE_SCHEMA)).containsEntry(IntentFacts.REASON_CODE, "LOOKUP_LEFT_OUT");
+        }
+        assertThat(facts(tool(QUOTE, args("symbol", "AAPL")))).containsEntry(IntentFacts.REASON_CODE,
+                "LOOKUP_LEFT_OUT");
+    }
+
+    /** Whether the step's card needn't ask the person to type its amount, count or recipient again. */
+    private boolean said(TaskSpec request, Hop step) {
+        taskId = UUID.randomUUID();
+        givenTask(request);
+        step.setTaskRef(new TaskRef(taskId, S256));
+        facts(step);
+        return step.valueSaid();
+    }
+
+    @Test
+    @DisplayName("step 115: how many an order is for is what the person typed when the part it is for says that "
+            + "number, however it is written; not when that part says none, for a step off the request, or for one "
+            + "handed to another agent")
+    void countSaid() {
+        assertThat(said(buyTen(), tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", "10.0")))).isTrue();
+        assertThat(said(spec(TaskMode.WRITE, false, "BUY", null, false, null, CaptureMethod.MODEL, "MSFT"),
+                tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10)))).as("not said").isFalse();
+        List<Clause> two = new ArrayList<>(buyTen().clauses());
+        two.addAll(spec(TaskMode.WRITE, false, "SELL", null, false, null, CaptureMethod.MODEL, "AAPL").clauses());
+        TaskSpec both = new TaskSpec(two, List.of(), List.of(), List.of(), capture(CaptureMethod.MODEL));
+        assertThat(said(both, tool(ORDER, args("symbol", "MSFT", "side", "BUY", "quantity", 10)))).isTrue();
+        assertThat(said(both, tool(ORDER, args("symbol", "AAPL", "side", "SELL", "quantity", 10)))).as("the 10 is the "
+                + "other part's").isFalse();
+        assertThat(said(buyTen(), tool(ORDER, args("symbol", "AAPL", "side", "BUY", "quantity", 10)))).as("off the "
+                + "request").isFalse();
+        assertThat(said(buyTen(), hop(CapabilityType.SKILL, CHANGE_SKILL, args("symbol", "MSFT", "side", "BUY",
+                "quantity", 10)))).as("a skill").isFalse();
+        assertThat(said(buyTen(), tool(QUOTE, args("symbol", "MSFT")))).as("a look-up").isFalse();
+    }
+
+    @Test
+    @DisplayName("step 115: who a send goes to is what the person typed when their request names them, or it is "
+            + "themself; not an address a directory found, nor someone else")
+    void recipientSaid() {
+        TaskSpec toAna = spec(TaskMode.READ, false, null, null, true, "ana@example.com", CaptureMethod.MODEL, "IBM");
+        assertThat(said(toAna, tool(SEND, args("to", "Ana@Example.com", "body", "b")))).isTrue();
+        assertThat(said(toAna, tool(SEND, args("to", "bob@example.com", "body", "b")))).isFalse();
+        assertThat(said(spec(TaskMode.READ, false, null, null, true, EMAIL, CaptureMethod.MODEL, "IBM"),
+                tool(SEND, args("to", EMAIL, "body", "b")))).as("themself").isTrue();
+        TaskSpec found = spec(TaskMode.READ, false, null, null, true, null, CaptureMethod.MODEL, "IBM")
+                .withFoundRecipient("the finance team", new TaskSlot("finance-team@example.com", 30, 46));
+        assertThat(said(found, tool(SEND, args("to", "finance-team@example.com", "body", "b")))).as("found")
+                .isFalse();
+        assertThat(said(fallbackBecause("unsure"), tool(SEND, args("to", EMAIL, "body", "b")))).as("couldn't be read")
+                .isFalse();
     }
 
     // ── Follow-ups in the same conversation (build order step 113) ───────────────────────────────────────
@@ -5636,6 +5940,69 @@ class IntentFactsServiceTest {
             service.setMoneyTotals(null);
             assertThat(decided(amountOrder(40, "USD"))).as("no money totals read it").containsEntry(
                     IntentFacts.UNCOVERED_INPUT, true);
+        }
+
+        /** An order's label as drafted: how much it is for has a role, its currency none. */
+        private void currencyWithNoRole() {
+            fake.put(new ToolLabel(CapabilityType.TOOL, AMOUNT_ORDER, ToolEffect.WRITE, "symbol", false, "side",
+                    "amount", null, false, "n").withInputs(Map.of("side", LabelRole.ACTION), Map.of()));
+        }
+
+        @Test
+        @DisplayName("step 115: in a request that names no amount, a known currency beside an amount that reads as "
+                + "money in it is that amount's unit, so the card doesn't lead with an input nobody reviewed; another "
+                + "text, an amount that isn't read or one written in another currency still does")
+        void currencyWithNoAmountNamed() {
+            givenMoney();
+            currencyWithNoRole();
+            givenTask(buyUpTo());
+            assertThat(decided(amountOrder(40, "USD"))).containsEntry(IntentFacts.UNCOVERED_INPUT, false)
+                    .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "CHANGE_TO_CONFIRM");
+            assertThat(decided(amountOrder("12.50", " eur "))).containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+            for (Hop asks : List.of(amountOrder(40, "XQZ"), amountOrder(40, "to account 12345678"),
+                    amountOrder("lots", "USD"), amountOrder("$40", "GBP"), amountOrder(null, "USD"),
+                    tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", 10, "currency", "USD", "note",
+                            "USD")))) {
+                assertThat(decided(asks)).as("%s", asks.arguments()).containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+            }
+            givenTask(buyUpTo(upTo("EUR", 5_000)));
+            assertThat(decided(amountOrder(5, "USD"))).as("a request that names an amount in another currency")
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, true).containsEntry(IntentFacts.REASON_CODE,
+                    "MONEY_CURRENCY");
+        }
+
+        @Test
+        @DisplayName("step 115: how much a change moves is what the person typed only when it is the one amount they "
+                + "name, for the one change they ask for")
+        void amountSaid() {
+            givenMoney();
+            currencyWithNoRole();
+            com.ws.wsAgenticSecurityGateway.intent.model.Money exact =
+                    new com.ws.wsAgenticSecurityGateway.intent.model.Money("USD", 4_000L,
+                            com.ws.wsAgenticSecurityGateway.intent.model.Money.Op.EQ, 10, 20);
+            assertThat(saidAmount(buyUpTo(exact), 40, "USD")).isTrue();
+            assertThat(saidAmount(buyUpTo(exact), "40.00", "usd")).isTrue();
+            assertThat(saidAmount(buyUpTo(upTo("USD", 4_000)), 40, "USD")).as("all of a limit").isTrue();
+            assertThat(saidAmount(buyUpTo(upTo("USD", 4_000)), 39, "USD")).as("part of a limit").isFalse();
+            assertThat(saidAmount(buyUpTo(exact), 40, "EUR")).as("another currency").isFalse();
+            assertThat(saidAmount(buyUpTo(), 40, "USD")).as("no amount named").isFalse();
+            assertThat(saidAmount(buyUpTo(exact, upTo("USD", 9_000)), 40, "USD")).as("two amounts").isFalse();
+            assertThat(saidAmount(buyUpTo(new com.ws.wsAgenticSecurityGateway.intent.model.Money(null, null,
+                    com.ws.wsAgenticSecurityGateway.intent.model.Money.Op.FULL, 10, 20)), 40, "USD")).as("in full")
+                    .isFalse();
+            List<Clause> two = new ArrayList<>(buyUpTo().clauses());
+            two.addAll(spec(TaskMode.WRITE, false, "SELL", null, false, null, CaptureMethod.MODEL, "AAPL").clauses());
+            assertThat(saidAmount(new TaskSpec(two, List.of(), List.of(exact), List.of(), capture(
+                    CaptureMethod.MODEL)), 40, "USD")).as("two changes").isFalse();
+        }
+
+        private boolean saidAmount(TaskSpec request, Object amount, String currency) {
+            taskId = UUID.randomUUID();
+            givenTask(request);
+            Hop step = amountOrder(amount, currency);
+            decided(step);
+            return step.valueSaid();
         }
     }
 }

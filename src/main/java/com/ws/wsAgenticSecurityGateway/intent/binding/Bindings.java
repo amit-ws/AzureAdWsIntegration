@@ -229,6 +229,15 @@ public class Bindings {
         }
     }
 
+    /**
+     * Build order step 115: whether what a tool brings back could be tied to a request at all: two admins marked a
+     * field of its answer as written by the system, for the shape it declares now. False when it can't be told.
+     */
+    public boolean tiesAnswers(String tenant, String owner, String tool) {
+        FieldMarks m = marks;
+        return m != null && !m.systemWrittenFields(tenant, owner, tool, null).isEmpty();
+    }
+
     /** As {@link #owned}, for an answer already read: pure, for tests. */
     static boolean ownedBy(JsonNode schema, Map<String, Object> answer, DoorKinds kinds, Set<String> written,
                            Predicate<String> ours) {

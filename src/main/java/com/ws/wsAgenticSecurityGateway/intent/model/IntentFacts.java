@@ -229,7 +229,9 @@ public final class IntentFacts {
     public static final String HANDOVER_CARRIES = "intentHandoverCarries";
     /**
      * A reviewed send to one recipient the request didn't name (build order step 91): it waits for the person, who
-     * types the recipient again on its card, instead of being refused, as a bank confirms a new payee. False for a send
+     * types the recipient again on its card, instead of being refused, as a bank confirms a new payee. Also true for a
+     * send to a group its server picks when the request didn't say who to tell (build order step 115): the card says
+     * which group, and nothing is typed. False for a send
      * the request didn't ask for, which is refused, and for a send after a request that couldn't be read, which waits
      * for that reason.
      */

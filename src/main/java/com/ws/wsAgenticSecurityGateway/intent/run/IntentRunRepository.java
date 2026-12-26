@@ -62,6 +62,15 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
             + "order by r.startedAt asc, r.id asc")
     List<IntentRunEntity> findFinishing(@Param("tenant") String tenant, @Param("runId") UUID runId);
 
+    /**
+     * Build order step 115: when the last run that went on with this request started, any run but {@code except}; null
+     * when none did.
+     */
+    @Query("select max(r.startedAt) from IntentRunEntity r where r.wsTenantName = :tenant "
+            + "and r.finishTaskId = :taskId and r.id <> :except")
+    LocalDateTime lastGoneOnWith(@Param("tenant") String tenant, @Param("taskId") UUID taskId,
+                                 @Param("except") UUID except);
+
     /** Build order step 19: why the run's console message got no request. The first note stays. 1 when written. */
     @Modifying
     @Query(value = "update ws_agentic_security.intent_run set no_task_cause = :cause, no_task_mode = :mode, "
@@ -81,17 +90,10 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
     long countRunConstraints();
 
     /**
-     * Intent engine M0b step 10: one page of a tenant's runs, newest first, started in [from, to), strictly before the
-     * cursor (started time, then id). Keyset paging on the tenant's started index. Build order step 22: narrowed, when
-     * given, to a front door; a person (sign-in subject, or user name ignoring case); the state at the start; an
-     * agent that took a step (its name, alone or followed by the version the records add); a tool or skill the run
-     * called (ignoring case); and an outcome: {@code stopped} (a step refused, or the request stopped),
-     * {@code asked} (the person asked; an approved card's own run isn't a new ask), {@code waiting} (a question for
-     * the person still open at {@code now}, found by its step), {@code watch} (Watch only would have stopped or
-     * asked) or {@code unread} (no admin opened its report). Every look at a run's records goes through the run index
-     * of the records, in the tenant only.
+     * The runs ("r") the run list's range and filters pick, as {@link #findPage} says: shared with the counts of the
+     * cards people were asked over that same list (build order step 115), so both always mean the same runs.
      */
-    @Query(value = "SELECT r.* FROM ws_agentic_security.intent_run r WHERE r.ws_tenant_name = :tenant "
+    String LISTED = "WHERE r.ws_tenant_name = :tenant "
             + "AND r.started_at >= :from AND r.started_at < :to "
             + "AND (CAST(:door AS varchar) IS NULL OR r.front_door_azp = CAST(:door AS varchar)) "
             + "AND (CAST(:person AS varchar) IS NULL OR r.owner_sub = CAST(:person AS varchar) "
@@ -116,7 +118,20 @@ public interface IntentRunRepository extends JpaRepository<IntentRunEntity, UUID
             + "AND h.correlation_id IN (SELECT g.correlation_id FROM ws_agentic_security.gateway_audit_log g WHERE g.ws_tenant_name = :tenant AND g.run_id = r.id))) "
             + "OR (CAST(:outcome AS varchar) = 'unread' AND NOT EXISTS (SELECT 1 FROM ws_agentic_security.gateway_audit_log g WHERE g.ws_tenant_name = :tenant AND g.run_id = r.id "
             + "AND g.event_type = 'INTENT_RUN_REPORT_VIEWED'))) "
-            + "AND (CAST(:conversation AS varchar) IS NULL OR r.conversation_id = CAST(:conversation AS varchar)) "
+            + "AND (CAST(:conversation AS varchar) IS NULL OR r.conversation_id = CAST(:conversation AS varchar)) ";
+
+    /**
+     * Intent engine M0b step 10: one page of a tenant's runs, newest first, started in [from, to), strictly before the
+     * cursor (started time, then id). Keyset paging on the tenant's started index. Build order step 22: narrowed, when
+     * given, to a front door; a person (sign-in subject, or user name ignoring case); the state at the start; an
+     * agent that took a step (its name, alone or followed by the version the records add); a tool or skill the run
+     * called (ignoring case); and an outcome: {@code stopped} (a step refused, or the request stopped),
+     * {@code asked} (the person asked; an approved card's own run isn't a new ask), {@code waiting} (a question for
+     * the person still open at {@code now}, found by its step), {@code watch} (Watch only would have stopped or
+     * asked) or {@code unread} (no admin opened its report). Every look at a run's records goes through the run index
+     * of the records, in the tenant only.
+     */
+    @Query(value = "SELECT r.* FROM ws_agentic_security.intent_run r " + LISTED
             + "AND (r.started_at, r.id) < (:beforeAt, :beforeId) "
             + "ORDER BY r.started_at DESC, r.id DESC LIMIT :limit", nativeQuery = true)
     List<IntentRunEntity> findPage(@Param("tenant") String tenant, @Param("from") LocalDateTime from,

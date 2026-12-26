@@ -41,6 +41,8 @@ import java.util.regex.Pattern;
  *   <li>GET /api/admin/intent/runs?from&amp;to&amp;door&amp;limit&amp;before: the tenant's runs, newest first; limit 1
  *       to 100 (25 by default), {@code before} the cursor the previous page gave; build order step 22 adds
  *       {@code person}, {@code state}, {@code agent}, {@code tool} and {@code outcome} (see {@link RunFilter});</li>
+ *   <li>GET /api/admin/intent/runs/cards: build order step 115, how many cards the requests of that same list (its
+ *       range and filters, every page) asked their people, and why;</li>
  *   <li>GET /api/admin/intent/runs/find?ref: build order step 22, the runs a run id, a trace id or a step's
  *       correlation id points to, listed as the run list lists them (404 when none);</li>
  *   <li>GET /api/admin/intent/runs/{runId}: one run's report;</li>
@@ -67,6 +69,13 @@ public class RunReportController {
     private final GatewayAuditService audit;
     private final SignedReportFiles files;
     private final Clock clock;
+    /** Build order step 115: the cards people were asked; absent in tests that don't need them. */
+    private volatile CardCounts cards;
+
+    @Autowired(required = false)
+    void setCardCounts(CardCounts cards) {
+        this.cards = cards;
+    }
 
     @Autowired
     public RunReportController(RunReportService reports, GatewayAuditService audit, SignedReportFiles files) {
@@ -97,24 +106,69 @@ public class RunReportController {
         if (admin == null) {
             return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
         }
-        Instant now = clock.instant();
-        Optional<Instant> end = to == null || to.isBlank() ? Optional.of(now.plusSeconds(60)) : instant(to);
-        Optional<Instant> start = from == null || from.isBlank()
-                ? end.map(e -> e.minus(DEFAULT_RANGE)) : instant(from);
+        Optional<Range> range = range(from, to);
         Optional<Integer> size = limit == null || limit.isBlank() ? Optional.of(DEFAULT_LIMIT) : number(limit);
         Optional<RunFilter> filter = RunFilter.of(door, person, state, agent, tool, outcome, conversation);
         Optional<RunCursor.Position> cursor = before == null || before.isBlank() ? Optional.empty()
                 : RunCursor.decode(before.strip());
-        if (start.isEmpty() || end.isEmpty() || !start.get().isBefore(end.get())
-                || Duration.between(start.get(), end.get()).compareTo(MAX_RANGE) > 0
+        if (range.isEmpty()
                 || size.isEmpty() || size.get() < 1 || size.get() > MAX_LIMIT
                 || filter.isEmpty()
                 || (before != null && !before.isBlank() && cursor.isEmpty())) {
             return error(HttpStatus.BAD_REQUEST, RunTexts.BAD_LIST);
         }
-        Map<String, Object> page = reports.page(admin.tenant(), utc(start.get()), utc(end.get()), filter.get(),
+        Map<String, Object> page = reports.page(admin.tenant(), range.get().from(), range.get().to(), filter.get(),
                 size.get(), cursor.orElse(null));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(page);
+    }
+
+    /** The list's time range in UTC: the last 7 days unless given, at most 92 days. */
+    private record Range(LocalDateTime from, LocalDateTime to) {
+    }
+
+    /** The range the list and the card counts are asked for, or empty when it can't be used. */
+    private Optional<Range> range(String from, String to) {
+        Instant now = clock.instant();
+        Optional<Instant> end = to == null || to.isBlank() ? Optional.of(now.plusSeconds(60)) : instant(to);
+        Optional<Instant> start = from == null || from.isBlank()
+                ? end.map(e -> e.minus(DEFAULT_RANGE)) : instant(from);
+        if (start.isEmpty() || end.isEmpty() || !start.get().isBefore(end.get())
+                || Duration.between(start.get(), end.get()).compareTo(MAX_RANGE) > 0) {
+            return Optional.empty();
+        }
+        return Optional.of(new Range(utc(start.get()), utc(end.get())));
+    }
+
+    /**
+     * Build order step 115: how many cards the requests of the run list asked their people: the same range and filters
+     * as the list, over every page of it. Counts and card reasons only, so nothing is recorded.
+     */
+    @GetMapping("/cards")
+    public ResponseEntity<?> cards(HttpServletRequest request,
+                                   @RequestParam(value = "from", required = false) String from,
+                                   @RequestParam(value = "to", required = false) String to,
+                                   @RequestParam(value = "door", required = false) String door,
+                                   @RequestParam(value = "person", required = false) String person,
+                                   @RequestParam(value = "state", required = false) String state,
+                                   @RequestParam(value = "agent", required = false) String agent,
+                                   @RequestParam(value = "tool", required = false) String tool,
+                                   @RequestParam(value = "outcome", required = false) String outcome,
+                                   @RequestParam(value = "conversation", required = false) String conversation) {
+        AdminActor admin = AdminActor.of(request);
+        if (admin == null) {
+            return error(HttpStatus.UNAUTHORIZED, RunTexts.NOT_SIGNED_IN);
+        }
+        Optional<Range> range = range(from, to);
+        Optional<RunFilter> filter = RunFilter.of(door, person, state, agent, tool, outcome, conversation);
+        if (range.isEmpty() || filter.isEmpty()) {
+            return error(HttpStatus.BAD_REQUEST, RunTexts.BAD_LIST);
+        }
+        CardCounts c = cards;
+        if (c == null) {
+            return error(HttpStatus.SERVICE_UNAVAILABLE, RunTexts.CARDS_NOT_COUNTED);
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(c.summary(admin.tenant(),
+                range.get().from(), range.get().to(), filter.get()));
     }
 
     /**

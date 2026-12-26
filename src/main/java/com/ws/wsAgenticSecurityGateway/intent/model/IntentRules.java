@@ -265,7 +265,8 @@ public final class IntentRules {
                     "A change to confirm", Card.of(HoldCard.CHANGE_NOT_CONFIRMED), 40),
             new Rule(ANY_SEND, 43, Kind.ASK, IntentFacts.ANY_SEND,
                     "Asks the person before anything is sent. For a recipient the request didn't name, or after a "
-                            + "request the gateway couldn't read, the person types the recipient again." + APPLIES,
+                            + "request the gateway couldn't read, the person types the recipient again; for a group "
+                            + "the request didn't name, the card says which one." + APPLIES,
                     null, "Anything sent",
                     new Card(HoldCard.SEND, IntentFacts.NEW_RECIPIENT, Boolean.TRUE, HoldCard.NEW_RECIPIENT), 50),
             new Rule(CALL_BUDGET, 44, Kind.ASK, IntentFacts.BUDGET_REACHED,

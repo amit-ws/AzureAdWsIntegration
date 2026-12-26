@@ -77,6 +77,10 @@ class RunStoreDatabaseTest {
                 Timestamp.class, runId);
     }
 
+    private static java.time.LocalDateTime utc(Instant at) {
+        return java.time.LocalDateTime.ofInstant(at, java.time.ZoneOffset.UTC);
+    }
+
     private static Instant now() {
         return Instant.now().truncatedTo(ChronoUnit.SECONDS);
     }
@@ -87,6 +91,8 @@ class RunStoreDatabaseTest {
         Long keys = jdbc.queryForObject("select count(*) from pg_constraint where conname in "
                 + "('uk_intent_run_turn', 'uk_intent_run_task') and contype = 'u'", Long.class);
         assertThat(keys).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("select count(*) from pg_indexes where schemaname = 'ws_agentic_security' and "
+                + "indexname = 'idx_intent_run_finish_task'", Long.class)).as("build order step 115").isEqualTo(1L);
     }
 
     @Test
@@ -248,7 +254,22 @@ class RunStoreDatabaseTest {
         assertThat(store.finishing(tenant + "-other", asked)).isEmpty();
         assertThat(store.find(finishing, tenant).orElseThrow().getFinishTaskId()).isEqualTo(ref.id());
 
+        // Build order step 115: when a turn last went on with the request, for its own tenant only. The turn that asks
+        // doesn't count itself: its first steps may come side by side, the first of them linking its run.
+        assertThat(store.lastGoneOnWith(tenant, ref.id(), null)).contains(utc(at.plusSeconds(420)));
+        assertThat(store.lastGoneOnWith(tenant, ref.id(), finishing)).as("only its own run").isEmpty();
+        UUID again = run("turn-finish-again", at.plusSeconds(500)).id();
+        store.linkFinish(again, tenant, ref.id(), asked, at.plusSeconds(500));
+        assertThat(store.lastGoneOnWith(tenant, ref.id(), null)).as("the last of two")
+                .contains(utc(at.plusSeconds(500)));
+        assertThat(store.lastGoneOnWith(tenant, ref.id(), again)).as("the one before its own")
+                .contains(utc(at.plusSeconds(420)));
+        assertThat(store.lastGoneOnWith(tenant + "-other", ref.id(), null)).isEmpty();
+        assertThat(store.lastGoneOnWith(tenant, null, null)).isEmpty();
+        assertThat(store.lastGoneOnWith(null, ref.id(), null)).isEmpty();
+
         TaskRef other = task("turn-other-finish", at);
+        assertThat(store.lastGoneOnWith(tenant, other.id(), null)).as("a request no turn went on with").isEmpty();
         assertThat(store.linkFinish(finishing, tenant, other.id(), null, at).link()).as("another request")
                 .isEqualTo(RunStore.Link.CONFLICT);
         assertThat(store.linkFinish(asked, tenant, ref.id(), null, at).link()).as("a run with its own request")

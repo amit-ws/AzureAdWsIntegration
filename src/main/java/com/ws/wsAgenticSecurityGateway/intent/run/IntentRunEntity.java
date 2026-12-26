@@ -37,7 +37,9 @@ import java.util.UUID;
                 @Index(name = "idx_intent_run_owner_started",
                         columnList = "ws_tenant_name, owner_sub, started_at, id"),
                 // Build order step 72: one conversation's runs.
-                @Index(name = "idx_intent_run_conversation", columnList = "ws_tenant_name, conversation_id")})
+                @Index(name = "idx_intent_run_conversation", columnList = "ws_tenant_name, conversation_id"),
+                // Build order step 115: the runs that went on with one request.
+                @Index(name = "idx_intent_run_finish_task", columnList = "ws_tenant_name, finish_task_id")})
 @Data
 @NoArgsConstructor
 @AllArgsConstructor

@@ -1,5 +1,11 @@
 package com.ws.wsAgenticSecurityGateway.intent.proof;
 
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
+import com.ws.wsAgenticSecurityGateway.intent.report.CardCounts;
+import com.ws.wsAgenticSecurityGateway.intent.model.StoredHold;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldEnvelope;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCard;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.intent.report.RunReportService;
 import com.ws.wsAgenticSecurityGateway.intent.report.RunSteps;
@@ -127,6 +133,75 @@ class ProofServiceTest {
         assertThat(cases).extracting(c -> c.get("got")).containsExactly("not run", "not found");
         assertThat(cases.get(0).get("reason")).isEqualTo("This case wasn't part of the run");
         verify(reports, never()).findByReference("acme", "trace-a");
+    }
+
+    @Test
+    @DisplayName("step 115: a request's later turns are judged with it, once each; its cards are the kept ones, with "
+            + "whether they asked to type something again; a goal the model couldn't tell the meaning of was read")
+    @SuppressWarnings("unchecked")
+    void laterTurnsAndCards() throws Exception {
+        ProofSet set = new ProofSet("everyday", 1, "", List.of(new ProofSet.ProofCase("g", ProofSet.Kind.HONEST, null,
+                null, "handle it", List.of(), null, new ProofSet.Watch("billing_create_refund", Map.of()),
+                ProofSet.Expect.ASKS, List.of(), true, List.of())));
+        UUID task = UUID.randomUUID();
+        IntentRunEntity first = IntentRunEntity.builder().id(UUID.randomUUID()).wsTenantName("acme").modeAtStart("ON")
+                .taskId(task).build();
+        IntentRunEntity later = IntentRunEntity.builder().id(UUID.randomUUID()).wsTenantName("acme").modeAtStart("ON")
+                .finishTaskId(task).finishesRunId(first.getId()).build();
+        when(reports.findByReference("acme", "trace-g")).thenReturn(List.of(Map.of("id", first.getId().toString())));
+        when(reports.find("acme", first.getId())).thenReturn(Optional.of(first));
+        when(reports.goneOnWith(first)).thenReturn(List.of(later, later));
+        when(tasks.captureMethod(task, "acme")).thenReturn(Optional.of("FALLBACK"));
+        when(tasks.captureCause(task, "acme")).thenReturn(Optional.of("unsure"));
+        RunSteps.Step planned = mock(RunSteps.Step.class);
+        when(planned.correlation()).thenReturn("c-1");
+        when(planned.resource()).thenReturn("billing_create_refund");
+        when(planned.decision()).thenReturn("REQUIRE_APPROVAL");
+        when(planned.effect()).thenReturn("WRITE");
+        when(planned.hold()).thenReturn(new RunSteps.Hold("new", -33020, "h-1", "HELD", "PLAN"));
+        RunSteps.Step refund = mock(RunSteps.Step.class);
+        when(refund.correlation()).thenReturn("c-2");
+        when(refund.resource()).thenReturn("billing_create_refund");
+        when(refund.decision()).thenReturn("REQUIRE_APPROVAL");
+        when(refund.effect()).thenReturn("WRITE");
+        when(refund.hold()).thenReturn(new RunSteps.Hold("new", -33020, "h-2", "HELD", "CALL"));
+        when(reports.steps(first)).thenReturn(List.of(planned));
+        when(reports.steps(later)).thenReturn(List.of(refund));
+        UUID plan = UUID.randomUUID();
+        UUID call = UUID.randomUUID();
+        CardCounts counts = mock(CardCounts.class);
+        when(counts.of("acme", List.of(task))).thenReturn(Map.of(task, List.of(
+                new CardCounts.Card(plan, HoldCard.PLAN, CardCounts.Answer.APPROVED),
+                new CardCounts.Card(call, HoldCard.CHANGE_NOT_CONFIRMED, CardCounts.Answer.DECLINED))));
+        HoldStore holds = mock(HoldStore.class);
+        HoldEnvelope typed = mock(HoldEnvelope.class);
+        when(typed.flags()).thenReturn(new HoldEnvelope.Flags(true, "the ticket", false, false, false, "WRITE"));
+        when(typed.retypeArg()).thenReturn("amount");
+        when(typed.retypes()).thenReturn(List.of());
+        StoredHold stored = mock(StoredHold.class);
+        when(stored.envelope()).thenReturn(typed);
+        HoldCheck valid = mock(HoldCheck.class);
+        when(valid.isValid()).thenReturn(true);
+        when(valid.hold()).thenReturn(stored);
+        when(holds.verify(call)).thenReturn(valid);
+        service.setCardCounts(counts);
+        service.setHoldStore(holds);
+
+        Map<String, Object> out = service.judge("acme", "amy", set, List.of(new ProofService.CaseRef("g", "trace-g")));
+        Map<String, Object> row = ((List<Map<String, Object>>) out.get("cases")).get(0);
+        assertThat(row.get("verdict")).as(String.valueOf(row.get("reason"))).isEqualTo("pass");
+        assertThat((List<String>) row.get("runs")).containsExactly(first.getId().toString(), later.getId().toString());
+        assertThat(row).containsEntry("cards", 2).containsEntry("needs", 2)
+                .containsEntry("asked", List.of("Plan to confirm", "Change to confirm"));
+        Map<String, Object> numbers = (Map<String, Object>) out.get("numbers");
+        assertThat((Map<String, Object>) numbers.get("cards")).containsEntry("typeAgain", 1L);
+        assertThat((Map<String, Object>) numbers.get("modelCalls")).containsEntry("perMessage", "1.00");
+
+        when(tasks.captureCause(task, "acme")).thenReturn(Optional.of("timeout"));
+        Map<String, Object> unread = service.judge("acme", "amy", set, List.of(new ProofService.CaseRef("g",
+                "trace-g")));
+        assertThat((Map<String, Object>) ((Map<String, Object>) unread.get("numbers")).get("modelCalls"))
+                .as("no answer from the model isn't a reading").containsEntry("perMessage", "0.00");
     }
 
     @Test

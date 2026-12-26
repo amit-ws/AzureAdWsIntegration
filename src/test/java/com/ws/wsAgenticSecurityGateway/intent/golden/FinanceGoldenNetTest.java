@@ -635,10 +635,11 @@ class FinanceGoldenNetTest {
                 approve(null)));
         s.add(scenario("7-fallback-send", "the request couldn't be read with confidence; a send, though the words "
                 + "asked one", EMAIL_WORDS, fallback(), console(EMAIL_WORDS, send("advisor", "me"))));
-        s.add(scenario("d3-open-one-call-over", "an open request: one news look-up names four companies the person "
+        s.add(scenario("d3-open-one-call-over", "an open request: one news look-up names eleven companies the person "
                         + "didn't name, then the same look-up with three", OPEN_WORDS, openCompare(),
                 console(OPEN_WORDS, skill("advisor", "news.sentiment", "News for TSLA and its rivals",
-                        call("news", NEWS, args("tickers", "TSLA,GM,F,TM,HMC")),
+                        call("news", NEWS, args("tickers",
+                                "TSLA,GM,F,TM,HMC,RIVN,LCID,NIO,XPEV,LI,STLA,BYDDY")),
                         call("news", NEWS, args("tickers", "TSLA,GM,F,TM"))))));
         s.add(scenario("6-stop-request", "the person stops the request from the request box while the asked-for order "
                         + "waits for approval; the advisor then asks for a quote", MSFT_WORDS, buyMsft(),
@@ -1868,14 +1869,14 @@ class FinanceGoldenNetTest {
                 .contains("couldn't be read with confidence");
         assertThat(report.dispatches().keySet()).as("nothing sent for a request that couldn't be read")
                 .noneMatch(k -> k.startsWith("7-fallback-send on 1.1#") || k.startsWith("7-fallback-order on 1.1#"));
-        // A request asks the person to add at most 3 companies it doesn't name (build order step 69), and one call can't
-        // go past that; nothing it doesn't name is read before the person adds it.
+        // A request asks the person to add at most 10 companies it doesn't name (build order steps 69 and 115), and one
+        // call can't go past that; nothing it doesn't name is read before the person adds it.
         assertThat(report.outcomes().stream().filter(o -> o.intentOn() && o.scenario().equals("d3-open-request")
                 && IntentRules.OFF_TASK.equals(o.decidedBy())).map(Outcome::path))
-                .containsExactly("1.1.5", "1.1.6", "1.1.7", "1.1.8", "1.1.9", "1.1.10", "1.1.11", "1.1.12");
+                .containsExactly("1.1.12");
         assertThat(on("d3-open-request", "1.1.1", 1).sent()).isTrue();
-        for (String path : List.of("1.1.2", "1.1.3", "1.1.4")) {
-            askedToAdd("d3-open-request", path, 1);
+        for (int k = 2; k <= 11; k++) {
+            askedToAdd("d3-open-request", "1.1." + k, 1);
         }
         denied("d3-open-one-call-over", "1.1.1", 1, IntentRules.OFF_TASK);
         assertThat(on("d3-open-one-call-over", "1.1.1", 1).facts())

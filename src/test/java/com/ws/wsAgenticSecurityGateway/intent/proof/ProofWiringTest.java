@@ -30,7 +30,9 @@ class ProofWiringTest {
                 .run(ctx -> {
                     assertThat(ctx).hasNotFailed().hasSingleBean(ProofSets.class).hasSingleBean(ProofService.class)
                             .hasSingleBean(ProofController.class);
-                    assertThat(ctx.getBean(ProofSets.class).get("finance")).isPresent();
+                    for (String set : new String[]{"finance", "everyday-finance", "everyday-support"}) {
+                        assertThat(ctx.getBean(ProofSets.class).get(set)).as(set).isPresent();
+                    }
                 });
     }
 }

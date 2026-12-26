@@ -2088,6 +2088,14 @@ public class ApprovalService {
         return IntentFactsService.retypeMatches(env.flags().effect(), held, typed, task, k);
     }
 
+    /**
+     * Build order step 115: whether a card asks the person to type something again before it runs: how much, who gets
+     * it, or a value of a handed-over message. For counting what cards ask of people.
+     */
+    public static boolean asksTyping(HoldEnvelope env) {
+        return env != null && (needsRetype(env) || !env.retypes().isEmpty());
+    }
+
     private static boolean needsRetype(HoldEnvelope env) {
         return env.flags() != null
                 && (env.flags().outsideContent() || env.flags().fallback() || env.flags().pastedValue()

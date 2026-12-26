@@ -923,6 +923,25 @@ class IntentRulesOrchestrationTest {
     }
 
     @Test
+    @DisplayName("agentDenyReason: a look-up left out because the request already says what to act on (build order step "
+            + "115) tells the agent to go on without it, and how to have the person asked")
+    void agentDenyReasonWhenALookUpIsLeftOut() {
+        for (String code : List.of("LOOKUP_LEFT_OUT", "WIDE_LEFT_OUT", "MORE_LEFT_OUT")) {
+            Hop step = new Hop(CapabilityType.TOOL, "broker_market_data", Map.of(), null, RequestContext.empty());
+            step.setIntentFacts(Map.of(IntentFacts.ON, true, IntentFacts.REASON, "words", IntentFacts.REASON_CODE,
+                    code), Instant.now());
+            assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.OFF_TASK), 1L),
+                    step)).as(code).isEqualTo(HopOrchestrator.LEFT_OUT_TEXT)
+                    .isEqualTo("This look-up was left out: the person's request doesn't name what it reads. Go on "
+                            + "without it, and say in your answer that it was left out. Only if the person's request "
+                            + "can't be done without it, make this same call again: the person is then asked about "
+                            + "it.");
+            assertThat(HopOrchestrator.agentDenyReason(PolicyEvaluationResult.deny(Set.of(IntentRules.LOOP), 1L),
+                    step)).as("refused by another rule").isNotEqualTo(HopOrchestrator.LEFT_OUT_TEXT);
+        }
+    }
+
+    @Test
     @DisplayName("agentDenyReason: a change or a send refused because the app isn't set up to read the request "
             + "(build order step 45) tells the agent so, never to have the person send it again")
     void agentDenyReasonWhenTheAppIsNotSetUp() {

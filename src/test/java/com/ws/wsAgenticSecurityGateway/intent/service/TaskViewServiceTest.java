@@ -541,6 +541,52 @@ class TaskViewServiceTest {
         }
 
         @Test
+        @DisplayName("Build order step 115: once the person added a value, the answer can be finished with it while the "
+                + "request may still run; a kept result of an action comes first, and a card that still waits before "
+                + "either")
+        void finishWithWhatWasAdded() {
+            GoOnWithAdded go = mock(GoOnWithAdded.class);
+            view.setGoOnWithAdded(go);
+            when(go.ready(any(), org.mockito.ArgumentMatchers.isNull(), any())).thenReturn(true);
+            assertThat(map(reply(DURING).body().get("finish"))).as("nothing added: never looked up")
+                    .containsEntry("available", false).containsEntry("added", null);
+            org.mockito.Mockito.verifyNoInteractions(go);
+
+            StoredHold left = add(HoldStatus.REJECTED, "NVDA", SUB, taskId);
+            chain(GrantChain.State.INTACT, Map.of(left.id(), GrantChain.Answer.NOT_ADDED));
+            assertThat(map(reply(DURING).body().get("finish"))).as("only a no").containsEntry("available", false);
+            org.mockito.Mockito.verifyNoInteractions(go);
+
+            StoredHold msft = add(HoldStatus.DONE, "MSFT", SUB, taskId);
+            chain(GrantChain.State.INTACT, Map.of(msft.id(), GrantChain.Answer.ADDED));
+            ApprovalService.Reply r = reply(DURING);
+            assertThat(map(r.body().get("finish"))).containsEntry("available", true).containsEntry("added", true)
+                    .containsEntry("until", Instant.ofEpochSecond(EXP).toString())
+                    .containsEntry("note", TaskViewService.ADDED_NOTE).containsEntry("plan", null)
+                    .containsEntry("released", null);
+            assertThat(map(r.body().get("task"))).containsEntry("nextStep", "finish-answer");
+
+            com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                    mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+            when(results.window(any(), any(), any())).thenReturn(Optional.of(
+                    new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
+                            Instant.ofEpochSecond(EXP + 60), 1, 0)));
+            view.setResultStore(results);
+            assertThat(map(reply(DURING).body().get("finish"))).as("the action that ran comes first")
+                    .containsEntry("note", TaskViewService.FINISH_NOTE).containsEntry("added", null);
+            view.setResultStore(null);
+
+            when(go.ready(any(), org.mockito.ArgumentMatchers.isNull(), any())).thenReturn(false);
+            assertThat(map(reply(DURING).body().get("finish"))).as("gone on with since")
+                    .containsEntry("available", false).containsEntry("note", null).containsEntry("added", null);
+            when(go.ready(any(), org.mockito.ArgumentMatchers.isNull(), any())).thenReturn(true);
+            assertThat(map(reply(Instant.ofEpochSecond(EXP + 1)).body().get("finish"))).as("its time is up")
+                    .containsEntry("available", false);
+            given(research("TSLA").open().build(), STOPPED);
+            assertThat(map(reply(DURING).body().get("finish"))).as("stopped").containsEntry("available", false);
+        }
+
+        @Test
         @DisplayName("each value the person added, and each they chose not to add, in the order they answered, with "
                 + "its card's reference")
         void addedAndNotAdded() {
@@ -957,7 +1003,7 @@ class TaskViewServiceTest {
             assertThat(task.get("readCause")).as(e.getKey()).isEqualTo(e.getValue());
             // build order step 54: what the safe defaults let it do, in the door's words, for the box's note
             assertThat(task.get("safeDefaults")).as(e.getKey())
-                    .isEqualTo("safe defaults apply: reads only, up to 3 companies you add; no orders or sends.");
+                    .isEqualTo("safe defaults apply: reads only, up to 10 companies you add; no orders or sends.");
             if (!e.getKey().equals(e.getValue())) {
                 String json = new ObjectMapper().writeValueAsString(r.body());
                 assertThat(json).as(e.getKey()).doesNotContain("\"" + e.getKey() + "\"");
@@ -969,7 +1015,7 @@ class TaskViewServiceTest {
         view.setWording(WordingRenderer.NEUTRAL);
         given(fallback("timeout"));
         assertThat(task(DURING)).as("a door with no words of its own reads the neutral ones")
-                .containsEntry("safeDefaults", "safe defaults apply: reads only, up to 3 values you add; no changes or "
+                .containsEntry("safeDefaults", "safe defaults apply: reads only, up to 10 values you add; no changes or "
                         + "sends.");
     }
 

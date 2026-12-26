@@ -136,15 +136,22 @@ public final class ValuePairs {
      *
      * @param words   the person's words
      * @param actions the door's action words, as its config pack lists them
+     * @param split   where one of them starts with the value it is about inside it ("let the crew on AI 305 know"), as
+     *                the clause scanner found them (build order step 115)
      * @param joiner  whether a word, in small letters, ends one part before an action word ("and", "then")
      * @param filler  whether a word, in small letters, is read past between a joining word and an action word ("please")
      */
-    static List<Integer> clauseStarts(String words, Collection<String> actions, Predicate<String> joiner,
-                                      Predicate<String> filler) {
+    static List<Integer> clauseStarts(String words, Collection<String> actions, Collection<Integer> split,
+                                      Predicate<String> joiner, Predicate<String> filler) {
         if (words == null || actions == null || actions.isEmpty() || joiner == null || filler == null) {
             return List.of();
         }
         java.util.TreeSet<Integer> out = new java.util.TreeSet<>();
+        for (Integer at : split) {
+            if (joinedBefore(words, at, joiner, filler)) {
+                out.add(at);
+            }
+        }
         for (String a : actions) {
             if (a == null || a.isBlank()) {
                 continue;

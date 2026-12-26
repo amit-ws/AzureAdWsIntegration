@@ -86,7 +86,8 @@ class IntentFactContractTest {
             Map.entry(25, "df72f52df98fb91cf709eacbd90439d590304188b9636ad0e6c94aec046e5173"),
             Map.entry(26, "ee9198c27c2f3969487018ba8329e34c88e4d338397d1b8a01f9c7cbcf7d33d7"),
             Map.entry(27, "f5927b141638a371fbf6dc56df8bf54f2471636b97e70d7eea9b63fa9c8969b0"),
-            Map.entry(28, "013e3c7539f9d21a9af4414339e74bdb10b70c866d93b1905976cab8db85d06b"));
+            Map.entry(28, "013e3c7539f9d21a9af4414339e74bdb10b70c866d93b1905976cab8db85d06b"),
+            Map.entry(29, "6cebc44fda09c11620d4417fec88ebec110373f302e3e32cf22a1bcfc7e6c2b4"));
 
     @Test
     @DisplayName("the code matches the newest version; released versions are unchanged; each version explains itself")

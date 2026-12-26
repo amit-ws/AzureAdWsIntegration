@@ -286,6 +286,17 @@ public final class Hop {
     }
 
     /**
+     * Build order step 115: whether how much this change is for, or who this send goes to, is what the person's request
+     * itself says, so its card doesn't ask them to type it a second time after outside content was read.
+     */
+    private boolean valueSaid;
+
+    public boolean valueSaid() { return valueSaid; }
+
+    /** Set by the intent checks, from the step's own reading only. */
+    public void noteValueSaid(boolean said) { this.valueSaid = said; }
+
+    /**
      * Build order step 113: the values from the person's earlier messages this step uses, as the facts found them, and
      * the one its card asks them to pick; null when it uses none. In memory only, for the step's hold.
      */

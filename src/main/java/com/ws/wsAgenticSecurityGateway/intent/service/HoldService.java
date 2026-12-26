@@ -1475,7 +1475,8 @@ public class HoldService {
                 q.agentId() != null ? q.agentId().toString() : null, q.sessionId(), q.ownCredentials(), callMac,
                 argsJson, hasCall ? new String(CanonicalJson.bytes(q.pdpRequest()), StandardCharsets.UTF_8) : null,
                 flags, checkedWith(hop, task.tenant()),
-                hasCall && hop.capabilityType() == CapabilityType.TOOL ? retypeArg(hop, task.tenant()) : null, reason,
+                hasCall && hop.capabilityType() == CapabilityType.TOOL && !saidAlready(hop, f, asks)
+                        ? retypeArg(hop, task.tenant()) : null, reason,
                 q.correlationId(), hop.traceId(), null, null, null, workloadOf(hop),
                 kind == HoldKind.CALL && hasCall && card != HoldCard.PEER_INTERRUPTED && card != HoldCard.ANSWER_HELD
                         ? hop.retypes() : List.of(),
@@ -1542,6 +1543,17 @@ public class HoldService {
         return labels.forHop(hop, tenant)
                 .map(l -> new HoldEnvelope.Label(l.id().toString(), l.version()))
                 .orElse(null);
+    }
+
+    /**
+     * Build order step 115: whether the person already typed what this card would have them type again. After outside
+     * content they type what their request doesn't say (engine plan M15), so an amount, a count or a recipient they
+     * typed in it isn't asked for twice; the card still shows it. A request that couldn't be read, a value that isn't
+     * theirs in a message with pasted text, and someone the request didn't name are always typed.
+     */
+    private static boolean saidAlready(Hop hop, Map<String, Object> f, List<HoldCard> asks) {
+        return hop.valueSaid() && !isTrue(f, IntentFacts.FALLBACK) && !isTrue(f, IntentFacts.PASTED_VALUE)
+                && !asks.contains(HoldCard.NEW_RECIPIENT);
     }
 
     /** The input the person re-types on a flagged card: the quantity of an order, the recipient of a send. */

@@ -33,6 +33,8 @@ public final class TaskState {
     private final AtomicReference<String> outsideContentSource = new AtomicReference<>();
     private final AtomicBoolean plantedInstructions = new AtomicBoolean();
     private final ConcurrentHashMap<String, AtomicInteger> sentCounts = new ConcurrentHashMap<>();
+    /** Build order step 115: the look-ups left out so far, by the key their repeats count under. */
+    private final Set<String> leftOut = ConcurrentHashMap.newKeySet();
     /**
      * The values the person added to this request (build order step 69), by their identity in it, as this gateway last
      * read them: the database decides, and each check that needs them reads them again.
@@ -142,6 +144,23 @@ public final class TaskState {
     public int sentCount(String callKey) {
         AtomicInteger n = sentCounts.get(callKey);
         return n == null ? 0 : n.get();
+    }
+
+    // ── Look-ups left out (build order step 115) ─────────────────────────────────────────────────────────────
+
+    /**
+     * Notes a look-up left out instead of asked about, by the key its repeats count under: the same call made again is
+     * asked about.
+     */
+    public void noteLeftOut(String callKey) {
+        if (callKey != null) {
+            leftOut.add(callKey);
+        }
+    }
+
+    /** Whether this same call was left out before, as far as this gateway knows. */
+    public boolean leftOutBefore(String callKey) {
+        return callKey != null && leftOut.contains(callKey);
     }
 
     // ── Values the person added (build order step 69) ──────────────────────────────────────────────────────

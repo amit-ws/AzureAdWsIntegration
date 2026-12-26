@@ -107,10 +107,11 @@ public class IntentProperties {
 
     /**
      * The most values one request may ask the person to add (build order step 69): a read of a value the request
-     * doesn't name asks the person, on the request's "Add these?" card, and past this many it is refused. From 1 to 3.
-     * The gateway's own, which each door's config pack may lower (build order step 62).
+     * doesn't name asks the person, on the request's "Add these?" card, and past this many it is refused. From 1 to 10
+     * (build order step 115; 3 before one card listed them all). The gateway's own, which each door's config pack may
+     * lower (build order step 62).
      */
-    private int openTargetLimit = 3;
+    private int openTargetLimit = 10;
 
     /**
      * Step allowance: this many steps per value the person named (at least one), up to {@link #maxCalls}; the gateway's

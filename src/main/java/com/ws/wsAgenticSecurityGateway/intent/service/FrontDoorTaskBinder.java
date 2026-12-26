@@ -144,6 +144,14 @@ public class FrontDoorTaskBinder {
         this.results = results;
     }
 
+    /** Build order step 115: whether an answer can be finished with what the person added. Optional, for tests. */
+    private volatile GoOnWithAdded goOnWithAdded;
+
+    @Autowired(required = false)
+    public void setGoOnWithAdded(GoOnWithAdded goOnWithAdded) {
+        this.goOnWithAdded = goOnWithAdded;
+    }
+
     /** M0b: the step's run, for the Off mark and the task's link. Optional, so tests can leave it out. */
     @Autowired(required = false)
     public void setRunService(RunService runs) {
@@ -685,8 +693,9 @@ public class FrontDoorTaskBinder {
      * by the same person through the same door for the same words, while a result of an action the person approved is
      * still kept for it and hasn't been used yet. The turn's run is linked as finishing that request (it has no request
      * of its own, so its repeats are counted apart from the first turn's). Since build order step 114 a turn also goes
-     * on this way with a request whose plan the person confirmed, once. Any other case gets no request, with the reason
-     * noted for the person. Never throws.
+     * on this way with a request whose plan the person confirmed, once, and since build order step 115 with a request
+     * the person added a value to, once for what they added. Any other case gets no request, with the reason noted for
+     * the person. Never throws.
      */
     private void bindFinish(Hop hop, String tenant, String sub, String azp, TurnWords words, String finishes) {
         if (finishes.equals(words.turnId())) {
@@ -702,14 +711,14 @@ public class FrontDoorTaskBinder {
             // through the door) goes on with it: whether the request may still be used is checked at every step.
             boolean started = original.isPresent() && rs != null
                     && original.get().id().equals(rs.finishTaskOf(hop));
-            if (!started && !planToGoOnWith(tenant, original, Instant.now())) {
+            if (!started && !answeredToGoOnWith(hop, tenant, original, Instant.now())) {
                 RequestResultStore r = results;
                 Optional<RequestResultStore.Window> window = original.isPresent() && r != null
                         ? r.window(original.get().id(), tenant, Instant.now()) : Optional.empty();
                 if (original.isEmpty() || window.isEmpty() || window.get().served() >= window.get().kept()) {
                     hop.setWordsOutcome(WordsOutcome.of(WordsOutcome.Outcome.REFUSED, "nothing left to finish"));
-                    log.info("Front door: turn {} asks to finish turn {}, but no approved result is kept for it; "
-                            + "no task", words.turnId(), finishes);
+                    log.info("Front door: turn {} asks to finish turn {}, but no approved result is kept for it and "
+                            + "nothing the person confirmed or added waits for it; no task", words.turnId(), finishes);
                     noteNoTask(hop, tenant, ReaderCauses.NOTHING_TO_FINISH);
                     return;
                 }
@@ -752,13 +761,16 @@ public class FrontDoorTaskBinder {
     }
 
     /**
-     * Build order step 114: whether the person confirmed this request's plan and no step has gone on with it yet, while
-     * the request may still run: not stopped, not ended by a newer message, and before the time their yes gave it.
+     * Whether an answer of the person's lets a turn go on with this request, while the request may still run (not
+     * stopped, not ended by a newer message, and before its time is up): they confirmed its plan and no step has gone on
+     * with it yet (build order step 114), or they added a value to it that no turn has gone on with yet (step 115).
      */
-    private boolean planToGoOnWith(String tenant, Optional<TaskRef> request, Instant now) {
+    private boolean answeredToGoOnWith(Hop hop, String tenant, Optional<TaskRef> request, Instant now) {
+        GoOnWithAdded g = goOnWithAdded;
         return request.flatMap(r -> taskStore.findInTenant(tenant, r.id()))
-                .filter(t -> TaskStore.ACTIVE.equals(t.status()) && t.plan().confirmed() && !t.plan().going()
-                        && now.getEpochSecond() < t.envelope().exp()).isPresent();
+                .filter(t -> TaskStore.ACTIVE.equals(t.status()) && now.getEpochSecond() < t.envelope().exp())
+                .filter(t -> t.plan().confirmed() && !t.plan().going() || g != null && g.ready(t, hop.runId(), now))
+                .isPresent();
     }
 
     /**

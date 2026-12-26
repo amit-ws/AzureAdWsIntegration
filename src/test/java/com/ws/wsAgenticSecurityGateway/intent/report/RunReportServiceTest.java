@@ -1712,6 +1712,44 @@ class RunReportServiceTest {
     }
 
     @Test
+    @DisplayName("step 115: each listed run and each report says how many cards its request asked; a turn that goes on "
+            + "with an earlier request has none of its own, so it says nothing, and so does a gateway that can't count")
+    @SuppressWarnings("unchecked")
+    void cardsAsked() {
+        IntentRunEntity asked = run("ON");
+        IntentRunEntity quiet = run("ON");
+        quiet.setId(UUID.fromString("00000000-0000-4000-8000-000000000002"));
+        quiet.setTaskId(UUID.fromString("00000000-0000-4000-8000-0000000000a2"));
+        quiet.setStartedAt(LocalDateTime.parse("2026-12-12T23:40:00"));
+        IntentRunEntity later = goingOn(UUID.fromString("00000000-0000-4000-8000-000000000003"), TASK, RUN);
+        later.setStartedAt(LocalDateTime.parse("2026-12-12T23:30:00"));
+        when(runs.findPage(eq(TENANT), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), eq(4))).thenReturn(List.of(asked, quiet, later));
+        LocalDateTime from = LocalDateTime.parse("2026-12-06T00:00:00");
+        LocalDateTime to = LocalDateTime.parse("2026-12-13T00:00:00");
+        List<Map<String, Object>> before = (List<Map<String, Object>>) service.page(TENANT, from, to, null, 3, null)
+                .get("runs");
+        assertThat(before).extracting(r -> ((Map<String, Object>) r.get("counts")).get("cards")).containsOnlyNulls();
+
+        CardCounts counts = mock(CardCounts.class);
+        List<CardCounts.Card> two = List.of(new CardCounts.Card(UUID.randomUUID(), null, CardCounts.Answer.APPROVED),
+                new CardCounts.Card(UUID.randomUUID(), null, CardCounts.Answer.WAITING));
+        when(counts.of(eq(TENANT), anyCollection())).thenReturn(Map.of(TASK, two));
+        service.setCardCounts(counts);
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) service.page(TENANT, from, to, null, 3, null)
+                .get("runs");
+        assertThat(rows).extracting(r -> ((Map<String, Object>) r.get("counts")).get("cards"))
+                .containsExactly(2L, 0L, null);
+        verify(counts).of(TENANT, List.of(TASK, quiet.getTaskId()));
+        assertThat((Map<String, Object>) service.report(asked).get("counts")).containsEntry("cards", 2L);
+        assertThat((Map<String, Object>) service.report(later).get("counts")).containsEntry("cards", null);
+
+        when(runs.findFinishing(TENANT, RUN)).thenReturn(List.of(later));
+        assertThat(service.goneOnWith(asked)).containsExactly(later);
+        assertThat(service.goneOnWith(null)).isEmpty();
+    }
+
+    @Test
     @DisplayName("build order step 44: each run shows its door's name, also for a door removed since; an app that was "
             + "never a door shows none, and a registry that fails shows none")
     @SuppressWarnings("unchecked")

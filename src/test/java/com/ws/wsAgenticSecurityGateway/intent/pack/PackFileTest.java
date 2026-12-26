@@ -55,16 +55,16 @@ class PackFileTest {
     void financePackLoads() throws Exception {
         PackFile p = PackFile.read(finance());
         assertThat(p.name()).isEqualTo("finance");
-        assertThat(p.packVersion()).isEqualTo(14);
+        assertThat(p.packVersion()).isEqualTo(15);
         assertThat(p.items().stream().filter(i -> i.section() == PackSection.ALIAS)).as("build order step 78")
-                .hasSize(36).allSatisfy(i -> assertThat(i.key()).isEqualTo("company-" + i.body().path("value")
+                .hasSize(54).allSatisfy(i -> assertThat(i.key()).isEqualTo("company-" + i.body().path("value")
                         .asText().toLowerCase(java.util.Locale.ROOT)));
-        assertThat(p.source()).isEqualTo("pack:finance/14");
+        assertThat(p.source()).isEqualTo("pack:finance/15");
         Map<PackSection, Integer> counts = new EnumMap<>(PackSection.class);
         p.items().forEach(i -> counts.merge(i.section(), 1, Integer::sum));
         assertThat(counts).containsEntry(PackSection.KIND, 3).containsEntry(PackSection.ACTION, 3)
                 .containsEntry(PackSection.FORM, 3).containsEntry(PackSection.WORDING, 47)
-                .containsEntry(PackSection.ALIAS, 36)
+                .containsEntry(PackSection.ALIAS, 54)
                 .containsEntry(PackSection.LIMIT, 8).containsEntry(PackSection.APPROVAL, 2)
                 .containsEntry(PackSection.SUGGESTION, 4).containsEntry(PackSection.EXAMPLE, 12)
                 .containsEntry(PackSection.PLAN, 1)

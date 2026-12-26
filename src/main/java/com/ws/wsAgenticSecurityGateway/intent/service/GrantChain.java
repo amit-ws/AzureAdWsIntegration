@@ -109,8 +109,21 @@ public final class GrantChain {
     public record End(Integer count, String last, String seal) {
     }
 
-    /** A chain, checked: its state, what didn't check out, and, when intact, each chained hold's answer. */
-    public record Check(State state, Problem problem, Map<UUID, Answer> answers, int count, String last) {
+    /**
+     * A chain, checked: its state, what didn't check out, and, when intact, each chained hold's answer and when it was
+     * given (UTC, build order step 115).
+     */
+    public record Check(State state, Problem problem, Map<UUID, Answer> answers, int count, String last,
+                        Map<UUID, LocalDateTime> at) {
+
+        public Check {
+            at = at == null ? Map.of() : at;
+        }
+
+        /** A check that doesn't say when the answers were given. */
+        public Check(State state, Problem problem, Map<UUID, Answer> answers, int count, String last) {
+            this(state, problem, answers, count, last, Map.of());
+        }
 
         public boolean intact() {
             return state == State.INTACT;
@@ -188,6 +201,7 @@ public final class GrantChain {
         }
         linked.sort(Comparator.comparing(Row::seq));
         Map<UUID, Answer> answers = new LinkedHashMap<>();
+        Map<UUID, LocalDateTime> at = new LinkedHashMap<>();
         String prev = null;
         for (int i = 0; i < linked.size(); i++) {
             Row r = linked.get(i);
@@ -205,12 +219,14 @@ public final class GrantChain {
                 return Check.changed(Problem.ANSWER_CHANGED);
             }
             answers.put(r.holdId(), a);
+            at.put(r.holdId(), r.at());
             prev = r.link();
         }
         if (!Objects.equals(prev, end.last())) {
             return Check.changed(Problem.END_CHANGED);
         }
-        return new Check(State.INTACT, null, Collections.unmodifiableMap(answers), linked.size(), prev);
+        return new Check(State.INTACT, null, Collections.unmodifiableMap(answers), linked.size(), prev,
+                Collections.unmodifiableMap(at));
     }
 
     /** Whether a hold's status says the person answered it (added, then perhaps run; or not added). */

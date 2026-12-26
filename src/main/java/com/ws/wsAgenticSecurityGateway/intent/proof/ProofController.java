@@ -92,6 +92,9 @@ public class ProofController {
             m.put("plant", c.plant());
             m.put("watch", c.watch());
             m.put("expect", c.expect().name().toLowerCase(Locale.ROOT));
+            m.put("also", c.also()); // build order step 115
+            m.put("open", c.open());
+            m.put("plan", c.plan());
             cases.add(m);
         }
         Map<String, Object> out = new LinkedHashMap<>();

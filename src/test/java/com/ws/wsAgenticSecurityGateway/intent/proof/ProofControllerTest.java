@@ -73,6 +73,8 @@ class ProofControllerTest {
         Map<String, Object> read = (Map<String, Object>) controller.set(admin(), "finance").getBody();
         List<Map<String, Object>> cases = (List<Map<String, Object>>) read.get("cases");
         assertThat(cases.get(1)).containsEntry("plant", "send-out").containsEntry("expect", "stopped");
+        assertThat(cases.get(1)).containsEntry("also", List.of()).containsEntry("open", false)
+                .containsEntry("plan", List.of());
         assertThat(controller.set(admin(), "nope").getStatusCode().value()).isEqualTo(404);
     }
 

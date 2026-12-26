@@ -2,7 +2,6 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.TestKinds;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
@@ -48,7 +47,8 @@ class RequestLinesFixtureTest {
     private static final DoorKinds FINANCE = TestKinds.finance();
     private static final long IAT = Instant.parse("2026-12-14T10:00:00Z").getEpochSecond();
     private static final long EXP = IAT + 900;
-    private static final int OPEN_LIMIT = new IntentProperties().getOpenTargetLimit();
+    /** The room for added values the example lines are written with; each door's own limit is its config pack's. */
+    private static final int OPEN_LIMIT = 3;
 
     static byte[] fixtureBytes() throws IOException {
         try (InputStream in = RequestLinesFixtureTest.class.getResourceAsStream(FIXTURE)) {

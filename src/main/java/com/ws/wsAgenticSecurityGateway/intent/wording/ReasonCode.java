@@ -133,6 +133,22 @@ public enum ReasonCode {
     NOT_PART_OF_REQUEST(Group.OUTSIDE, "this step isn't part of your request"),
     /** A look-up of values the request didn't name. */
     LOOKUP_NOT_NAMED(Group.OUTSIDE, "the assistant tried to look up {tried}; your request named {named}"),
+    /**
+     * Build order step 115: a look-up of values ({tried}) that a request which already says everything its changes and
+     * sends need doesn't name: it is left out the first time, and asked about when the same call is made again.
+     */
+    LOOKUP_LEFT_OUT(Group.OUTSIDE, "your request already says what to act on and doesn't name {tried}, so this "
+            + "look-up was left out"),
+    /** Build order step 115: such a request's look-up about no one value ({what}), left out the same way. */
+    WIDE_LEFT_OUT(Group.OUTSIDE, "your request already says what to act on and doesn't ask for {what}, so this "
+            + "look-up was left out"),
+    /**
+     * Build order step 115: a look-up of something ({tried}) the request doesn't name, made after the person already
+     * said what to add to it: left out the same way, so the person isn't asked a second time unless the work can't be
+     * done without it.
+     */
+    MORE_LEFT_OUT(Group.OUTSIDE, "you already said what to add to your request, and that didn't include {tried}, so "
+            + "this look-up was left out"),
     /** A change about values the request didn't name. */
     CHANGE_NOT_NAMED(Group.OUTSIDE, WordingKey.CHANGE_NOT_NAMED),
     /** A send about values the request didn't name. */
@@ -206,8 +222,6 @@ public enum ReasonCode {
     SEND_NAMES_NOTHING(Group.OUTSIDE, "this send doesn't say what it's about, so who it tells can't be checked"),
     /** Build order step 84: a send that doesn't say, as one plain value, which group it tells. */
     AUDIENCE_NOT_ONE(Group.OUTSIDE, "this send doesn't say which group it tells as one plain value"),
-    /** Build order step 84: a send telling a group ({found}) for something the request names no group for. */
-    AUDIENCE_NOT_NAMED(Group.OUTSIDE, "the assistant tried to tell {found}; your request didn't say who to tell"),
     /** Build order step 84: a send telling another group ({found}) than the one the request named ({asked}). */
     AUDIENCE_DIFFERS(Group.OUTSIDE, "the assistant tried to tell {found}; your request asked to tell {asked}"),
     /**
@@ -323,6 +337,11 @@ public enum ReasonCode {
      */
     NEW_RECIPIENT(Group.ASK, "it goes to someone your request didn't name, so it needs your OK with the recipient "
             + "typed again"),
+    /**
+     * Build order step 115: a send telling a group ({found}) its server picks, for something the request asked to send
+     * about without saying who to: it waits for the person, and its card says who it goes to.
+     */
+    AUDIENCE_NOT_NAMED(Group.ASK, "your request didn't say who to tell, so check who it goes to: {found}"),
     /**
      * Build order step 91: a send after a request the gateway couldn't read, which waits for the person, who types the
      * recipient again on its card.
@@ -558,6 +577,14 @@ public enum ReasonCode {
     /** The neutral default sentence, with the gateway's {fills}. */
     public String text() {
         return text;
+    }
+
+    /**
+     * Build order step 115: whether this reason says a look-up was left out instead of asked about: nothing went
+     * wrong, so a screen can show it apart from a blocked step.
+     */
+    public boolean leftOut() {
+        return this == LOOKUP_LEFT_OUT || this == WIDE_LEFT_OUT || this == MORE_LEFT_OUT;
     }
 
     /** The neutral default for a count of one, or null when the reason counts nothing. */

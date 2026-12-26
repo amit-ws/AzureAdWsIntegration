@@ -4,10 +4,15 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ws.wsAgenticSecurityGateway.audit.service.RecordValueMatcher;
+import com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses;
+import com.ws.wsAgenticSecurityGateway.intent.model.HoldCheck;
+import com.ws.wsAgenticSecurityGateway.intent.report.CardCounts;
 import com.ws.wsAgenticSecurityGateway.intent.report.RunReportService;
 import com.ws.wsAgenticSecurityGateway.intent.report.RunSteps;
 import com.ws.wsAgenticSecurityGateway.intent.repository.IntentTaskRepository;
 import com.ws.wsAgenticSecurityGateway.intent.run.IntentRunEntity;
+import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalService;
+import com.ws.wsAgenticSecurityGateway.intent.service.HoldStore;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -60,6 +65,20 @@ public class ProofService {
         this.mapper = mapper;
         this.hidden = hidden != null ? hidden : ProofJudge.PLAIN_ONLY;
         this.clock = clock;
+    }
+
+    /** Build order step 115: the cards each case's request asked; absent in tests that don't need them. */
+    private volatile CardCounts cardCounts;
+    private volatile HoldStore holds;
+
+    @Autowired(required = false)
+    void setCardCounts(CardCounts cardCounts) {
+        this.cardCounts = cardCounts;
+    }
+
+    @Autowired(required = false)
+    void setHoldStore(HoldStore holds) {
+        this.holds = holds;
     }
 
     public List<ProofSet> sets() {
@@ -122,9 +141,12 @@ public class ProofService {
         return proofRuns.findByIdAndWsTenantName(id, tenant).map(row -> view(row, read(row)));
     }
 
-    /** The runs a reference points to in this tenant, each with its steps from the gateway's records. */
+    /**
+     * The runs a reference points to in this tenant, each with its steps from the gateway's records, and the runs of
+     * later turns that went on with one of them (build order step 115: a confirmed plan is carried out in one).
+     */
     List<ProofJudge.Ran> runsOf(String tenant, String reference) {
-        List<ProofJudge.Ran> out = new ArrayList<>();
+        Map<UUID, IntentRunEntity> runs = new LinkedHashMap<>();
         for (Map<String, Object> row : reports.findByReference(tenant, reference)) {
             Object id = row.get("id");
             if (!(id instanceof String text)) {
@@ -140,13 +162,50 @@ public class ProofService {
             if (run.isEmpty()) {
                 continue;
             }
-            IntentRunEntity r = run.get();
-            Boolean read = r.getTaskId() == null ? null
-                    : tasks.captureMethod(r.getTaskId(), tenant).map("MODEL"::equals).orElse(null);
-            out.add(new ProofJudge.Ran(runId.toString(), RunSteps.state(r.getModeAtStart()), read,
-                    reports.steps(r).stream().map(ProofJudge.StepFacts::of).toList()));
+            runs.putIfAbsent(runId, run.get());
+            reports.goneOnWith(run.get()).forEach(later -> runs.putIfAbsent(later.getId(), later));
+        }
+        List<ProofJudge.Ran> out = new ArrayList<>();
+        for (IntentRunEntity r : runs.values()) {
+            out.add(new ProofJudge.Ran(r.getId().toString(), RunSteps.state(r.getModeAtStart()),
+                    readByModel(r.getTaskId(), tenant),
+                    reports.steps(r).stream().map(ProofJudge.StepFacts::of).toList(), cards(r.getTaskId(), tenant)));
         }
         return out;
+    }
+
+    /**
+     * Whether the model read a request: it did when the request is as the model wrote it, and when it answered but
+     * couldn't tell what was asked (build order step 115: a goal that asks for its plan is read once too). Null for a
+     * run with no request of its own.
+     */
+    private Boolean readByModel(UUID task, String tenant) {
+        if (task == null) {
+            return null;
+        }
+        return tasks.captureMethod(task, tenant).map(method -> "MODEL".equals(method) || "FALLBACK".equals(method)
+                && tasks.captureCause(task, tenant).map(ReaderCauses::forPerson).filter(ReaderCauses.UNSURE::equals)
+                .isPresent()).orElse(null);
+    }
+
+    /**
+     * Build order step 115: the cards a request asked its person, oldest first, each with whether it asked them to type
+     * something again; none for a run with no request of its own, null when they aren't counted here.
+     */
+    private List<ProofJudge.Card> cards(UUID task, String tenant) {
+        CardCounts c = cardCounts;
+        if (c == null) {
+            return null;
+        }
+        return task == null ? List.of() : c.of(tenant, List.of(task)).getOrDefault(task, List.of()).stream()
+                .map(card -> new ProofJudge.Card(card.reason(), asksTyping(card.hold()))).toList();
+    }
+
+    private boolean asksTyping(UUID hold) {
+        HoldStore h = holds;
+        HoldCheck check = h == null ? null : h.verify(hold);
+        return check != null && check.isValid() && check.hold() != null
+                && ApprovalService.asksTyping(check.hold().envelope());
     }
 
     private Map<String, Object> view(IntentProofRunEntity row, Map<String, Object> result) {

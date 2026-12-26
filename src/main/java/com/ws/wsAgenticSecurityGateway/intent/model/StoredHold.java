@@ -46,7 +46,7 @@ public record StoredHold(
      * earlier messages than its step used: these words, then the place of the one they meant in the request's own list
      * of them (never the value).
      */
-    private static final String PICKED_OTHER = "picked-other:";
+    public static final String PICKED_OTHER = "picked-other:";
 
     /** The reason to close a card with when the person meant the earlier value at this place instead (step 113). */
     public static String pickedOther(int place) {

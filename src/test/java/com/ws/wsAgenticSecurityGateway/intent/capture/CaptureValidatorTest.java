@@ -199,7 +199,64 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v5");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v6");
+        }
+    }
+
+    // ── Everyday words (build order step 115) ─────────────────────────────
+
+    @Nested
+    @DisplayName("build order step 115: a support request in everyday words is read whole")
+    class EverydayWords {
+
+        private CaptureValidator.Validated support(String words, String mode, String targets, boolean send) {
+            return check(validator, words, out(mode, targets, false, "null", "null", send, "null"),
+                    TestKinds.support(), 0, Map.of("read", "look-up", "change", "refund", "send", "reply"),
+                    TestCues.words(TestKinds.SUPPORT));
+        }
+
+        @Test
+        @DisplayName("'let the customer on T-10484 know': the reply is asked for, about that ticket, to the customer")
+        void phraseAroundTheTicket() {
+            String words = "Refund PAY-90314 and let the customer on T-10484 know.";
+            CaptureValidator.Validated v = support(words, "CHANGE", t("PAY-90314", "PAY-90314") + ","
+                    + t("T-10484", "T-10484"), true);
+            assertThat(v.drops()).noneMatch(d -> d.startsWith("send:"));
+            assertThat(v.spec().sendAsked()).isTrue();
+            assertThat(v.spec().mode()).isEqualTo(TaskMode.WRITE);
+            assertThat(v.spec().clauses()).anySatisfy(c -> {
+                assertThat(c.effect()).isEqualTo(Clause.Effect.SEND);
+                assertThat(c.targets()).extracting(TaskTarget::value).containsExactly("T-10484");
+                assertThat(c.audience().value()).isEqualTo("REQUESTER");
+            });
+            CaptureValidator.Validated wait = support("Refund PAY-90314 and let the customer on T-10484 wait.",
+                    "CHANGE", t("PAY-90314", "PAY-90314") + "," + t("T-10484", "T-10484"), true);
+            assertThat(wait.spec().sendAsked()).as("no word for a send").isFalse();
+            assertThat(wait.drops()).contains("send: no send word in the message");
+        }
+
+        @Test
+        @DisplayName("'don't let the customer on T-10484 know': the send stays ruled out for that ticket")
+        void phraseRuledOut() {
+            TaskSpec s = support("Refund PAY-90314 but don't let the customer on T-10484 know.", "CHANGE",
+                    t("PAY-90314", "PAY-90314") + "," + t("T-10484", "T-10484"), true).spec();
+            assertThat(s.sendAsked()).isFalse();
+            assertThat(s.notToDo()).anySatisfy(c -> {
+                assertThat(c.effect()).isEqualTo(Clause.Effect.SEND);
+                assertThat(c.targets()).extracting(TaskTarget::value).containsExactly("T-10484");
+            });
+        }
+
+        @Test
+        @DisplayName("'Refund PAY-90315, 120 euros': the amount is read, and the payment's number is no part of it")
+        void amountAfterThePayment() {
+            CaptureValidator.Validated v = support("Refund PAY-90315, 120 euros, the customer cancelled the order.",
+                    "CHANGE", t("PAY-90315", "PAY-90315"), false);
+            assertThat(v.spec().ceilings()).singleElement().satisfies(m -> {
+                assertThat(m.currency()).isEqualTo("EUR");
+                assertThat(m.minor()).isEqualTo(12_000L);
+            });
+            assertThat(v.drops()).noneMatch(d -> d.startsWith("amount:"));
         }
     }
 
@@ -207,7 +264,7 @@ class CaptureValidatorTest {
 
     @Nested
     @DisplayName("words that only point at something said before name nothing, whatever the model wrote for them "
-            + "(validator-v5)")
+            + "(since validator-v5)")
     class Pointing {
 
         @Test

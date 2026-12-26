@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.service;
 
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Instant;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -74,6 +75,25 @@ public final class AddAnswers {
             }
         }
         return l.asked() + watched;
+    }
+
+    /**
+     * Build order step 115: whether the person already said what to add to the request: they answered for at least one
+     * of the values it asked about, adding it or not, and none still waits for them. In Watch only nobody is asked, so
+     * the values it would have asked about count as waiting.
+     */
+    public boolean answered(Instant now) {
+        boolean any = false;
+        for (HoldStore.AddAnswer a : ledger().answers().values()) {
+            if (a.added()) {
+                any = true;
+            } else if (a.waitingAt(now)) {
+                return false;
+            } else {
+                any |= a.declined();
+            }
+        }
+        return any && watchAsked.isEmpty();
     }
 
     private HoldStore.AddAnswer answer(String valueKey) {

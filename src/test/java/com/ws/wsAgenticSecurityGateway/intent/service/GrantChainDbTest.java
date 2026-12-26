@@ -225,9 +225,37 @@ class GrantChainDbTest {
         assertThat(store.addLedger(taskId).intact()).isTrue();
         assertThat(store.addLedger(taskId).answers().get(key("F")).added()).isFalse();
         assertThat(store.addLedger(taskId).answers().get(key("GM")).added()).isTrue();
+        assertThat(store.addLedger(taskId).lastAdded()).as("build order step 115: when the last one was added")
+                .isNotNull().isEqualTo(((java.sql.Timestamp) row("intent_hold", tm).get("grant_at"))
+                        .toLocalDateTime());
 
         RecordsCheckService.Result r = checks.check(tenant, 1);
         assertThat(r.clean()).as(String.valueOf(r.findings())).isTrue();
+    }
+
+    @Test
+    @DisplayName("Build order step 115: when a value was last added is the last yes in the record of answers: none for "
+            + "a request with only noes, not a later no, and none once the record doesn't check out")
+    void lastAdded() {
+        assertThat(store.addLedger(taskId).lastAdded()).as("nothing asked").isNull();
+        UUID gm = created(taskId, "GM");
+        UUID f = created(taskId, "F");
+        UUID tm = created(taskId, "TM");
+        assertThat(store.addLedger(taskId).lastAdded()).as("nothing answered").isNull();
+        assertThat(leaveOut(f)).isTrue();
+        assertThat(store.addLedger(taskId).lastAdded()).as("only a no").isNull();
+
+        Instant first = now();
+        assertThat(holds.addValue(verified(gm), state, first, () -> answered(gm, "APPROVE")))
+                .isEqualTo(HoldService.Claim.WON);
+        assertThat(store.addLedger(taskId).lastAdded()).isEqualTo(LocalDateTime.ofInstant(first, ZoneOffset.UTC));
+        assertThat(holds.addValue(verified(tm), state, first.plusSeconds(40), () -> answered(tm, "APPROVE")))
+                .isEqualTo(HoldService.Claim.WON);
+        assertThat(store.addLedger(taskId).lastAdded())
+                .isEqualTo(LocalDateTime.ofInstant(first.plusSeconds(40), ZoneOffset.UTC));
+
+        jdbc.update("update " + S + "intent_hold set grant_at = grant_at + interval '1 hour' where id = ?", tm);
+        assertThat(store.addLedger(taskId).lastAdded()).as("a time changed in the tables offers nothing").isNull();
     }
 
     @Test

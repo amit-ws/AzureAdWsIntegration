@@ -202,6 +202,24 @@ public class RunStore {
         return runs.findFinishing(tenant, runId);
     }
 
+    /** No run has this id. */
+    private static final UUID NO_RUN = new UUID(0, 0);
+
+    /**
+     * Build order step 115: when the last run that went on with a request started (UTC, to the second); empty when none
+     * did, or for a request of another tenant.
+     *
+     * @param ownRun the run that asks, which doesn't count, or null: a turn's first steps may come side by side, and
+     *               the first of them links the turn's run to the request
+     */
+    @Transactional(readOnly = true, timeout = 2)
+    public Optional<LocalDateTime> lastGoneOnWith(String tenant, UUID taskId, UUID ownRun) {
+        if (tenant == null || taskId == null) {
+            return Optional.empty();
+        }
+        return Optional.ofNullable(runs.lastGoneOnWith(tenant, taskId, ownRun != null ? ownRun : NO_RUN));
+    }
+
     /** Stops a task because its run took a step while task checks were off. True when this call stopped it. */
     @Transactional(timeout = 2)
     public boolean stopTaskForOff(UUID taskId, Instant now) {

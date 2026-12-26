@@ -249,7 +249,7 @@ class ReadingMapperTest {
             }
         }
         return new ClauseScanner.Result(List.of(), List.of(), Set.of(), Set.of(), Set.of(), List.of(), false, moods,
-                List.of(actions), message, conditions, questionOnly);
+                List.of(actions), message, conditions, questionOnly, List.of());
     }
 
     private static Clause part(String action, Clause.Effect effect, Clause.Mood mood, List<TaskTarget> targets,
@@ -443,7 +443,7 @@ class ReadingMapperTest {
                 Clause.Mood.QUESTION, null, List.of(AI202), List.of());
         ClauseScanner.Result r = new ClauseScanner.Result(List.of(), List.of(new ClauseScanner.Excluded("BA117",
                 "BA 117", 18, 24)), Set.of(), Set.of(), Set.of(), List.of(), false, Map.of(Clause.Effect.CHANGE,
-                Clause.Mood.PLAIN), List.of(asked), Clause.Mood.PLAIN, List.of(), Set.of("AI202"));
+                Clause.Mood.PLAIN), List.of(asked), Clause.Mood.PLAIN, List.of(), Set.of("AI202"), List.of());
         TaskSpec s = narrowed(TaskMode.WRITE, List.of(AI202, BA117), false, Set.of(), r);
         assertThat(s.clauses()).allSatisfy(c -> assertThat(c.targets()).doesNotContain(BA117));
         assertThat(s.excluded()).hasSize(1);

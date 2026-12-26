@@ -1,8 +1,8 @@
 {
   "version" : 4,
   "pack" : "support",
-  "packVersion" : 1,
-  "about" : "The support setup, version 1, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-22: 12 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
+  "packVersion" : 2,
+  "about" : "The support setup, version 2, reviewed on the Intent setup page. Tool and skill labels exported from the gateway on 2026-12-26: 13 labels. Importing the file drafts each one for review; nothing changes until an admin approves it.",
   "labels" : [ {
     "type" : "TOOL",
     "protocol" : "MCP",
@@ -17,6 +17,18 @@
     "quantityArg" : "amount",
     "outsideContent" : true,
     "riskTier" : "HIGH"
+  }, {
+    "type" : "TOOL",
+    "protocol" : "MCP",
+    "owner" : "billing",
+    "key" : "get_payment",
+    "name" : "billing_get_payment",
+    "pinFormat" : "mcp.tool/1",
+    "pin" : "roabKELzHShJIZ4SY84j6_hq2TfhnDE9ddbSpErlFZQ",
+    "effect" : "READ",
+    "targetArg" : "payment_id",
+    "outsideContent" : false,
+    "riskTier" : "NONE"
   }, {
     "type" : "TOOL",
     "protocol" : "MCP",

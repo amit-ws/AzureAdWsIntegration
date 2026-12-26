@@ -481,6 +481,25 @@ class MessageScannerTest {
         }
 
         @Test
+        @DisplayName("build order step 115: an amount right after a value's number is read as the person's own words "
+                + "are, so work handed on in those words may run, and one over the request's amount still can't")
+        void amountAfterAValue() {
+            RequestValues upTo120 = allowing(true, most("EUR", 12_000));
+            for (String fits : List.of("Refund PAY-90315, 120 euros, the customer cancelled the order.",
+                    "Refund PAY-90315 120 euros", "Refund T-10484   120 EUR")) {
+                assertThat(GATEWAY.scan(input(fits), TestKinds.support(), upTo120).amounts()).as(fits).isZero();
+            }
+            assertThat(GATEWAY.scan(input("Rebook BA117, 120 euros"), TRAVEL, upTo120).amounts())
+                    .as("three digits, but a flight of the door's own kind").isZero();
+            assertThat(GATEWAY.scan(input("Row QX117, 120 euros"), TestKinds.support(), upTo120).amounts())
+                    .as("no value of that door's kinds: it could be 117,120").isEqualTo(1);
+            for (String over : List.of("Refund PAY-90315, 121 euros", "Refund PAY-90315 1 200 euros",
+                    "Refund it, 12, 120 euros", "Refund PAY-90315 120 thousand euros")) {
+                assertThat(GATEWAY.scan(input(over), TestKinds.support(), upTo120).amounts()).as(over).isPositive();
+            }
+        }
+
+        @Test
         @DisplayName("an amount's size in words counts, however it is spaced; a number that goes on past what was read, "
                 + "or a size given in an input beside it, can't be allowed")
         void sizesAndRunOns() {

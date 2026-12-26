@@ -46,6 +46,19 @@ class TaskStateCountersTest {
         return out;
     }
 
+    @Test
+    @DisplayName("build order step 115: a look-up left out once is known by its key, in its own request only")
+    void leftOut() {
+        TaskState s = state();
+        assertThat(s.leftOutBefore("a")).isFalse();
+        s.noteLeftOut("a");
+        s.noteLeftOut(null);
+        assertThat(s.leftOutBefore("a")).isTrue();
+        assertThat(s.leftOutBefore("b")).isFalse();
+        assertThat(s.leftOutBefore(null)).isFalse();
+        assertThat(state().leftOutBefore("a")).isFalse();
+    }
+
     @RepeatedTest(5)
     @DisplayName("steps: parallel reserve and release keep an exact count, never below zero")
     void steps() throws Exception {

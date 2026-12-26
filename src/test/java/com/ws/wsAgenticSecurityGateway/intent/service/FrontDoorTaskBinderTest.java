@@ -338,6 +338,48 @@ class FrontDoorTaskBinderTest {
     }
 
     @Test
+    @DisplayName("step 115: a finish turn goes on with a request the person added a value to, with no kept result; not "
+            + "when nothing they added waits for it, once the request stopped, ended or ran out, or when it can't be read")
+    void goesOnWithWhatThePersonAdded() {
+        var none = com.ws.wsAgenticSecurityGateway.intent.model.PlanState.At.NONE;
+        GoOnWithAdded go = mock(GoOnWithAdded.class);
+        binder.setGoOnWithAdded(go);
+        Finish f = finishable(0, 0);
+        plan(f.ref(), none, false, "ACTIVE", 200);
+        when(go.ready(any(), any(), any())).thenReturn(true);
+        Hop h = hop(finishAttrs(ORIGINAL));
+        UUID ownRun = UUID.randomUUID();
+        h.setRun(ownRun, com.ws.wsAgenticSecurityGateway.intent.run.RunOrigin.CONSOLE);
+        binder.bind(h, humanRoot(SUB, true), "amitdev.local");
+        assertThat(h.wordsOutcome().outcome()).isEqualTo(WordsOutcome.Outcome.REUSED);
+        assertThat(h.taskRef()).isEqualTo(f.ref());
+        assertThat(h.finishes()).isEqualTo(f.ref().id());
+        verify(f.runs()).linkFinish(eq(h), eq(f.ref().id()), eq(f.originalRun()), any());
+        verify(store, never()).createTask(any(), any());
+        verify(go).ready(org.mockito.ArgumentMatchers.argThat(t -> t.id().equals(f.ref().id())), eq(ownRun), any());
+
+        for (String c : List.of("nothing waits", "over", "stopped", "superseded", "none", "no check")) {
+            setUp();
+            Finish g = finishable(0, 0);
+            binder.setGoOnWithAdded(c.equals("no check") ? null : go);
+            when(go.ready(any(), any(), any())).thenReturn(!c.equals("nothing waits"));
+            plan(g.ref(), none, false, c.equals("stopped") ? "STOPPED" : c.equals("superseded") ? "SUPERSEDED"
+                    : "ACTIVE", c.equals("over") ? -1 : 200);
+            if (c.equals("none")) {
+                when(store.findInTenant(any(), any())).thenReturn(Optional.empty());
+            }
+            Hop refused = hop(finishAttrs(ORIGINAL));
+            binder.bind(refused, humanRoot(SUB, true), "amitdev.local");
+            assertThat(refused.taskRef()).as(c).isNull();
+            assertThat(refused.finishes()).as(c).isNull();
+            assertThat(refused.wordsOutcome().outcome()).as(c).isEqualTo(WordsOutcome.Outcome.REFUSED);
+            verify(g.runs()).noteNoTask(eq(refused), eq("amitdev.local"),
+                    eq(com.ws.wsAgenticSecurityGateway.intent.capture.ReaderCauses.NOTHING_TO_FINISH), any());
+            verify(g.runs(), never()).linkFinish(any(), any(), any(), any());
+        }
+    }
+
+    @Test
     @DisplayName("step 71: a finish turn with words other than the turn it finishes is refused")
     void finishWithOtherWords() {
         Finish f = finishable(1, 0);

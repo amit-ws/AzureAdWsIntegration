@@ -121,7 +121,7 @@ class IntentSetupControllerTest {
         assertThat(limits)
                 .containsEntry("sameCallTries", 5)
                 .containsEntry("refusedSteps", 50)
-                .containsEntry("openTargets", 3)
+                .containsEntry("openTargets", 10)
                 .containsEntry("stepsPerTarget", 30)
                 .containsEntry("stepsMost", 100)
                 .containsEntry("approvalWaitSeconds", 600L)

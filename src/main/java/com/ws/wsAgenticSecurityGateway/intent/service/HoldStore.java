@@ -286,6 +286,11 @@ public class HoldStore implements PlanStates {
         public boolean waitingAt(Instant now) {
             return !added && hold.pendingAt(now);
         }
+
+        /** Build order step 115: whether the person said not to add it. */
+        public boolean declined() {
+            return !added && hold.status() == HoldStatus.REJECTED;
+        }
     }
 
     /**
@@ -294,10 +299,17 @@ public class HoldStore implements PlanStates {
      * counts against the most a request may ask for). A row that doesn't verify is left out of {@code answers}: its
      * value never counts as added. {@code intact} (build order step 70): whether the request's chain of the person's
      * answers checks out; when it doesn't, no value counts as added and none may be offered to the person again.
+     * {@code lastAdded} (build order step 115): when the person last added one, by that chain (UTC); null when they
+     * added none.
      */
-    public record AddLedger(Map<String, AddAnswer> answers, int asked, boolean intact) {
+    public record AddLedger(Map<String, AddAnswer> answers, int asked, boolean intact, LocalDateTime lastAdded) {
 
         public static final AddLedger EMPTY = new AddLedger(Map.of(), 0, true);
+
+        /** A ledger that doesn't say when a value was added. */
+        public AddLedger(Map<String, AddAnswer> answers, int asked, boolean intact) {
+            this(answers, asked, intact, null);
+        }
 
         /** How many values the person added. */
         public int added() {
@@ -316,6 +328,7 @@ public class HoldStore implements PlanStates {
         List<IntentHoldEntity> rows = repository.findByTaskIdAndKindOrderByCreatedAtAsc(taskId, HoldKind.ADD.name());
         GrantChain.Check chain = chains.check(taskId);
         Map<String, AddAnswer> out = new LinkedHashMap<>(); // oldest first
+        LocalDateTime lastAdded = null;
         for (IntentHoldEntity row : rows) {
             HoldCheck c = check(row, false);
             if (!c.isValid() || c.hold().envelope().add() == null || !taskId.equals(c.hold().taskId())) {
@@ -333,9 +346,13 @@ public class HoldStore implements PlanStates {
                 // Build order step 70: and only while the request's chain checks out and keeps this answer as added.
                 granted = granted && chain.intact() && chain.answers().get(h.id()) == GrantChain.Answer.ADDED;
             }
+            LocalDateTime at = granted ? chain.at().get(h.id()) : null;
+            if (at != null && (lastAdded == null || at.isAfter(lastAdded))) {
+                lastAdded = at;
+            }
             out.put(h.envelope().add().key(), new AddAnswer(h, granted));
         }
-        return new AddLedger(Collections.unmodifiableMap(out), rows.size(), chain.intact());
+        return new AddLedger(Collections.unmodifiableMap(out), rows.size(), chain.intact(), lastAdded);
     }
 
 

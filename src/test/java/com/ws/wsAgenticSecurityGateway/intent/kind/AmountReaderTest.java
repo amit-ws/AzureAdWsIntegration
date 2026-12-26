@@ -286,6 +286,59 @@ class AmountReaderTest {
         }
 
         @Test
+        @DisplayName("build order step 115: the digits that end another value right before an amount are that value's, "
+                + "never the start of the amount's number; digits that could start it still leave it unread")
+        void anotherValueBefore() {
+            for (String words : List.of("Refund PAY-90315, 120 euros, they cancelled", "Refund PAY-90315 120 euros",
+                    "Refund PAY-90315, 120 EUR", "Refund PAY-90315 120 €", "Refund PAY-90315 \u2013 120 euros",
+                    "Refund INV2026, 120 euros", "Refund ref:90315, 120 euros", "Pay order#4471, 120 euros")) {
+                Money m = only(read(words));
+                assertThat(m.minor()).as(words).isEqualTo(12_000L);
+                assertThat(m.currency()).as(words).isEqualTo("EUR");
+            }
+            // Two or three digits could start a number in groups, so only a value known to be one counts.
+            for (String words : List.of("Refund T-12, 500 euros", "Refund T-12 500 euros", "Room 12, 450 €",
+                    "Refund 90315, 120 euros", "pay EUR12000 500 €", "pay EUR 12 500 €", "Refund PAY-90315 000 €",
+                    "Refund 2026-12-27, 120 euros", "Refund " + "A".repeat(80) + "90315, 120 euros",
+                    "Refund PAY-90315, twelve thousand 500 euros")) {
+                assertThat(read(words).amounts()).as(words).isEmpty();
+                assertThat(read(words).drops()).as(words).containsOnly("amount: not a plain number");
+            }
+        }
+
+        @Test
+        @DisplayName("build order step 115: a value the caller names counts however few its digits are when it has "
+                + "letters, and one of digits alone only when it is longer than a group of a number")
+        void namedValueBefore() {
+            for (String[] c : new String[][]{{"Refund T-12, 500 euros", "T-12"}, {"Refund T-12 500 euros", "T-12"},
+                    {"Refund 90315, 500 euros", "90315"}, {"Rebook BA 117, 500 euros", "BA 117"}}) {
+                AmountReader.Found f = AmountReader.read(c[0], null, "USD", List.of(place(c[0], c[1])));
+                assertThat(f.amounts()).as(c[0]).singleElement().satisfies(m ->
+                        assertThat(m.minor()).isEqualTo(50_000L));
+            }
+            for (String[] c : new String[][]{{"Room 12, 450 €", "12"}, {"Room 312 450 €", "312"},
+                    {"Refund T-12 000 €", "T-12"}, {"Refund T-12 or 13 500 €", "T-12"}}) {
+                assertThat(AmountReader.read(c[0], null, "USD", List.of(place(c[0], c[1]))).amounts()).as(c[0])
+                        .isEmpty();
+            }
+        }
+
+        @Test
+        @DisplayName("build order step 115: a place only named as a value still has the amounts inside it read; a place "
+                + "to skip hasn't")
+        void valueNeverHidesAnAmount() {
+            String words = "note $900 now";
+            List<int[]> all = List.of(place(words, "note $900"));
+            assertThat(AmountReader.read(words, null, "USD", List.of(), all).amounts()).hasSize(1);
+            assertThat(AmountReader.read(words, null, "USD", all).amounts()).isEmpty();
+        }
+
+        private static int[] place(String words, String value) {
+            int at = words.indexOf(value);
+            return new int[]{at, at + value.length()};
+        }
+
+        @Test
         @DisplayName("more decimals than the currency has is never read, not even trailing zeros")
         void trailingZeros() {
             assertThat(read("pay €1.200").amounts()).isEmpty();

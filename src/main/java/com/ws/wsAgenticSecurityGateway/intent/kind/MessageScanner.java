@@ -724,7 +724,7 @@ public final class MessageScanner {
         int seen = 0;
         for (String form : forms) {
             text(form, k, have, strong, found);
-            Tally t = amounts(form, money, at.sized() ? null : found);
+            Tally t = amounts(form, money, strong, k.zone(), at.sized() ? null : found);
             amounts = Math.max(amounts, t.lacking());
             seen = Math.max(seen, t.found());
         }
@@ -846,14 +846,21 @@ public final class MessageScanner {
      * keeps, allowed when it fits one of the request's amounts; each it reads but can't keep (its currency unclear,
      * more decimals than its currency has, too many digits, too many amounts); each other place the shapes find an
      * amount and the reader reads none ("$3.1K"); and an amount written in words anywhere else. Only the first can be
-     * allowed: the others can't be read for sure.
+     * allowed: the others can't be read for sure. The digits of a value of the door's strong kinds right before an
+     * amount are the value's, as in the person's own words (build order step 115).
      */
-    private static Tally amounts(String text, Amounts money, Found found) {
+    private static Tally amounts(String text, Amounts money, List<ValueKind> strong, ZoneId zone, Found found) {
         // An amount's parts read together however they are spaced: a run of spaces as one, a run with a line break as
         // one line break ("$12   thousand" is "$12 thousand").
         String t = SPACES.matcher(text).replaceAll(r -> r.group().indexOf('\n') >= 0 || r.group().indexOf('\r') >= 0
                 ? "\n" : " ");
-        AmountReader.Found read = AmountReader.read(t, money.doorCurrency(), money.baseCurrency(), List.of());
+        List<int[]> values = new ArrayList<>();
+        for (ValueKind kind : strong) {
+            for (Place p : places(kind, t, zone)) {
+                values.add(new int[]{p.start(), p.end()});
+            }
+        }
+        AmountReader.Found read = AmountReader.read(t, money.doorCurrency(), money.baseCurrency(), List.of(), values);
         int seen = 0;
         int lacking = 0;
         for (Money m : read.amounts()) {

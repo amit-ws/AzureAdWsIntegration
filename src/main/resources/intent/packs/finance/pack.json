@@ -1,8 +1,8 @@
 {
   "version": 1,
   "pack": "finance",
-  "packVersion": 14,
-  "about": "The finance demo's config pack, version 14 (a plan for a board summary: the person fills in its steps and confirms them before anything runs; 13: a read about no one company, such as top movers, needs words asking for market-wide data; 12: the first order or send card says what the request was understood to be; 11: the names people use for its companies; 10: example requests for the request reader; 9: research suggestions and a card for a company named only earlier; 6 to 8: cards for pasted text, companies to add, and an order or send only asked about or on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
+  "packVersion": 15,
+  "about": "The finance demo's config pack, version 15 (more company names people use, and up to 10 companies to add on one card; 14: a plan for a board summary, which the person fills in and confirms before anything runs; 13: a read about no one company, such as top movers, needs words asking for market-wide data; 12: the first order or send card says what the request was understood to be; 11: the names people use for its companies; 10: example requests for the request reader; 9: research suggestions and a card for a company named only earlier; 6 to 8: cards for pasted text, companies to add, and an order or send only asked about or on a condition): what a person may ask the advisor for (research on companies they name, an order to buy or sell shares, a report sent to them), the words that tell these apart, the wording people read (the request line included), the limits and the approvals. Installing it on a door drafts every item for review; nothing applies until an admin approves it.",
   "items": [
     {
       "section": "KIND",
@@ -648,7 +648,7 @@
       "key": "open-room",
       "title": "Companies one request may ask the person to add",
       "body": {
-        "value": 3,
+        "value": 10,
         "unit": "companies"
       },
       "needs": []
@@ -1431,6 +1431,231 @@
         "names": [
           "JPMorgan",
           "JPMorgan Chase"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-ma",
+      "title": "Mastercard",
+      "body": {
+        "kind": "company",
+        "value": "MA",
+        "names": [
+          "Mastercard"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-axp",
+      "title": "American Express",
+      "body": {
+        "kind": "company",
+        "value": "AXP",
+        "names": [
+          "American Express",
+          "Amex"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-pypl",
+      "title": "PayPal",
+      "body": {
+        "kind": "company",
+        "value": "PYPL",
+        "names": [
+          "PayPal"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-bac",
+      "title": "Bank of America",
+      "body": {
+        "kind": "company",
+        "value": "BAC",
+        "names": [
+          "Bank of America"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-wfc",
+      "title": "Wells Fargo",
+      "body": {
+        "kind": "company",
+        "value": "WFC",
+        "names": [
+          "Wells Fargo"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-c",
+      "title": "Citigroup",
+      "body": {
+        "kind": "company",
+        "value": "C",
+        "names": [
+          "Citigroup",
+          "Citi"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-gs",
+      "title": "Goldman Sachs",
+      "body": {
+        "kind": "company",
+        "value": "GS",
+        "names": [
+          "Goldman Sachs",
+          "Goldman"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-ms",
+      "title": "Morgan Stanley",
+      "body": {
+        "kind": "company",
+        "value": "MS",
+        "names": [
+          "Morgan Stanley"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-avgo",
+      "title": "Broadcom",
+      "body": {
+        "kind": "company",
+        "value": "AVGO",
+        "names": [
+          "Broadcom"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-qcom",
+      "title": "Qualcomm",
+      "body": {
+        "kind": "company",
+        "value": "QCOM",
+        "names": [
+          "Qualcomm"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-csco",
+      "title": "Cisco",
+      "body": {
+        "kind": "company",
+        "value": "CSCO",
+        "names": [
+          "Cisco",
+          "Cisco Systems"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-tsm",
+      "title": "Taiwan Semiconductor",
+      "body": {
+        "kind": "company",
+        "value": "TSM",
+        "names": [
+          "TSMC",
+          "Taiwan Semiconductor"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-gm",
+      "title": "General Motors",
+      "body": {
+        "kind": "company",
+        "value": "GM",
+        "names": [
+          "General Motors"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-pep",
+      "title": "PepsiCo",
+      "body": {
+        "kind": "company",
+        "value": "PEP",
+        "names": [
+          "PepsiCo",
+          "Pepsi"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-mcd",
+      "title": "McDonald's",
+      "body": {
+        "kind": "company",
+        "value": "MCD",
+        "names": [
+          "McDonald's",
+          "McDonalds"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-jnj",
+      "title": "Johnson & Johnson",
+      "body": {
+        "kind": "company",
+        "value": "JNJ",
+        "names": [
+          "Johnson & Johnson"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-xom",
+      "title": "Exxon Mobil",
+      "body": {
+        "kind": "company",
+        "value": "XOM",
+        "names": [
+          "Exxon Mobil",
+          "ExxonMobil",
+          "Exxon"
+        ]
+      }
+    },
+    {
+      "section": "ALIAS",
+      "key": "company-cvx",
+      "title": "Chevron",
+      "body": {
+        "kind": "company",
+        "value": "CVX",
+        "names": [
+          "Chevron"
         ]
       }
     },

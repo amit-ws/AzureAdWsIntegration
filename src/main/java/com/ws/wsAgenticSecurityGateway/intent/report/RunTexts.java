@@ -32,6 +32,21 @@ final class RunTexts {
             + "dashes or underscores, at most 128 characters.";
     static final String NOT_FOUND_BY_REFERENCE = "No run in this tenant matches that id. Paste a run id, or a trace id "
             + "or correlation id from the Audit Log.";
+    /** Build order step 115: the cards of the run list's requests couldn't be counted. */
+    static final String CARDS_NOT_COUNTED = "The cards people were asked can't be counted right now.";
+    /** Build order step 115: why a card was asked, when this gateway doesn't know its reason. */
+    static final String ANOTHER_REASON = "Another reason";
+
+    /** Build order step 115: what a request asks for, for the card counts by kind of request. */
+    static String asksFor(String asks) {
+        return switch (asks) {
+            case CardCounts.ACT -> "Change or send something";
+            case CardCounts.LOOK -> "Only look things up";
+            case CardCounts.UNREAD -> "Couldn't be read";
+            default -> "All requests";
+        };
+    }
+
     static final String VIEW_NOT_RECORDED =
             "This report can't be shown right now because the view couldn't be recorded.";
     static final String SAVE_NOT_RECORDED =

@@ -151,6 +151,12 @@ public interface IntentTaskRepository extends JpaRepository<IntentTaskEntity, UU
             nativeQuery = true)
     Optional<String> captureMethod(@Param("id") UUID id, @Param("tenant") String tenant);
 
+    /** Build order step 115: why one tenant's request fell back to the safe defaults (empty when it didn't). */
+    @Query(value = "SELECT CAST(t.task_json AS jsonb) -> 'task' -> 'capture' ->> 'fallbackCause' "
+            + "FROM ws_agentic_security.intent_task t WHERE t.id = :id AND t.ws_tenant_name = :tenant",
+            nativeQuery = true)
+    Optional<String> captureCause(@Param("id") UUID id, @Param("tenant") String tenant);
+
     /** Intent engine M0b step 10: the capture time and state of one tenant's task. */
     @Query("SELECT t.captureMs AS captureMs, t.captureMode AS captureMode FROM IntentTaskEntity t "
             + "WHERE t.id = :id AND t.wsTenantName = :tenant")

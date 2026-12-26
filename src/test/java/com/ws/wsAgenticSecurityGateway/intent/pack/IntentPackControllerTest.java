@@ -140,7 +140,7 @@ class IntentPackControllerTest {
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> shipped = (List<Map<String, Object>>) b.get("shipped");
         assertThat(shipped).extracting(m -> m.get("name")).containsExactly("finance", "support-desk", "travel-desk");
-        assertThat(shipped.get(0)).containsEntry("version", 14).containsEntry("items", 119)
+        assertThat(shipped.get(0)).containsEntry("version", 15).containsEntry("items", 137)
                 .containsEntry("installable", true);
         assertThat(shipped.get(0).get("checks")).as("the order is flagged, nothing refused").isEqualTo(List.of(Map.of(
                 "level", "FLAG", "headline", "No amount: always asks",
@@ -164,9 +164,9 @@ class IntentPackControllerTest {
         Map<String, Object> b = body(r);
         @SuppressWarnings("unchecked")
         Map<String, Object> pack = (Map<String, Object>) b.get("pack");
-        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 14);
+        assertThat(pack).containsEntry("name", "finance").containsEntry("version", 15);
         assertThat((String) pack.get("about")).startsWith("The finance demo's config pack");
-        assertThat(b.get("counts")).isEqualTo(Map.of("draft", 119L, "inForce", 0L, "suspended", 0L));
+        assertThat(b.get("counts")).isEqualTo(Map.of("draft", 137L, "inForce", 0L, "suspended", 0L));
         assertThat(sections(r)).extracting(s -> s.get("title")).containsExactly("Kinds", "Actions", "Request forms",
                 "Wording", "Limits", "Approvals", "Relations", "Suggestions", "Examples", "Aliases", "Plans");
 
@@ -174,7 +174,7 @@ class IntentPackControllerTest {
         assertThat(order).containsEntry("title", "An order").containsEntry("state", "DRAFT")
                 .containsEntry("stateText", "Waiting for approval").containsEntry("version", 1L)
                 .containsEntry("canApprove", false).containsEntry("changedBy", "gw-admin")
-                .containsEntry("reason", WHY).containsEntry("source", "Version 14 of the finance config pack")
+                .containsEntry("reason", WHY).containsEntry("source", "Version 15 of the finance config pack")
                 .containsEntry("waitsFor", "Orders ask the person").containsEntry("waitsForKey", "order");
         assertThat(order.get("checks")).isEqualTo(List.of(Map.of("level", "FLAG", "headline",
                 "No amount: always asks", "text", "\"Place an order\" moves money and its request names no amount, "
@@ -196,7 +196,7 @@ class IntentPackControllerTest {
         assertThat(item(r, "APPROVAL", "order").get("says")).isEqualTo(List.of(
                 "Place an order: the person is asked every time, and the step waits up to 10 minutes for their "
                         + "answer."));
-        assertThat(item(r, "LIMIT", "open-room").get("says")).isEqualTo(List.of("At most 3 companies."));
+        assertThat(item(r, "LIMIT", "open-room").get("says")).isEqualTo(List.of("At most 10 companies."));
         assertThat(item(r, "FORM", "research").get("canApprove")).isEqualTo(false);
         assertThat(item(r, "KIND", "company").get("canApprove")).isEqualTo(true);
         assertThat(String.valueOf(b)).doesNotContain("door_client_id").doesNotContain("suspended_cause")
@@ -315,7 +315,7 @@ class IntentPackControllerTest {
         ResponseEntity<?> r = controller.approveAll(signedIn(), CONSOLE_ID, "req-3",
                 new IntentPackController.ApproveRequest(WHY, seen));
         assertThat(r.getStatusCode().value()).isEqualTo(200);
-        assertThat(body(r).get("counts")).isEqualTo(Map.of("draft", 3L, "inForce", 116L, "suspended", 0L));
+        assertThat(body(r).get("counts")).isEqualTo(Map.of("draft", 3L, "inForce", 134L, "suspended", 0L));
         @SuppressWarnings("unchecked")
         Map<String, String> skipped = (Map<String, String>) body(r).get("skipped");
         assertThat(skipped).hasSize(3).containsKeys("An order", "Place an order", "Orders ask the person");
@@ -337,7 +337,7 @@ class IntentPackControllerTest {
         f.store.upkeep(PackStoreTest.TENANT);
 
         ResponseEntity<?> r = controller.view(signedIn(), CONSOLE_ID);
-        assertThat(body(r).get("counts")).isEqualTo(Map.of("draft", 0L, "inForce", 116L, "suspended", 3L));
+        assertThat(body(r).get("counts")).isEqualTo(Map.of("draft", 0L, "inForce", 134L, "suspended", 3L));
         assertThat(item(r, "FORM", "order")).containsEntry("state", "SUSPENDED").containsEntry("stateText", "Suspended")
                 .containsEntry("why", "The tool broker_place_order changed since its label was approved; its label "
                         + "waits for review.")
@@ -601,7 +601,7 @@ class IntentPackControllerTest {
                 "calls-per-value", "calls-per-request", "read-request-lifetime", "change-request-lifetime",
                 "read-seconds", "read-tokens");
         assertThat(drafts).allSatisfy(m -> assertThat(m).containsEntry("from", "gateway"));
-        assertThat(drafts.get(1)).containsEntry("value", 3).containsEntry("ceiling", 3)
+        assertThat(drafts.get(1)).containsEntry("value", 10).containsEntry("ceiling", 10)
                 .containsEntry("unit", "companies").containsEntry("title",
                         "Companies one request may ask the person to add");
         approveFinance();
@@ -619,8 +619,8 @@ class IntentPackControllerTest {
         assertThat(limits.get(7)).containsEntry("key", "read-tokens").containsEntry("value", 256)
                 .containsEntry("unit", "tokens").containsEntry("unitOne", "token").containsEntry("ceiling", 256);
         Map<String, Object> l = (Map<String, Object>) item(r, "LIMIT", "open-room").get("limit");
-        assertThat(l).containsEntry("value", 3).containsEntry("unit", "companies").containsEntry("ceiling", 3)
-                .containsEntry("packValue", 3).containsEntry("edited", false).containsEntry("edit", null);
+        assertThat(l).containsEntry("value", 10).containsEntry("unit", "companies").containsEntry("ceiling", 10)
+                .containsEntry("packValue", 10).containsEntry("edited", false).containsEntry("edit", null);
         assertThat(item(r, "WORDING", "line-read")).doesNotContainKey("limit");
 
         List<Map<String, Object>> none = (List<Map<String, Object>>) body(controller.view(signedIn(), DIRECT_ID))
@@ -660,11 +660,11 @@ class IntentPackControllerTest {
                 .isEqualTo(404);
 
         ResponseEntity<?> high = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null,
-                new IntentPackController.LimitRequest(IntNode.valueOf(4), EDIT_WHY));
+                new IntentPackController.LimitRequest(IntNode.valueOf(11), EDIT_WHY));
         assertThat(high.getStatusCode().value()).isEqualTo(409);
         assertThat(body(high)).containsEntry("error", PackStore.LIMIT_REFUSED);
         assertThat((List<String>) body(high).get("details")).containsExactly(
-                "The limit must be a whole number from 1 to 3, the most this gateway allows.");
+                "The limit must be a whole number from 1 to 10, the most this gateway allows.");
         for (var notWhole : List.of(TextNode.valueOf("abc"), TextNode.valueOf("2"), DoubleNode.valueOf(1.5),
                 DoubleNode.valueOf(1.0))) {
             ResponseEntity<?> r = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, null,
@@ -679,17 +679,17 @@ class IntentPackControllerTest {
             assertThat(huge.getStatusCode().value()).as("%s is not cut down to a number that fits", tooBig)
                     .isEqualTo(409);
             assertThat((List<String>) body(huge).get("details")).containsExactly(
-                    "The limit must be a whole number from 1 to 3, the most this gateway allows.");
+                    "The limit must be a whole number from 1 to 10, the most this gateway allows.");
         }
 
         ResponseEntity<?> ok = controller.editLimit(signedIn(), CONSOLE_ID, id, tag, "req-l", one);
         assertThat(ok.getStatusCode().value()).isEqualTo(200);
         Map<String, Object> l = (Map<String, Object>) item(ok, "LIMIT", "open-room").get("limit");
-        assertThat(l).containsEntry("value", 3);
+        assertThat(l).containsEntry("value", 10);
         assertThat((Map<String, Object>) l.get("edit")).containsEntry("value", 1).containsEntry("by", "gw-admin")
                 .containsEntry("reason", EDIT_WHY).containsKey("at");
         assertThat(((List<Map<String, Object>>) body(ok).get("limits")).get(1)).as("still the approved number")
-                .containsEntry("value", 3);
+                .containsEntry("value", 10);
 
         ResponseEntity<?> approved = controller.approve(signedIn(), CONSOLE_ID, id, "\"v" + row.getVersion() + "\"",
                 "req-a", new IntentPackController.ReasonRequest(WHY));
@@ -697,7 +697,7 @@ class IntentPackControllerTest {
         assertThat(((List<Map<String, Object>>) body(approved).get("limits")).get(1)).containsEntry("value", 1)
                 .containsEntry("from", "pack");
         assertThat((Map<String, Object>) item(approved, "LIMIT", "open-room").get("limit"))
-                .containsEntry("value", 1).containsEntry("edited", true).containsEntry("packValue", 3)
+                .containsEntry("value", 1).containsEntry("edited", true).containsEntry("packValue", 10)
                 .containsEntry("unitOne", "company");
         assertThat((List<String>) item(approved, "LIMIT", "open-room").get("says")).as("a limit of 1 in the singular")
                 .containsExactly("At most 1 company.");

@@ -455,6 +455,47 @@ class HoldServiceTest {
                 any(), any(), eq(3), eq(RunStamp.inState("ON")));
     }
 
+    /** What the card of this order or send asks the person to type again, after outside content was read. */
+    private String typedAgain(boolean said, String tool, Map<String, Object> args, String rule, String... alsoTrue) {
+        newTask();
+        Hop step = hop(CapabilityType.TOOL, tool, args);
+        step.noteValueSaid(said);
+        List<String> facts = new ArrayList<>(List.of(alsoTrue));
+        facts.add(IntentFacts.OUTSIDE_CONTENT_READ);
+        assertThat(service.hold(request(step, facts(facts.toArray(String[]::new)), rule)).result())
+                .isEqualTo(HoldOutcome.Result.HELD);
+        return lastCreated().retypeArg();
+    }
+
+    @Test
+    @DisplayName("build order step 115: a card doesn't ask the person to type again what their request already says; it "
+            + "does for a request that couldn't be read, a value that isn't theirs beside pasted text, and someone the "
+            + "request didn't name")
+    void nothingTypedTwice() {
+        Map<String, Object> order = args("symbol", "TSLA", "side", "BUY", "quantity", 10);
+        String change = IntentRules.CHANGE_NOT_CONFIRMED;
+        assertThat(typedAgain(false, ORDER, order, change, IntentFacts.CHANGE_NOT_CONFIRMED)).isEqualTo("quantity");
+        assertThat(typedAgain(true, ORDER, order, change, IntentFacts.CHANGE_NOT_CONFIRMED)).isNull();
+        assertThat(typedAgain(true, ORDER, order, change, IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.FALLBACK))
+                .isEqualTo("quantity");
+        assertThat(typedAgain(true, ORDER, order, change, IntentFacts.CHANGE_NOT_CONFIRMED, IntentFacts.PASTED_VALUE))
+                .isEqualTo("quantity");
+        Map<String, Object> send = args("to", "kim@example.com", "body", "b");
+        assertThat(typedAgain(false, SEND, send, IntentRules.ANY_SEND, IntentFacts.ANY_SEND)).isEqualTo("to");
+        assertThat(typedAgain(true, SEND, send, IntentRules.ANY_SEND, IntentFacts.ANY_SEND)).isNull();
+        assertThat(typedAgain(true, SEND, send, IntentRules.ANY_SEND, IntentFacts.ANY_SEND, IntentFacts.NEW_RECIPIENT))
+                .isEqualTo("to");
+    }
+
+    @Test
+    @DisplayName("build order step 115: a reply to a group the request didn't name waits on the card for someone it "
+            + "didn't name, with nothing to type: its tool picks who that is, and the card says which group")
+    void unnamedGroupTypesNothing() {
+        assertThat(typedAgain(false, REPLY, args("ticket_id", "T-10482", "audience", "CCS", "body", "Hi"),
+                IntentRules.ANY_SEND, IntentFacts.ANY_SEND, IntentFacts.NEW_RECIPIENT)).isNull();
+        assertThat(lastCreated().card()).isEqualTo(HoldCard.NEW_RECIPIENT);
+    }
+
     @Test
     @DisplayName("build order step 91: a step on the agent's own sign-in to the service is refused with the plain "
             + "reason, never held as a card that can't run; Watch says the same; a step without it is held")

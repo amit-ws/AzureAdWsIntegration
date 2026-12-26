@@ -160,11 +160,14 @@ public final class ClauseScanner {
      * @param conditions         every condition the message sets, each as written, in order
      * @param questionOnly       the keys of values named only in what the person asked about ("did we rebook
      *                           BA117?"): never changed or sent for that, still read
+     * @param splitPhrases       where an action's phrase with the value it is about inside it starts in the words
+     *                           ("let the crew on BA117 know", build order step 115), in order
      */
     public record Result(List<NegatedAction> negated, List<Excluded> excluded, Set<String> negatedOnly,
                          Set<String> readNegated, Set<Clause.Effect> onlyNegatedEffects, List<String> drops,
                          boolean failed, Map<Clause.Effect, Clause.Mood> moods, List<MoodAction> moodActions,
-                         Clause.Mood messageMood, List<TaskSlot> conditions, Set<String> questionOnly) {
+                         Clause.Mood messageMood, List<TaskSlot> conditions, Set<String> questionOnly,
+                         List<Integer> splitPhrases) {
 
         public static final Result NONE = new Result(List.of(), List.of(), Set.of(), Set.of(), Set.of(), List.of(),
                 false);
@@ -181,6 +184,7 @@ public final class ClauseScanner {
             messageMood = messageMood == null ? Clause.Mood.PLAIN : messageMood;
             conditions = conditions == null ? List.of() : List.copyOf(conditions);
             questionOnly = questionOnly == null ? Set.of() : Set.copyOf(questionOnly);
+            splitPhrases = splitPhrases == null ? List.of() : List.copyOf(splitPhrases);
         }
 
         /** What the negation part found, with every action asked outright. */
@@ -188,7 +192,7 @@ public final class ClauseScanner {
                       Set<String> readNegated, Set<Clause.Effect> onlyNegatedEffects, List<String> drops,
                       boolean failed) {
             this(negated, excluded, negatedOnly, readNegated, onlyNegatedEffects, drops, failed, Map.of(), List.of(),
-                    Clause.Mood.PLAIN, List.of(), Set.of());
+                    Clause.Mood.PLAIN, List.of(), Set.of(), List.of());
         }
 
         /** A reading that failed: nothing is known about what the words rule out or how they ask. */
@@ -226,6 +230,11 @@ public final class ClauseScanner {
             return List.copyOf(out.values());
         }
 
+        /** Whether the words name an action of this effect at all, said or ruled out (build order step 115). */
+        public boolean names(Clause.Effect effect) {
+            return moods.containsKey(effect) || onlyNegatedEffects.contains(effect);
+        }
+
         /** Whether it found anything that narrows the request. */
         public boolean narrows() {
             return !negated.isEmpty() || !excluded.isEmpty() || !onlyNegatedEffects.isEmpty();
@@ -250,6 +259,8 @@ public final class ClauseScanner {
     static final int MOST_TOKENS = 5_000;
     static final int MOST_VALUES = 200;
     static final int MOST_ACTION_WORDS = 2_000;
+    /** The most small words between a phrase's word and the value that stands inside it ("on the ticket T-0042"). */
+    static final int MOST_TIE_WORDS = 3;
     /** The most words one name may have ("BA 117" has two). */
     static final int MOST_NAME_WORDS = 6;
 
@@ -616,14 +627,18 @@ public final class ClauseScanner {
             List<TaskTarget> targets = new ArrayList<>();
             Set<String> keys = new LinkedHashSet<>();
             boolean unread = false;
+            for (ActionHit h : group) {
+                for (int m = h.from(); m < h.to(); m++) {
+                    if (valueAt[m] != null) {
+                        ruleOut(valueAt[m], keys, targets); // a value inside the action's own phrase (step 115)
+                        m = valueAt[m].to - 1;
+                    }
+                }
+            }
             for (int m = q; m < end; m++) {
                 Occurrence o = valueAt[m];
                 if (o != null) {
-                    o.negated = true;
-                    Value v = values.get(o.value);
-                    if (keys.add(v.key())) {
-                        targets.add(target(v, o));
-                    }
+                    ruleOut(o, keys, targets);
                     m = o.to - 1;
                 } else if (actionAt[m] == null && nameLike(m)) {
                     int runEnd = nameRunEnd(m, end);
@@ -661,6 +676,15 @@ public final class ClauseScanner {
                 if (w.effect() == Clause.Effect.READ) {
                     readNegated.addAll(keys);
                 }
+            }
+        }
+
+        /** A value an action that is not to be done names: ruled out for that action, once. */
+        private void ruleOut(Occurrence o, Set<String> keys, List<TaskTarget> targets) {
+            o.negated = true;
+            Value v = values.get(o.value);
+            if (keys.add(v.key())) {
+                targets.add(target(v, o));
             }
         }
 
@@ -1170,7 +1194,10 @@ public final class ClauseScanner {
             }
         }
 
-        /** Where each action word of the door's pack is used, longest first, outside the values. */
+        /**
+         * Where each action word of the door's pack is used, longest first, outside the values; a phrase also where the
+         * value it is about stands inside it (build order step 115).
+         */
         private void markActions(List<ActionWord> actions) {
             List<ActionWord> sorted = new ArrayList<>(actions);
             sorted.removeIf(a -> a == null || a.phrase().isEmpty() || a.effect() == null);
@@ -1179,20 +1206,53 @@ public final class ClauseScanner {
             for (ActionWord a : sorted) {
                 List<String> phrase = List.of(a.phrase().split(" "));
                 for (int k = 0; k + phrase.size() <= tokens.size(); k++) {
-                    if (matchesAt(phrase, k)) {
-                        boolean free = true;
-                        for (int m = k; m < k + phrase.size(); m++) {
-                            free &= actionAt[m] == null && valueAt[m] == null;
-                        }
-                        if (free) {
-                            ActionHit hit = new ActionHit(a, k, k + phrase.size());
-                            for (int m = k; m < k + phrase.size(); m++) {
+                    int to = matchesAt(phrase, k) ? k + phrase.size() : splitEnd(a, phrase, k);
+                    if (to < 0) {
+                        continue;
+                    }
+                    boolean free = true;
+                    for (int m = k; m < to; m++) {
+                        free &= actionAt[m] == null;
+                    }
+                    if (free) {
+                        ActionHit hit = new ActionHit(a, k, to);
+                        for (int m = k; m < to; m++) {
+                            if (valueAt[m] == null) {
                                 actionAt[m] = hit;
                             }
                         }
                     }
                 }
             }
+        }
+
+        /**
+         * Build order step 115: where a phrase that starts at token i ends (exclusive) when the value it is about
+         * stands inside it ("let the crew on BA117 know" for "let the crew know"), or -1. Between two of its words may
+         * stand only small words that tie a value to what comes before it ("on", "for the") and the door's own words
+         * for its values ("flight"), then one value. Every word of the phrase must be there, in order, so half a phrase
+         * never counts. A direction's words are read whole only, as the reader's check of the person's words reads them.
+         */
+        private int splitEnd(ActionWord a, List<String> phrase, int i) {
+            if (a.direction() != null) {
+                return -1;
+            }
+            for (int p = 1; p < phrase.size() && matchesAt(phrase.subList(0, p), i); p++) {
+                int g = i + p;
+                while (g < tokens.size() && valueAt[g] == null && g - i - p < MOST_TIE_WORDS && ties(tokens.get(g))) {
+                    g++;
+                }
+                if (g < tokens.size() && valueAt[g] != null
+                        && matchesAt(phrase.subList(p, phrase.size()), valueAt[g].to)) {
+                    return valueAt[g].to + phrase.size() - p;
+                }
+            }
+            return -1;
+        }
+
+        private boolean ties(Token t) {
+            return t.type() == Type.WORD
+                    && (grammar.filler(t.text()) || kind != null && kind.nouns().contains(t.text()));
         }
 
         // ── Matching ─────────────────────────────────────────────────────────────────────────────────────
@@ -1295,8 +1355,12 @@ public final class ClauseScanner {
 
             Map<Clause.Effect, Clause.Mood> moods = new LinkedHashMap<>();
             Map<String, MoodAction> actions = new LinkedHashMap<>();
+            List<Integer> split = new ArrayList<>();
             for (int k = 0; k < tokens.size(); k++) {
                 ActionHit h = actionAt[k];
+                if (h != null && h.from() == k && valueInside(h)) {
+                    split.add(tokens.get(k).start());
+                }
                 if (h == null || h.from() != k || negatedWord[k] || valueAt[k] != null) {
                     continue;
                 }
@@ -1352,7 +1416,16 @@ public final class ClauseScanner {
             questioned.removeAll(negation.excludedKeys());
             return new Result(negation.negated(), negation.excluded(), negation.negatedOnly(),
                     negation.readNegated(), negation.onlyNegatedEffects(), drops, false, moods,
-                    List.copyOf(actions.values()), message, all, questioned);
+                    List.copyOf(actions.values()), message, all, questioned, split);
+        }
+
+        private boolean valueInside(ActionHit h) {
+            for (int m = h.from(); m < h.to(); m++) {
+                if (valueAt[m] != null) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         /**

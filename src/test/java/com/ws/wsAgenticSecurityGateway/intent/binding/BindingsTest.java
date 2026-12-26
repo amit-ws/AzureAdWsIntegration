@@ -519,6 +519,20 @@ class BindingsTest {
         }
 
         @Test
+        @DisplayName("build order step 115: a tool's answer could be tied to a request only when two admins marked one "
+                + "of its fields, for the shape it declares now")
+        void tiesAnswers() {
+            FieldMarks marks = mock(FieldMarks.class);
+            when(marks.systemWrittenFields(TENANT, "helpdesk", "find_tickets", null)).thenReturn(WRITTEN);
+            when(marks.systemWrittenFields(TENANT, "helpdesk", "other", null)).thenReturn(Set.of());
+            bindings.setFieldMarks(marks);
+            assertThat(bindings.tiesAnswers(TENANT, "helpdesk", "find_tickets")).isTrue();
+            assertThat(bindings.tiesAnswers(TENANT, "helpdesk", "other")).isFalse();
+            bindings.setFieldMarks(null);
+            assertThat(bindings.tiesAnswers(TENANT, "helpdesk", "find_tickets")).isFalse();
+        }
+
+        @Test
         @DisplayName("without marks, every value is only seen as the customer's")
         void noMarks() {
             bindings.setFieldMarks(null);

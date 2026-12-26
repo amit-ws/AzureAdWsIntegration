@@ -69,9 +69,11 @@ public final class CaptureValidator {
      * a number in a condition is never the quantity; and a change counts only with one of the door's words for a
      * change. v3 (build order step 78): every value quotes the person's words; names through approved aliases. v4
      * (build order step 79): the words for a send, a direction and a comparison come from the door's config pack. v5
-     * (build order step 113): a word that only points at something said before ("it") names nothing.
+     * (build order step 113): a word that only points at something said before ("it") names nothing. v6 (build order
+     * step 115): the digits of a value right before an amount aren't the amount's, and a phrase that asks for a send
+     * counts with the value it is about inside it.
      */
-    public static final String VERSION = "validator-v5";
+    public static final String VERSION = "validator-v6";
 
     /** The most values one request may leave out; more can't be kept, so the request is unsure (the store's limit). */
     static final int MOST_EXCLUDED = 50;
@@ -227,9 +229,13 @@ public final class CaptureValidator {
 
         // A send counts only if the message itself has one of the send words the door's config pack lists. The model
         // has been seen to read "share me" / "give me" (answer here, in the chat) as a send, which would make the task
-        // too broad.
+        // too broad. The words are read once before the slots (build order step 68), by the same scanner as below, so a
+        // send word also counts with the value it is about inside it ("let the crew on BA117 know", build order step
+        // 115).
+        ValueKind targetKind = k.of(DoorKinds.TARGET).orElse(null);
+        ClauseScanner.Result early = earlyRead(words, o.targets(), targetKind, k, d);
         boolean sendAsked = o.sendAsked();
-        if (sendAsked && !d.asksSend(words)) {
+        if (sendAsked && !d.asksSend(words) && !early.names(Clause.Effect.SEND)) {
             drops.add("send: no send word in the message");
             sendAsked = false;
         }
@@ -260,7 +266,6 @@ public final class CaptureValidator {
         // The places in the words that are values of the door's kind for what a request is about, quoted as written
         // (a flight "AI 202", a ticket "T-0042"): their digits belong to the value, not to an amount, so they are
         // neither counted as numbers nor read as the quantity (build order step 61).
-        ValueKind targetKind = k.of(DoorKinds.TARGET).orElse(null);
         List<int[]> valuePlaces = valuePlaces(words, o.targets(), targetKind, k.zone());
         // Build order step 84: the values a change sets ("gate B12") and the groups a send tells ("the crew"), found in
         // the words by the kinds the door's form reads them as, never by the model. Their digits are the value's too.
@@ -291,8 +296,6 @@ public final class CaptureValidator {
         List<int[]> notQuantities = new ArrayList<>(valuePlaces);
         notQuantities.addAll(kindValuePlaces);
         notQuantities.addAll(amountPlaces);
-        // The words read once before the change's slots (build order step 68), by the same scanner as below.
-        ClauseScanner.Result early = earlyRead(words, o.targets(), targetKind, k, d);
         // A change counts only if the message has one of the door's words for a change, said or ruled out: the model
         // has been seen to read a send as a change. A door whose config pack lists no such words keeps the model's
         // reading.
@@ -493,7 +496,8 @@ public final class CaptureValidator {
         // Build order step 106: a sentence asking for two actions is read one part at a time, each part starting at one
         // of the door's action words right after a comma, a list word or a boundary word.
         List<Integer> partStarts = ValuePairs.clauseStarts(words,
-                cues.stream().map(ClauseScanner.ActionWord::phrase).toList(), partJoiner, filler);
+                cues.stream().map(ClauseScanner.ActionWord::phrase).toList(), negation.splitPhrases(), partJoiner,
+                filler);
         List<ValuePairs.Pair> newValues = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,
                 outside(newValuePlaces, notTied), negations, notNegations, true, partStarts), mentionOf);
         List<ValuePairs.Pair> audiences = asTargets(ValuePairs.pair(words, mentionOf.keySet(), mentionKeys,

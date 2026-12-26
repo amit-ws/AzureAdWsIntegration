@@ -56,7 +56,7 @@ class ValuePairsTest {
         }
         places.sort(java.util.Comparator.comparingInt(MessageScanner.Place::start));
         List<String> out = new ArrayList<>();
-        List<Integer> starts = ValuePairs.clauseStarts(words, actions, JOINERS::contains, FILLERS::contains);
+        List<Integer> starts = ValuePairs.clauseStarts(words, actions, List.of(), JOINERS::contains, FILLERS::contains);
         for (ValuePairs.Pair p : ValuePairs.pair(words, targets, keys, places, NOT, ONLY_LOOKS, oneEach, starts)) {
             out.add(String.join(",", p.targets().stream().map(TaskTarget::value).toList()) + "=" + p.value().value()
                     + "@" + p.value().start());
@@ -158,15 +158,22 @@ class ValuePairsTest {
     void whereAPartStarts() {
         List<String> actions = List.of("refund", "reply");
         String w = "Refund PAY-1 and please reply to the customer, refund PAY-2 & reply on T-3";
-        assertThat(ValuePairs.clauseStarts(w, actions, JOINERS::contains, FILLERS::contains))
+        assertThat(ValuePairs.clauseStarts(w, actions, List.of(), JOINERS::contains, FILLERS::contains))
                 .containsExactly(w.indexOf("reply"), w.indexOf("refund PAY-2"), w.lastIndexOf("reply"));
         String noun = "reply to the customer about the refund on T-10482";
-        assertThat(ValuePairs.clauseStarts(noun, actions, JOINERS::contains, FILLERS::contains)).as("the first word, and a noun")
-                .isEmpty();
+        assertThat(ValuePairs.clauseStarts(noun, actions, List.of(), JOINERS::contains, FILLERS::contains))
+                .as("the first word, and a noun").isEmpty();
         assertThat(pairs(noun, List.of("T-10482"), List.of("customer"), false, actions))
                 .containsExactly("T-10482=CUSTOMER@" + noun.indexOf("customer"));
-        assertThat(ValuePairs.clauseStarts(null, actions, JOINERS::contains, FILLERS::contains)).isEmpty();
-        assertThat(ValuePairs.clauseStarts(w, List.of(), JOINERS::contains, FILLERS::contains)).isEmpty();
+        assertThat(ValuePairs.clauseStarts(null, actions, List.of(), JOINERS::contains, FILLERS::contains)).isEmpty();
+        assertThat(ValuePairs.clauseStarts(w, List.of(), List.of(), JOINERS::contains, FILLERS::contains)).isEmpty();
+        // Build order step 115: a phrase with its value inside, as the clause scanner found it, starts a part too, but
+        // only after a comma or a joining word, like any action word.
+        String split = "Refund PAY-1 and let the customer on T-3 know";
+        assertThat(ValuePairs.clauseStarts(split, actions, List.of(split.indexOf("let")), JOINERS::contains,
+                FILLERS::contains)).containsExactly(split.indexOf("let"));
+        assertThat(ValuePairs.clauseStarts(split, actions, List.of(split.indexOf("the")), JOINERS::contains,
+                FILLERS::contains)).as("not after a joining word").isEmpty();
         String ruledOut = "refund PAY-90312 and reply to the customer on T-10482, not the agent";
         assertThat(pairs(ruledOut, List.of("PAY-90312", "T-10482"), List.of("customer", "agent"), false, actions))
                 .isEmpty();

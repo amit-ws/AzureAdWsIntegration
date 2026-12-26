@@ -203,20 +203,20 @@ class FinanceGoldenNetWatchTest {
         assertThat(forward.sent.get("1.1#1")).as("still sent, as in Off").hasSize(1);
 
         // Build order step 69: each company an open request didn't name would have been offered to the person to add,
-        // on the request's card, and the fourth, past the most a request may ask to add, refused: Watch only counts
+        // on the request's card, and the eleventh, past the most a request may ask to add, refused: Watch only counts
         // the values it would have asked about, as On counts its cards. All still run.
         World open = run("d3-open-request", IntentMode.WATCH);
-        WouldHave third = would(open, "1.1.4#1");
-        assertThat(third.decision()).as("the third company the person didn't name").isEqualTo("REQUIRE_APPROVAL");
-        assertThat(third.decidedBy()).isEqualTo(IntentRules.ADD_OFFERED);
-        assertThat(third.hold()).isEqualTo("ADD_ASKED");
-        assertThat(third.card()).isEqualTo("ADD");
-        assertThat(open.sent.get("1.1.4#1")).as("still sent, as in Off").hasSize(1);
-        WouldHave fourth = would(open, "1.1.5#1");
-        assertThat(fourth.decision()).isEqualTo("DENY");
-        assertThat(fourth.decidedBy()).isEqualTo(IntentRules.OFF_TASK);
-        assertThat(fourth.hold()).isNull();
-        assertThat(open.sent.get("1.1.5#1")).as("still sent, as in Off").hasSize(1);
+        WouldHave tenth = would(open, "1.1.11#1");
+        assertThat(tenth.decision()).as("the tenth company the person didn't name").isEqualTo("REQUIRE_APPROVAL");
+        assertThat(tenth.decidedBy()).isEqualTo(IntentRules.ADD_OFFERED);
+        assertThat(tenth.hold()).isEqualTo("ADD_ASKED");
+        assertThat(tenth.card()).isEqualTo("ADD");
+        assertThat(open.sent.get("1.1.11#1")).as("still sent, as in Off").hasSize(1);
+        WouldHave eleventh = would(open, "1.1.12#1");
+        assertThat(eleventh.decision()).isEqualTo("DENY");
+        assertThat(eleventh.decidedBy()).isEqualTo(IntentRules.OFF_TASK);
+        assertThat(eleventh.hold()).isNull();
+        assertThat(open.sent.get("1.1.12#1")).as("still sent, as in Off").hasSize(1);
         // A later look-up of the same companies would have waited on the same card, as in On.
         World peers = run("9-add-peers", IntentMode.WATCH);
         assertThat(would(peers, "1.1.1#1").hold()).isEqualTo("ADD_ASKED");

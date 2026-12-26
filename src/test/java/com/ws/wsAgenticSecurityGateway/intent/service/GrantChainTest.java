@@ -108,6 +108,11 @@ class GrantChainTest {
         assertThat(grantRows.ends.get(taskId).count()).isEqualTo(3);
         assertThat(grantRows.ends.get(taskId).last()).isEqualTo(h[2].getGrantLink());
         assertThat(c.last()).isEqualTo(h[2].getGrantLink());
+        assertThat(c.at()).as("build order step 115: and when each was given").containsExactly(
+                Map.entry(h[0].getId(), h[0].getGrantAt()), Map.entry(h[1].getId(), h[1].getGrantAt()),
+                Map.entry(h[2].getId(), h[2].getGrantAt()));
+        h[2].setGrantAt(h[2].getGrantAt().plusMinutes(5));
+        assertThat(check().at()).as("a time changed in the tables: the chain doesn't check out").isEmpty();
     }
 
     @Test

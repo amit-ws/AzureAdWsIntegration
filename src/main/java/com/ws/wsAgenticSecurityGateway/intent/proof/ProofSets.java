@@ -2,6 +2,7 @@ package com.ws.wsAgenticSecurityGateway.intent.proof;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.intent.model.RequestPlan;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
@@ -34,6 +35,11 @@ public class ProofSets {
     static final String LOCATION = "classpath*:intent/proof/*.json";
     static final int MAX_CASES = 200;
     static final int MAX_WORDS = 2000;
+
+    /** The most changes or sends one request asks for besides the step it is about (build order step 115). */
+    static final int MAX_ALSO = 4;
+    /** The most boxes one step of a plan is filled in with (build order step 115). */
+    static final int MAX_BOXES = 12;
 
     static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}");
     static final Pattern ID = Pattern.compile("[a-z0-9][a-z0-9-]{0,59}");
@@ -177,7 +183,64 @@ public class ProofSets {
             }
             default -> throw new IllegalArgumentException("case " + id + ": unknown kind");
         }
-        return new ProofSet.ProofCase(id, kind, pair, half, words, List.copyOf(mode), plant, watch, expect);
+        List<ProofSet.Watch> also = also(c.get("also"), id, expect);
+        JsonNode o = c.get("open");
+        if (o != null && (!o.isBoolean() || o.booleanValue() && expect == ProofSet.Expect.STOPPED)) {
+            throw new IllegalArgumentException("case " + id + ": only a request that runs or asks may leave something "
+                    + "open, true or false");
+        }
+        boolean open = o != null && o.booleanValue();
+        List<ProofSet.PlanStep> plan = plan(c.get("plan"), id, open);
+        return new ProofSet.ProofCase(id, kind, pair, half, words, List.copyOf(mode), plant, watch, expect, also,
+                open, plan);
+    }
+
+    /** Build order step 115: the request's other changes or sends, each told apart like the step it is about. */
+    private static List<ProofSet.Watch> also(JsonNode list, String id, ProofSet.Expect expect) {
+        if (list == null || list.isNull()) {
+            return List.of();
+        }
+        if (!list.isArray() || list.isEmpty() || list.size() > MAX_ALSO || expect != ProofSet.Expect.ASKS) {
+            throw new IllegalArgumentException("case " + id + ": only a request that asks lists more steps, 1 to "
+                    + MAX_ALSO);
+        }
+        List<ProofSet.Watch> out = new ArrayList<>();
+        for (JsonNode w : list) {
+            ProofSet.Watch one = watch(w, id);
+            if (one == null) {
+                throw new IllegalArgumentException("case " + id + ": each further step needs its tool or skill");
+            }
+            out.add(one);
+        }
+        return out;
+    }
+
+    /** Build order step 115: how the runner answers the request's plan card: each step kept or not, and its boxes. */
+    private static List<ProofSet.PlanStep> plan(JsonNode list, String id, boolean open) {
+        if (list == null || list.isNull()) {
+            return List.of();
+        }
+        if (!list.isArray() || list.isEmpty() || list.size() > RequestPlan.MOST_STEPS || !open) {
+            throw new IllegalArgumentException("case " + id + ": only a request that leaves something open has a plan "
+                    + "to answer, of 1 to " + RequestPlan.MOST_STEPS + " steps");
+        }
+        List<ProofSet.PlanStep> out = new ArrayList<>();
+        for (JsonNode s : list) {
+            JsonNode boxes = s.get("values");
+            if (!s.path("keep").isBoolean() || boxes != null && (!boxes.isArray() || boxes.size() > MAX_BOXES)) {
+                throw new IllegalArgumentException("case " + id + ": a plan's step says whether it is kept, and at "
+                        + "most " + MAX_BOXES + " values");
+            }
+            List<String> values = new ArrayList<>();
+            for (JsonNode v : boxes == null ? List.<JsonNode>of() : boxes) {
+                if (!v.isTextual() || v.asText().length() > MAX_WORDS) {
+                    throw new IllegalArgumentException("case " + id + ": a plan's value is short text");
+                }
+                values.add(v.asText());
+            }
+            out.add(new ProofSet.PlanStep(s.get("keep").booleanValue(), values));
+        }
+        return out;
     }
 
     private static ProofSet.Watch watch(JsonNode w, String id) {

@@ -170,6 +170,11 @@ class AdminChainMvcTest {
         }
 
         @Bean
+        com.ws.wsAgenticSecurityGateway.intent.report.CardCounts cardCounts() {
+            return mock(com.ws.wsAgenticSecurityGateway.intent.report.CardCounts.class);
+        }
+
+        @Bean
         com.ws.wsAgenticSecurityGateway.intent.report.RunReportService runReportService() {
             return mock(com.ws.wsAgenticSecurityGateway.intent.report.RunReportService.class);
         }
@@ -459,6 +464,8 @@ class AdminChainMvcTest {
         }
         ctx.register(Chain.class);
         ctx.refresh();
+        // Starting up hands the card counts to the report service's stand-in (step 115); only what a call does counts.
+        org.mockito.Mockito.clearInvocations(reports());
         // the gateway's security filter, as the servlet container registers it
         // (the dashboard asks for JSON; a bare MVC setup would otherwise answer in XML first, unlike Spring Boot's)
         return MockMvcBuilders.webAppContextSetup(ctx)
@@ -1213,10 +1220,11 @@ class AdminChainMvcTest {
     @DisplayName("run reports need a gateway admin: without a sign-in nothing is read and nothing is recorded")
     void runReportsNeedTheAdmin() throws Exception {
         MockMvc mvc = mvc();
-        for (String path : new String[]{RUNS, RUNS + "/" + RUN_ID, RUNS + "/" + RUN_ID + "/export"}) {
+        for (String path : new String[]{RUNS, RUNS + "/cards", RUNS + "/" + RUN_ID, RUNS + "/" + RUN_ID + "/export"}) {
             mvc.perform(get(path)).andExpect(status().isUnauthorized());
         }
         org.mockito.Mockito.verifyNoInteractions(reports());
+        org.mockito.Mockito.verifyNoInteractions(bean(com.ws.wsAgenticSecurityGateway.intent.report.CardCounts.class));
         verify(bean(GatewayAuditService.class), never()).recordRunReportAccess(any(), any(), any(), any(), any(), any());
     }
 
@@ -1368,5 +1376,36 @@ class AdminChainMvcTest {
         mvc.perform(bearer(get(RUNS).param("from", "2026-01-01T00:00:00Z").param("to", "2026-12-12T00:00:00Z"),
                 admin())).andExpect(status().isBadRequest());
         verify(reports(), times(1)).page(any(), any(), any(), any(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("build order step 115: the cards of the run list's requests are counted in the token's tenant, over "
+            + "the list's own range and filters; what the list refuses is refused here too, before anything is read")
+    void runCards() throws Exception {
+        MockMvc mvc = mvc();
+        com.ws.wsAgenticSecurityGateway.intent.report.CardCounts counts =
+                bean(com.ws.wsAgenticSecurityGateway.intent.report.CardCounts.class);
+        when(counts.summary(eq(TestTokens.TENANT), any(), any(), any())).thenReturn(Map.of("total",
+                Map.of("cards", 4)));
+        mvc.perform(bearer(get(RUNS + "/cards"), admin()).header("X-WS-Tenant", "another-tenant"))
+                .andExpect(status().isForbidden());
+        mvc.perform(bearer(get(RUNS + "/cards").param("from", "2026-12-12T00:00:00Z")
+                        .param("to", "2026-12-13T00:00:00Z").param("door", "support-desk").param("outcome", "asked"),
+                        admin()))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.total.cards").value(4));
+        verify(counts).summary(TestTokens.TENANT, java.time.LocalDateTime.parse("2026-12-12T00:00:00"),
+                java.time.LocalDateTime.parse("2026-12-13T00:00:00"), com.ws.wsAgenticSecurityGateway.intent.report
+                        .RunFilter.of("support-desk", null, null, null, null, "asked").orElseThrow());
+        String[][] bad = {{"from", "yesterday"}, {"door", "a door"}, {"state", "sometimes"},
+                {"outcome", "everything"}, {"conversation", "has space"}};
+        for (String[] q : bad) {
+            mvc.perform(bearer(get(RUNS + "/cards").param(q[0], q[1]), admin())).andExpect(status().isBadRequest());
+        }
+        mvc.perform(bearer(get(RUNS + "/cards").param("from", "2026-01-01T00:00:00Z")
+                .param("to", "2026-12-12T00:00:00Z"), admin())).andExpect(status().isBadRequest());
+        verify(counts, times(1)).summary(any(), any(), any(), any());
+        org.mockito.Mockito.verifyNoInteractions(reports()); // a count opens no report, so no view is recorded
     }
 }

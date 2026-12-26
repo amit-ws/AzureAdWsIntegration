@@ -26,7 +26,7 @@ class DoorLimitsTest {
     void gatewayOwn() {
         DoorLimits l = DoorLimits.gateway(props);
         assertThat(l.namedMost()).isEqualTo(10);
-        assertThat(l.openRoom()).isEqualTo(3);
+        assertThat(l.openRoom()).isEqualTo(10);
         assertThat(l.callsPerValue()).isEqualTo(30);
         assertThat(l.callsPerRequest()).isEqualTo(100);
         assertThat(l.readLifetime()).isEqualTo(Duration.ofMinutes(15));
@@ -45,14 +45,14 @@ class DoorLimitsTest {
     void packWithinCeilings() {
         Map<String, Integer> set = new HashMap<>();
         set.put(DoorLimits.NAMED_MOST, 5);
-        set.put(DoorLimits.OPEN_ROOM, 9);
+        set.put(DoorLimits.OPEN_ROOM, 11);
         set.put(DoorLimits.CALLS_PER_VALUE, 0);
         set.put(DoorLimits.CALLS_PER_REQUEST, -4);
         set.put("not-a-limit", 1);
         DoorLimits l = DoorLimits.of(props, set);
         assertThat(l.get(DoorLimits.NAMED_MOST)).isEqualTo(new DoorLimits.Applied(DoorLimits.NAMED_MOST, 5, 10, true));
         assertThat(l.get(DoorLimits.OPEN_ROOM)).as("never above the gateway's own")
-                .isEqualTo(new DoorLimits.Applied(DoorLimits.OPEN_ROOM, 3, 3, true));
+                .isEqualTo(new DoorLimits.Applied(DoorLimits.OPEN_ROOM, 10, 10, true));
         assertThat(l.get(DoorLimits.CALLS_PER_VALUE)).isEqualTo(
                 new DoorLimits.Applied(DoorLimits.CALLS_PER_VALUE, 30, 30, false));
         assertThat(l.get(DoorLimits.CALLS_PER_REQUEST).fromPack()).isFalse();

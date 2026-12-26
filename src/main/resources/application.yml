@@ -182,7 +182,7 @@ ws:
       front-door-name: ${WS_INTENT_FRONT_DOOR_NAME:Agent console}  # The default door's name until an admin renames it
       loop-cap: ${WS_INTENT_LOOP_CAP:5}  # The same agent may try the exact same call this many times per request (refused tries count; tries waiting for the person don't); the next try ends the request
       refusal-cap: ${WS_INTENT_REFUSAL_CAP:50}  # A request is stopped when this many of its steps were refused, whatever they were (waits and faults don't count); must be greater than loop-cap
-      open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:3}  # Open request: at most this many companies the person didn't name (1 to 3)
+      open-target-limit: ${WS_INTENT_OPEN_TARGET_LIMIT:10}  # The most values one request may ask the person to add, all on one card (1 to 10); an app's config pack may set fewer
       per-target-calls: ${WS_INTENT_PER_TARGET_CALLS:30}  # Step allowance per company named (at least one)
       max-calls: ${WS_INTENT_MAX_CALLS:100}  # Step allowance ceiling. Continue adds another allowance
       approval-ttl: ${WS_INTENT_APPROVAL_TTL:10m}  # How long a held step waits for the person; then it expires and never runs

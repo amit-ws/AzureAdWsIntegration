@@ -77,6 +77,73 @@ class ClauseScannerTest {
         return r.conditions().stream().map(TaskSlot::value).toList();
     }
 
+    // ── A phrase with its value inside (build order step 115) ─────────────────────────
+
+    @Nested
+    @DisplayName("build order step 115: a phrase of an action counts with the value it is about inside it")
+    class SplitPhrases {
+
+        private final ValueKind record = TestKinds.support().of(DoorKinds.TARGET).orElseThrow();
+        private final List<ClauseScanner.ActionWord> cues = TestCues.of(TestKinds.SUPPORT);
+
+        private ClauseScanner.Result read(String words, String... records) {
+            List<ClauseScanner.Value> values = new java.util.ArrayList<>();
+            for (String r : records) {
+                values.add(v(words, r, r));
+            }
+            return SCANNER.scan(words, values, cues, record, ZoneOffset.UTC);
+        }
+
+        @Test
+        @DisplayName("'let the customer on T-10484 know' asks for a send, as 'let the customer know' does")
+        void saidWithTheValueInside() {
+            for (String words : List.of("Refund PAY-90314 and let the customer on T-10484 know.",
+                    "Refund PAY-90314 and let the customer for the ticket T-10484 know.",
+                    "Refund PAY-90314, then let the requester of T-10484 know")) {
+                ClauseScanner.Result r = read(words, "PAY-90314", "T-10484");
+                assertThat(r.moods()).as(words).containsEntry(Clause.Effect.SEND, Clause.Mood.PLAIN)
+                        .containsEntry(Clause.Effect.CHANGE, Clause.Mood.PLAIN);
+                assertThat(r.names(Clause.Effect.SEND)).as(words).isTrue();
+                assertThat(r.narrows()).as(words).isFalse();
+            }
+            ClauseScanner.Result back = read("Please pay PAY-90312 back", "PAY-90312");
+            assertThat(back.moods()).containsOnlyKeys(Clause.Effect.CHANGE);
+        }
+
+        @Test
+        @DisplayName("half a phrase, other words between, or no value inside it never count")
+        void neverHalfAPhrase() {
+            for (String words : List.of("Let the customer on T-10484 wait", "Let the customer who wrote T-10484 know",
+                    "Let the customer on it know", "Let the customer, on T-10484, know",
+                    "Let the customer on T-10484 and me know", "Does the customer on T-10484 know?",
+                    "Let the customer on the very same old ticket T-10484 know")) {
+                ClauseScanner.Result r = words.contains("T-10484") ? read(words, "T-10484") : read(words);
+                assertThat(r.names(Clause.Effect.SEND)).as(words).isFalse();
+            }
+            assertThat(read("Was the customer charged for ORD-55120 twice?", "ORD-55120").moods())
+                    .as("a direction's words are read whole only").isEmpty();
+        }
+
+        @Test
+        @DisplayName("'don't let the customer on T-10484 know' rules the send out for that ticket too, and a question "
+                + "or a condition about it stays one")
+        void ruledOutWithItsValue() {
+            String words = "Refund PAY-90314 but don't let the customer on T-10484 know about PAY-90314";
+            ClauseScanner.Result r = read(words, "PAY-90314", "T-10484");
+            assertThat(r.negated()).singleElement().satisfies(n -> {
+                assertThat(n.effect()).isEqualTo(Clause.Effect.SEND);
+                assertThat(values(n)).containsExactly("T-10484", "PAY-90314");
+            });
+            assertThat(r.onlyNegatedEffects()).containsExactly(Clause.Effect.SEND);
+            assertThat(r.names(Clause.Effect.SEND)).isTrue();
+
+            assertThat(read("Did we let the customer on T-10484 know?", "T-10484").moods())
+                    .containsEntry(Clause.Effect.SEND, Clause.Mood.QUESTION);
+            assertThat(read("If it ships, let the customer on T-10484 know", "T-10484").moods())
+                    .containsEntry(Clause.Effect.SEND, Clause.Mood.CONDITION);
+        }
+    }
+
     // ── The plan's cases ─────────────────────────────────────────────────────────────────────────────
 
     @Nested

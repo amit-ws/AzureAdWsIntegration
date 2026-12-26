@@ -23,8 +23,9 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The support labels (build order step 104): the twelve labels the gateway drafted for the support servers and agents
- * once they were connected, approved as drafted on the Intent setup page and exported as the "support" setup. Each pin
+ * The support labels (build order step 104): the labels the gateway drafted for the support servers and agents once
+ * they were connected, approved as drafted on the Intent setup page and exported as the "support" setup; version 2 has
+ * one more, for the billing server's look-up of one payment by its number (build order step 115). Each pin
  * is worked out again here, offline, from what the servers and agents declare (saved from them as they ran) through
  * the very projections the gateway uses when it connects, and must equal the file's, so importing the file drafts each
  * label for the exact tool or skill version the support samples declare.
@@ -63,14 +64,14 @@ class SupportPackPinsTest {
     void pinsMatchTheDeclarations() throws IOException {
         LabelPack pack = LabelPack.load(LABELS);
         assertThat(pack.id()).isEqualTo("support");
-        assertThat(pack.packVersion()).isEqualTo(1);
+        assertThat(pack.packVersion()).isEqualTo(2);
         Map<String, DeclaredCapability> byKey = new HashMap<>();
         for (Map.Entry<String, String> e : SAVED.entrySet()) {
             for (DeclaredCapability d : OfflinePins.pinsOf(e.getKey(), read(e.getValue())).items()) {
                 byKey.put(e.getKey() + "\u0000" + d.kind() + "\u0000" + d.upstreamKey(), d);
             }
         }
-        assertThat(pack.labels()).hasSize(12);
+        assertThat(pack.labels()).hasSize(13);
         for (LabelPack.PackLabel p : pack.labels()) {
             DeclaredCapability d = byKey.get(p.owner() + "\u0000" + p.type().name() + "\u0000" + p.key());
             assertThat(d).as("a saved declaration for %s", p.label().name()).isNotNull();
@@ -95,6 +96,7 @@ class SupportPackPinsTest {
                 Map.entry("commerce.get_customer", ToolEffect.READ),
                 Map.entry("commerce.update_customer", ToolEffect.WRITE),
                 Map.entry("billing.list_payments", ToolEffect.READ),
+                Map.entry("billing.get_payment", ToolEffect.READ),
                 Map.entry("billing.create_refund", ToolEffect.WRITE),
                 Map.entry("billing.update_subscription", ToolEffect.WRITE),
                 Map.entry("support-desk.help", ToolEffect.HANDOVER),
@@ -156,7 +158,7 @@ class SupportPackPinsTest {
                     .isEqualTo("create_refund".equals(p.key()) ? List.of("currency") : List.of());
         }
         assertThat(roleless).containsExactly("create_refund.currency");
-        assertThat(inputs).isEqualTo(21);
+        assertThat(inputs).isEqualTo(22);
     }
 
     @Test
@@ -165,7 +167,7 @@ class SupportPackPinsTest {
         for (String owner : List.of("helpdesk", "commerce", "billing")) {
             String text = read(SAVED.get(owner));
             assertThat(text.toLowerCase()).as(owner).doesNotContain("x-demo-tools-key").doesNotContain("apikey");
-            assertThat(OfflinePins.pinsOf(owner, text).items()).as(owner).hasSize(3);
+            assertThat(OfflinePins.pinsOf(owner, text).items()).as(owner).hasSize("billing".equals(owner) ? 4 : 3);
         }
     }
 }

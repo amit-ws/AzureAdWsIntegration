@@ -30,7 +30,8 @@ import java.util.regex.Pattern;
  * exactly; a short form that means different sizes to different readers ("$12 M") isn't kept. Nor is an amount whose
  * number goes on past what could be read: more digits grouped by a space ("€12 000"), an apostrophe or another mark
  * ("CHF 1'200", "1’200 €"), a range ("€450-900", "€450 – 900") or a number word ("$12 thousand five hundred"), nor
- * one with a sign of its own ("EUR -450"): what such an amount is can't be told for sure.
+ * one with a sign of its own ("EUR -450"): what such an amount is can't be told for sure. Digits that end a value of
+ * their own right before an amount are that value's, never its number's ("PAY-90315, 120 euros", build order step 115).
  *
  * <p>The same reader reads the amounts a message one agent hands to another carries (build order step 66), so an amount
  * in a handover is read exactly as the person's own words would be, and compared with what the request allows.
@@ -165,6 +166,16 @@ public final class AmountReader {
      */
     private static final Pattern GROUP_BEFORE = Pattern.compile("(?:\\d,?\\h{1,2}|\\d[^\\s\\p{L}\\p{N}]"
             + "|\\d\\h{1,2}[-\u2013\u2014\u2212~]\\h{0,2})$");
+    /**
+     * What stands between a value of its own and an amount after it: a space, after a comma or not, or a dash between
+     * spaces ("PAY-90315, 120 euros", "PAY-90315 – 120 euros").
+     */
+    private static final Pattern GAP_BEFORE = Pattern.compile("(?:,?\\h{1,2}|\\h{1,2}[\u2013\u2014~]\\h{0,2})$");
+    private static final int GAP_WINDOW = 8;
+    /** The most characters of a code looked at right before an amount; a longer one is never taken for a value. */
+    private static final int CODE_MOST = 64;
+    /** A group of a number written with spaces has three digits at most: a longer run of digits never starts one. */
+    private static final int GROUP_MOST = 3;
     /** Right before an amount whose sign, code or word comes last: a number word ("twelve thousand 500 €"). */
     private static final Pattern WORD_BEFORE_AMOUNT = Pattern.compile("(?iu)(?<![\\p{L}])(?!one(?![\\p{L}]))"
             + NUMBER_WORD + "\\h{1,2}$");
@@ -205,9 +216,22 @@ public final class AmountReader {
      * @param doorCurrency the currency the door's config pack reads amounts in, or null
      * @param baseCurrency the gateway's own currency, or null
      * @param skip         places in the words that belong to other values (what the request is about, how many, who it
-     *                     goes to): an amount there isn't read
+     *                     goes to): an amount there isn't read, and their digits are never part of an amount's number
      */
     public static Found read(String words, String doorCurrency, String baseCurrency, List<int[]> skip) {
+        return read(words, doorCurrency, baseCurrency, skip, skip);
+    }
+
+    /**
+     * As {@link #read(String, String, String, List)}, telling the places no amount is read in from the places of other
+     * values (build order step 115): in a message an agent wrote, an amount is read wherever it stands, also inside a
+     * value, and the digits of a value right before an amount still aren't part of its number.
+     *
+     * @param skip   places an amount isn't read in
+     * @param values places of other values, whose digits are never part of an amount's number
+     */
+    public static Found read(String words, String doorCurrency, String baseCurrency, List<int[]> skip,
+                             List<int[]> values) {
         List<Money> amounts = new ArrayList<>();
         List<String> drops = new ArrayList<>();
         if (words == null || words.isEmpty()) {
@@ -239,7 +263,8 @@ public final class AmountReader {
                 continue;
             }
             String number = c.number.replace(",", "");
-            if (!PLAIN_NUMBER.matcher(c.number).matches() || goesOn(words, c)) {
+            if (!PLAIN_NUMBER.matcher(c.number).matches()
+                    || goesOn(words, c, values == null ? List.of() : values)) {
                 drops.add("amount: not a plain number");
                 continue;
             }
@@ -359,15 +384,68 @@ public final class AmountReader {
     /**
      * Whether an amount's number goes on past the place read, so what was read may be only part of it: after it when
      * its sign or code comes first ("€12 000", "$1, 500", "$12 thousand five hundred"), before it when its sign, code
-     * or word comes last ("12 000 €", "twelve thousand 500 euros").
+     * or word comes last ("12 000 €", "twelve thousand 500 euros"), unless those digits end a value of their own.
      */
-    private static boolean goesOn(String words, Candidate c) {
+    private static boolean goesOn(String words, Candidate c, List<int[]> values) {
         if (c.markerAfter) {
             String before = words.substring(Math.max(0, c.start - LIMIT_WINDOW), c.start);
-            return GROUP_BEFORE.matcher(before).find() || WORD_BEFORE_AMOUNT.matcher(before).find();
+            return GROUP_BEFORE.matcher(before).find() && !endsAnotherValue(words, c, values)
+                    || WORD_BEFORE_AMOUNT.matcher(before).find();
         }
         String after = words.substring(c.end, Math.min(words.length(), c.end + LIMIT_WINDOW));
         return GROUP_AFTER.matcher(after).find() || WORD_AFTER_AMOUNT.matcher(after).find();
+    }
+
+    /**
+     * Build order step 115: whether the digits right before an amount whose sign, code or word comes last end a value
+     * of their own, so they aren't the start of its number: "PAY-90315, 120 euros" names a payment and 120 euros. They
+     * do at the end of a given value that has letters ("BA 117, 450 euros"), or that has digits alone but more of them
+     * than a group of a number ("4471, 120 euros"); and at the end of any written code with letters that ends in more
+     * digits than that ("PAY-90315"), unless its letters are a currency's ("EUR12000 500 €"). An amount that starts
+     * with a zero ("T-12 000 €") is a group of digits, never an amount of its own.
+     */
+    private static boolean endsAnotherValue(String words, Candidate c, List<int[]> values) {
+        if (c.number.length() > 1 && c.number.charAt(0) == '0' && Character.isDigit(c.number.charAt(1))) {
+            return false;
+        }
+        int from = Math.max(0, c.start - GAP_WINDOW);
+        Matcher gap = GAP_BEFORE.matcher(words.substring(from, c.start));
+        if (!gap.find()) {
+            return false;
+        }
+        int end = from + gap.start();
+        for (int[] v : values) {
+            if (v[0] < end && end <= v[1]) {
+                String value = words.substring(v[0], end);
+                if (value.chars().anyMatch(Character::isLetter) || lastDigits(value) > GROUP_MOST) {
+                    return true;
+                }
+            }
+        }
+        int start = end;
+        while (start > 0 && end - start < CODE_MOST && ofCode(words.charAt(start - 1))) {
+            start--;
+        }
+        if (end - start >= CODE_MOST) {
+            return false;
+        }
+        String code = words.substring(start, end);
+        String letters = code.replaceAll("[^\\p{L}]", "").toUpperCase(Locale.ROOT);
+        return !letters.isEmpty() && !Money.knownCurrency(letters) && lastDigits(code) > GROUP_MOST;
+    }
+
+    /** How many digits a text ends in. */
+    private static int lastDigits(String text) {
+        int digits = 0;
+        while (digits < text.length() && Character.isDigit(text.charAt(text.length() - 1 - digits))) {
+            digits++;
+        }
+        return digits;
+    }
+
+    /** A character a written code has: a letter, a digit, or a mark that joins its parts ("PAY-90315", "#4471"). */
+    private static boolean ofCode(char c) {
+        return Character.isLetterOrDigit(c) || "-_#/:".indexOf(c) >= 0;
     }
 
     /** The currency an ISO code names, or null. */

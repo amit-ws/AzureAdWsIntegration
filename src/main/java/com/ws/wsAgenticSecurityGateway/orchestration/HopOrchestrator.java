@@ -1084,6 +1084,16 @@ public class HopOrchestrator {
             + "request doesn't allow, so this step was not run. Hand the work over without it, or within the amounts "
             + "the person named.";
 
+    /**
+     * What an agent is told when its look-up was left out instead of asked about, because the person's request already
+     * says everything its changes and sends need, or they already said what to add to it (build order step 115): to go
+     * on without it and say so, so an agent handed only a part of the work tells the one that has the whole request,
+     * and how to have the person asked when that request can't be done without it.
+     */
+    static final String LEFT_OUT_TEXT = "This look-up was left out: the person's request doesn't name what it reads. "
+            + "Go on without it, and say in your answer that it was left out. Only if the person's request can't be "
+            + "done without it, make this same call again: the person is then asked about it.";
+
     /** The agent's plain-words detail (for a step in Off, exactly as before). */
     static String approvalDetail(HoldOutcome held) {
         return held.detail() != null ? held.detail() : APPROVAL_REQUIRED_DETAIL;
@@ -1158,6 +1168,9 @@ public class HopOrchestrator {
                     default -> FALLBACK_STEP_TEXT;
                 };
             }
+            if (IntentRules.OFF_TASK.equals(id) && leftOut(hop)) {
+                return LEFT_OUT_TEXT;
+            }
             return rule.get().agentReason();
         }
         boolean byRule = ids.stream().anyMatch(id -> id != null && !id.isBlank());
@@ -1185,6 +1198,12 @@ public class HopOrchestrator {
         ReasonCode code = reasonCode(hop);
         return code == ReasonCode.REQUEST_NOT_READ || code == ReasonCode.NOT_SET_UP
                 || code == ReasonCode.NOTHING_TYPED || code == ReasonCode.TYPING_NOT_MARKED;
+    }
+
+    /** Whether the step is a look-up its request has no need of (build order step 115). */
+    private static boolean leftOut(Hop hop) {
+        ReasonCode code = reasonCode(hop);
+        return code != null && code.leftOut();
     }
 
     /** The code of the step's reason (build order step 52), or null: the code decides, never the words. */
