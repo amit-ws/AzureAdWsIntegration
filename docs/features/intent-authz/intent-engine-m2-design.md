@@ -649,7 +649,7 @@ Points 1-19 follow the critic's must_settle list in its own numbering. Further d
   - M2's stored declarations, definition_text and declared_text. The pin is computed over the declaration as read. When masking changed the stored text, the definition row gets the note "A credential in the declaration was removed before storing; the fingerprint covers the declaration as read.";
   - the egress classifier's input, live and on reprocess (Decision 12), with the marker as a SECRET finding (a known_credential recognizer in BuiltInRecognizers.secrets, :160-168). The detector is also listed in the built-in detector catalog, ClassifierRuleService.BUILTIN_DETECTORS (:183-201), as DetectorInfo("known_credential", "SECRET", "RESTRICTED", "Configured tool-server keys and passwords"), so the Rules page shows it and an admin can tune it like every other built-in detector (PostProcessorRuleService.effectiveDetectors :246-265, requireKnownDetector :347-353) (V14);
   - every log line: two Logback converters, registered in R/logback.xml, mask the message and the exception text. The log format is unchanged.
-- **Never applied to what agents and the console receive.** A tool's reply reaches the agent as the tool sent it, as today (risk 15).
+- **Never applied to what agents and the console receive.** A tool's reply reaches the agent as the tool sent it, as today (risk 15). *Changed on 2026-12-27:* the credentials the gateway sends a tool server or an agent with a call are taken out of what that server or agent answers, errors included, where the answer arrives. So the agent, the console and the assistant's AI model no longer receive them; everything else in a reply still reaches the agent as it was sent.
 - **Older copies** are the owner's decision (open item 1, section 12).
 - **Basis.**
   - OWASP Logging Cheat Sheet: exclude secrets from logs. OWASP Secrets Management Cheat Sheet: keep secrets out of records.
@@ -1595,7 +1595,7 @@ NEW-3 moved the agents repository's commit ahead of the results stage. Stage 5 i
     - copies stored before Stage 2 (open item 1, section 12);
     - a value shorter than 8 characters isn't masked;
     - a credential the gateway doesn't hold (an agent's own) isn't known;
-    - what agents receive isn't masked: a reply that repeats the gateway's key reaches the agent, as today. Named; a separate change (section 10). The sample agents no longer write result text to their logs (Stage 5, V10); their REPLY lines (AG/agent_server.py:50, and the billing and refund agents) still log the model's own reply, which could repeat a value from a result. Named; outside M2 (section 10).
+    - what agents receive isn't masked: a reply that repeats the gateway's key reaches the agent, as today. Named; a separate change (section 10), built on 2026-12-27. The sample agents no longer write result text to their logs (Stage 5, V10); their REPLY lines (AG/agent_server.py:50, and the billing and refund agents) still log the model's own reply, which could repeat a value from a result. Named; outside M2 (section 10).
 16. **Several gateway instances on one database** (not today). Native upserts keep rows consistent; duplicate events are possible until M18, and the in-memory guard covers one instance.
 17. **Size of the milestone.** 8 one-repository commits, each with its own tests and live check.
 18. **Upgrading the agents' A2A library re-pins every card (O4).** The CARD pin covers every top-level member except signatures, skills and version, so moving the sample agents from a2a-sdk 0.3.26 to 1.x (1.1.2 already sits in their .venv) changes protocolVersion, the transport members (preferredTransport, supportedInterfaces), capabilities and url forms: all 4 CARD rows CHANGED, and the SKILL rows too if the modes' or security's shape moves. Contained (V25): requirements-lock.txt pins a2a-sdk 0.3.26 (the image installs from it, Dockerfile:13-14; the local agents run from .venv03, start-agents.sh:22), while requirements.txt's bound (>=0.3,<0.4) alone would still allow a 0.3.x bump. Any a2a-sdk change, 0.3.x included, is made on purpose, with OfflinePins run over the new cards first to list each change. From M4 each changed card returns to review (plan :407), and from M5 its skills are treated as unknown until approved; the review then shows honest CHANGED events with their member names.
@@ -1631,7 +1631,7 @@ NEW-3 moved the agents repository's commit ahead of the results stage. Stage 5 i
   - raising the upstream protocol version.
 - **Folded into M2 (Decision 37, Stage 2):** masking configured credentials in every record and log line written from then on. The first draft left this to a separate fix.
 - **Outside M2, named in risks:**
-  - removing the gateway's own credentials from what agents receive (risk 15): a product change, since it changes what agents get;
+  - removing the gateway's own credentials from what agents receive (risk 15): a product change, since it changes what agents get (built on 2026-12-27);
   - the sample agents' REPLY log lines, which log the model's own reply (risk 15); their tool-result lines are changed in Stage 5 (V10);
   - a size limit on the whole import body (risk 22);
   - checking binary content in MCP results (risk 20).
