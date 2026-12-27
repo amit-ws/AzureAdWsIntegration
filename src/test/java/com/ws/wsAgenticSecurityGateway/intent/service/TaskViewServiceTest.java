@@ -654,6 +654,8 @@ class TaskViewServiceTest {
     class Approvals {
 
         private final List<StoredHold> newestFirst = new ArrayList<>();
+        /** The effect the next hold's record has. */
+        private String effect = "WRITE";
 
         private StoredHold hold(HoldKind kind, HoldCard card, HoldStatus status, boolean carriesCall,
                                 String ownerSub, String tenant, UUID forTask, long exp) {
@@ -663,7 +665,7 @@ class TaskViewServiceTest {
                     new HoldEnvelope.Capability("TOOL", "broker_place_order", "broker", "place_order", "MCP"),
                     new HoldEnvelope.Actor("k", null, "session", false),
                     carriesCall ? new HoldEnvelope.Call("mac", "argsMac", "pdpMac") : null,
-                    new HoldEnvelope.Flags(false, null, false, false, false, "WRITE"), null, null, "corr", "trace",
+                    new HoldEnvelope.Flags(false, null, false, false, false, effect), null, null, "corr", "trace",
                     null, IAT, exp);
             StoredHold h = new StoredHold(id, kind, card, status, forTask, "mac", "broker_place_order", tenant,
                     Instant.ofEpochSecond(exp), env);
@@ -779,14 +781,14 @@ class TaskViewServiceTest {
         }
 
         @Test
-        @DisplayName("oldest first, each with 9 keys, the short reference and the tool, never its arguments")
+        @DisplayName("oldest first, each with the same keys, the short reference and the tool, never its arguments")
         void shapeAndOrder() {
             StoredHold first = hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.PENDING);
             StoredHold second = hold(HoldKind.BUDGET, HoldCard.BUDGET, HoldStatus.PENDING);
             List<Map<String, Object>> a = approvals(DURING);
             assertThat(a).extracting(m -> m.get("id")).containsExactly(first.id().toString(), second.id().toString());
-            assertThat(a.get(0).keySet()).containsExactly("id", "ref", "kind", "title", "step", "status", "message",
-                    "label", "meaning", "ruleKind", "carriesCall", "expiresAt", "tool");
+            assertThat(a.get(0).keySet()).containsExactly("id", "ref", "kind", "title", "step", "effect", "status",
+                    "message", "label", "meaning", "ruleKind", "carriesCall", "expiresAt", "tool");
             assertThat(a.get(0).get("step")).as("build order step 88: what kind of step waits").isEqualTo("tool");
             // Build order step 53: the label and meaning every screen shows, in the request's door's words.
             assertThat(a.get(0).get("label")).isEqualTo("Waiting for you");
@@ -801,6 +803,21 @@ class TaskViewServiceTest {
             assertThat(a.get(0).get("tool")).isEqualTo(Map.of("service", "broker", "action", "place_order"));
             assertThat(a.get(1).get("kind")).isEqualTo("continue");
             assertThat(a.get(1).get("carriesCall")).isEqualTo(false);
+        }
+
+        @Test
+        @DisplayName("each says whether its step looks something up, changes it or sends it, as its record has it, so "
+                + "the app can tell a look-up that ran from an action that did")
+        void effects() {
+            for (String recorded : new String[]{"READ", "WRITE", "SEND", null, "something else"}) {
+                effect = recorded;
+                hold(HoldKind.CALL, "READ".equals(recorded) ? HoldCard.ANSWER_HELD : HoldCard.CHANGE_NOT_CONFIRMED,
+                        HoldStatus.DONE);
+            }
+            assertThat(approvals(DURING)).extracting(m -> m.get("effect"))
+                    .containsExactly("READ", "WRITE", "SEND", null, null);
+            assertThat(approvals(DURING)).extracting(m -> m.get("answerHeld"))
+                    .containsExactly(true, null, null, null, null);
         }
 
         @Test

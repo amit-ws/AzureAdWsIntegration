@@ -693,6 +693,7 @@ public class TaskViewService {
                 if (ApprovalService.answerHeld(o.hold())) {
                     a.put("answerHeld", true); // build order step 98: a read's answer waiting to be released
                 }
+                a.put("effect", ApprovalService.effect(o.env())); // READ, WRITE or SEND, as on its card
                 a.put("status", ApprovalService.statusWord(o.hold(), now));
                 a.put("message", ApprovalService.statusMessage(o, now, w));
                 // Build order step 53: the label and its meaning every screen shows, and who asked.
