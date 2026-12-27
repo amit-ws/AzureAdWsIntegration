@@ -29,6 +29,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -216,7 +217,7 @@ public class TaskViewService {
         body.put("stepsDropped", state.map(TaskState::stepRowsDropped).orElse(0));
         List<Map<String, Object>> approvals = approvals(p, t, now);
         Map<String, Object> values = values(p, t);
-        Map<String, Object> finish = finish(t, status, now, releasedOnly(approvals),
+        Map<String, Object> finish = finish(t, status, now, approvals, log,
                 values.get("added") instanceof List<?> added && !added.isEmpty());
         String next = nextStep(status, cause, approvals, Boolean.TRUE.equals(finish.get("available")));
         task.put("nextStep", NEXT_FINISH.equals(next) && Boolean.TRUE.equals(finish.get("plan")) ? NEXT_GO_ON : next);
@@ -310,14 +311,19 @@ public class TaskViewService {
 
     /**
      * Build order step 71: whether the person can finish the answer now ("Finish the answer"): a result of an action
-     * they approved is kept for the request and hasn't been used yet, and the request wasn't stopped. {@code until}
-     * is when that time ends. Also while the person confirmed the request's plan and no step went on with it yet (build
-     * order step 114, {@code plan}): the same turn then goes on with the plan. And, while the request may still run,
-     * once they added a value to it that no turn has gone on with yet (build order step 115, {@code added}).
+     * they approved is kept for the request, hasn't been used yet and no turn finished the answer since it ran, and the
+     * request wasn't stopped. {@code until} is when that time ends. Also while the person confirmed the request's plan
+     * and no step went on with it yet (build order step 114, {@code plan}): the same turn then goes on with the plan.
+     * And, while the request may still run, once they added a value to it that no turn has gone on with yet (build
+     * order step 115, {@code added}).
      *
-     * @param anyAdded whether the person added any value to the request: without one the last is never looked up
+     * @param approvals the request's cards, as the box lists them
+     * @param stepLog   the request's steps
+     * @param anyAdded  whether the person added any value to the request: without one the last is never looked up
      */
-    private Map<String, Object> finish(StoredTask t, String status, Instant now, boolean released, boolean anyAdded) {
+    private Map<String, Object> finish(StoredTask t, String status, Instant now, List<Map<String, Object>> approvals,
+                                       List<TaskStep> stepLog, boolean anyAdded) {
+        boolean released = releasedOnly(approvals);
         Map<String, Object> out = new LinkedHashMap<>();
         Optional<RequestResultStore.Window> w = Optional.empty();
         RequestResultStore r = results;
@@ -329,7 +335,8 @@ public class TaskViewService {
                 log.warn("Task view: couldn't read the request's kept results ({})", e.getClass().getSimpleName());
             }
         }
-        boolean available = w.isPresent() && w.get().served() < w.get().kept();
+        boolean available = w.isPresent() && w.get().served() < w.get().kept()
+                && !finishedSince(t, w.get(), approvals, stepLog);
         boolean goOn = !available && "active".equals(status) && t.plan().confirmed() && !t.plan().going();
         GoOnWithAdded g = goOnWithAdded;
         boolean added = !available && !goOn && anyAdded && g != null && "active".equals(status) && g.ready(t, null, now);
@@ -343,6 +350,35 @@ public class TaskViewService {
         // Build order step 98: what the person approved was only to release an answer: nothing ran for it.
         out.put("released", available && released ? Boolean.TRUE : null);
         return out;
+    }
+
+    /**
+     * Whether a turn already finished the answer after every action whose result is kept unused: it started after they
+     * ran, and what it handed on was answered. An app may tell its agents what already ran instead of having them ask
+     * for it again, so an action's result can stay unused in a finished answer. Not when that turn's own step failed or
+     * is still waiting, so the answer can be finished again, nor for an answer the person released, which only counts
+     * once it is used. Never throws: unread is no.
+     */
+    private boolean finishedSince(StoredTask t, RequestResultStore.Window w, List<Map<String, Object>> approvals,
+                                  List<TaskStep> stepLog) {
+        RunStore r = runs;
+        List<Object> released = approvals.stream().filter(a -> Boolean.TRUE.equals(a.get("answerHeld")))
+                .map(a -> a.get("id")).toList();
+        if (r == null || w.unused().isEmpty()
+                || w.unused().keySet().stream().anyMatch(id -> released.contains(id.toString()))) {
+            return false;
+        }
+        try {
+            Instant started = r.lastGoneOnWith(t.envelope().tenant(), t.id(), null)
+                    .map(at -> at.toInstant(ZoneOffset.UTC)).orElse(null);
+            return started != null && started.isAfter(Collections.max(w.unused().values()))
+                    && stepLog.stream().anyMatch(s -> s.fromYou() && s.status() == TaskStep.Status.DONE
+                            && s.lastAt() != null && !s.lastAt().isBefore(started));
+        } catch (RuntimeException e) {
+            log.warn("Task view: couldn't tell whether the request's answer was already finished ({})",
+                    e.getClass().getSimpleName());
+            return false;
+        }
     }
 
     /**

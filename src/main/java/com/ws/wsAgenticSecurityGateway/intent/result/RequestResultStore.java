@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -65,8 +66,15 @@ public class RequestResultStore {
         this.properties = properties;
     }
 
-    /** What a finished request's kept results allow (for the person's box): until when it may be finished. */
-    public record Window(Instant until, int kept, int served) {
+    /**
+     * What a finished request's kept results allow (for the person's box): until when it may be finished.
+     *
+     * @param unused the ones that weren't handed over yet: when each was kept, by its hold
+     */
+    public record Window(Instant until, int kept, int served, Map<UUID, Instant> unused) {
+        public Window {
+            unused = unused == null ? Map.of() : Map.copyOf(unused);
+        }
     }
 
     /** A kept result handed over: its hold, how the call ended and the tool's answer. */
@@ -178,7 +186,8 @@ public class RequestResultStore {
 
     /**
      * Until when the request may be finished: the latest keep time among its kept results that verify and are still
-     * kept at {@code now}, with how many it has and how many were handed over. Empty when there is none.
+     * kept at {@code now}, with how many it has, how many were handed over and when each of the others was kept.
+     * Empty when there is none.
      */
     @Transactional(readOnly = true, timeout = 2)
     public Optional<Window> window(UUID taskId, String tenant, Instant now) {
@@ -188,6 +197,7 @@ public class RequestResultStore {
         Instant until = null;
         int kept = 0;
         int served = 0;
+        Map<UUID, Instant> unused = new HashMap<>();
         for (IntentRequestResultEntity row : repository.findByTaskIdAndWsTenantName(taskId, tenant)) {
             if (HELD.equals(row.getOutcome()) || !verifies(row)) {
                 continue; // build order step 98: a held answer isn't the request's to finish with yet
@@ -199,12 +209,14 @@ public class RequestResultStore {
             kept++;
             if (row.getServedAt() != null) {
                 served++;
+            } else {
+                unused.put(row.getId(), instant(row.getStoredAt()));
             }
             if (until == null || keepUntil.isAfter(until)) {
                 until = keepUntil;
             }
         }
-        return until == null ? Optional.empty() : Optional.of(new Window(until, kept, served));
+        return until == null ? Optional.empty() : Optional.of(new Window(until, kept, served, unused));
     }
 
     /**

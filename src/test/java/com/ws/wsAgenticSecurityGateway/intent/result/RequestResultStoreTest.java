@@ -151,6 +151,7 @@ class RequestResultStoreTest {
         assertThat(window.get().until()).isEqualTo(EXP.plus(Duration.ofMinutes(2)));
         assertThat(window.get().kept()).isEqualTo(1);
         assertThat(window.get().served()).isZero();
+        assertThat(window.get().unused()).as("when it was kept").isEqualTo(Map.of(hold, RAN));
 
         Optional<RequestResultStore.Served> served = store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(60));
         assertThat(served).isPresent();
@@ -164,6 +165,7 @@ class RequestResultStoreTest {
 
         assertThat(store.serveOnce(hold, task, TENANT, run, RAN.plusSeconds(61))).as("only once").isEmpty();
         assertThat(store.window(task, TENANT, RAN.plusSeconds(62)).get().served()).isEqualTo(1);
+        assertThat(store.window(task, TENANT, RAN.plusSeconds(62)).get().unused()).as("used").isEmpty();
     }
 
     @Test

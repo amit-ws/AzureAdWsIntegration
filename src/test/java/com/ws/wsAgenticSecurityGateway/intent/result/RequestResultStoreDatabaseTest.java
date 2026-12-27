@@ -69,6 +69,7 @@ class RequestResultStoreDatabaseTest {
         Optional<RequestResultStore.Window> window = store.window(task, tenant, at);
         assertThat(window).isPresent();
         assertThat(window.get().until()).isEqualTo(cardEnds.plus(Duration.ofMinutes(2)));
+        assertThat(window.get().unused()).as("when it was kept").isEqualTo(Map.of(hold, at));
 
         ExecutorService pool = Executors.newFixedThreadPool(8);
         CountDownLatch go = new CountDownLatch(1);
@@ -95,6 +96,7 @@ class RequestResultStoreDatabaseTest {
         }
         assertThat(served.get()).isEqualTo(1);
         assertThat(store.window(task, tenant, at.plusSeconds(6)).orElseThrow().served()).isEqualTo(1);
+        assertThat(store.window(task, tenant, at.plusSeconds(6)).orElseThrow().unused()).as("used").isEmpty();
         assertThat(jdbc.queryForObject("select served_run_id is not null from ws_agentic_security"
                 + ".intent_request_result where id = ?", Boolean.class, hold)).isTrue();
     }

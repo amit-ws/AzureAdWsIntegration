@@ -2308,7 +2308,7 @@ class IntentFactsServiceTest {
                 org.mockito.Mockito.mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
         when(r.window(eq(taskId), eq(TENANT), any())).thenReturn(until == null ? java.util.Optional.empty()
                 : java.util.Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
-                until, 1, 0)));
+                until, 1, 0, java.util.Map.of())));
         service.setResultStore(r);
         return r;
     }

@@ -570,7 +570,7 @@ class TaskViewServiceTest {
                     mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
             when(results.window(any(), any(), any())).thenReturn(Optional.of(
                     new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
-                            Instant.ofEpochSecond(EXP + 60), 1, 0)));
+                            Instant.ofEpochSecond(EXP + 60), 1, 0, Map.of())));
             view.setResultStore(results);
             assertThat(map(reply(DURING).body().get("finish"))).as("the action that ran comes first")
                     .containsEntry("note", TaskViewService.FINISH_NOTE).containsEntry("added", null);
@@ -695,7 +695,7 @@ class TaskViewServiceTest {
                     mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
             when(results.window(any(), any(), any())).thenReturn(Optional.of(
                     new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
-                            Instant.ofEpochSecond(IAT + 900), 1, 0)));
+                            Instant.ofEpochSecond(IAT + 900), 1, 0, Map.of())));
             view.setResultStore(results);
             hold(HoldKind.CALL, HoldCard.ANSWER_HELD, HoldStatus.DONE);
             ApprovalService.Reply r = reply(DURING);
@@ -705,6 +705,77 @@ class TaskViewServiceTest {
             hold(HoldKind.CALL, HoldCard.CHANGE_NOT_CONFIRMED, HoldStatus.DONE);
             assertThat(map(reply(DURING).body().get("finish"))).containsEntry("note", TaskViewService.FINISH_NOTE)
                     .containsEntry("released", null);
+        }
+
+        @Test
+        @DisplayName("an answer already finished since the approved action ran isn't offered again, though its result "
+                + "was never used; it is while that turn failed or hasn't answered, once another action ran, and while "
+                + "an answer the person released is unused")
+        void finishedSinceItRan() {
+            com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results =
+                    mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
+            RunStore runs = mock(RunStore.class);
+            view.setResultStore(results);
+            view.setRunStore(runs);
+            UUID refund = UUID.randomUUID();
+            given(research("TSLA").build());
+            TaskState s = known();
+            kept(results, Map.of(refund, Instant.ofEpochSecond(IAT + 30)));
+            ownStep(s, IAT + 5, true, TaskStep.Status.DONE); // the message's first turn
+            assertThat(offered()).as("no turn finished it yet").isTrue();
+
+            when(runs.lastGoneOnWith(TENANT, taskId, null)).thenReturn(Optional.of(at(IAT + 40)));
+            assertThat(offered()).as("its turn hasn't answered yet").isTrue();
+            ownStep(s, IAT + 41, false, TaskStep.Status.DONE);
+            ownStep(s, IAT + 41, true, TaskStep.Status.FAILED);
+            ownStep(s, IAT + 41, true, TaskStep.Status.WAITING);
+            assertThat(offered()).as("its own step failed, so they can try again").isTrue();
+            ownStep(s, IAT + 42, true, TaskStep.Status.DONE); // the same step as the first turn's: one row, seen again
+            ApprovalService.Reply r = reply(Instant.ofEpochSecond(IAT + 60));
+            assertThat(map(r.body().get("finish"))).containsEntry("available", false).containsEntry("until", null)
+                    .containsEntry("note", null);
+            assertThat(map(r.body().get("task"))).containsEntry("status", "active").containsEntry("nextStep", null);
+
+            kept(results, Map.of(refund, Instant.ofEpochSecond(IAT + 30), UUID.randomUUID(),
+                    Instant.ofEpochSecond(IAT + 50)));
+            assertThat(offered()).as("another action ran since").isTrue();
+            kept(results, Map.of(refund, Instant.ofEpochSecond(IAT + 40)));
+            assertThat(offered()).as("the same second: which came first isn't known").isTrue();
+
+            UUID released = hold(HoldKind.CALL, HoldCard.ANSWER_HELD, HoldStatus.DONE).id();
+            kept(results, Map.of(refund, Instant.ofEpochSecond(IAT + 30)));
+            assertThat(offered()).as("the released answer was used").isFalse();
+            kept(results, Map.of(refund, Instant.ofEpochSecond(IAT + 30), released, Instant.ofEpochSecond(IAT + 31)));
+            assertThat(offered()).as("the released answer wasn't").isTrue();
+
+            kept(results, Map.of(refund, Instant.ofEpochSecond(IAT + 30)));
+            when(runs.lastGoneOnWith(TENANT, taskId, null)).thenThrow(new IllegalStateException("db down"));
+            assertThat(offered()).as("unread").isTrue();
+            view.setRunStore(null);
+            assertThat(offered()).as("no runs kept").isTrue();
+        }
+
+        private boolean offered() {
+            return Boolean.TRUE.equals(map(reply(Instant.ofEpochSecond(IAT + 60)).body().get("finish"))
+                    .get("available"));
+        }
+
+        /** These results are kept for the request, none of them used. */
+        private void kept(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore results,
+                          Map<UUID, Instant> unused) {
+            when(results.window(any(), any(), any())).thenReturn(Optional.of(
+                    new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
+                            Instant.ofEpochSecond(EXP + 60), unused.size(), 0, unused)));
+        }
+
+        /** One hand-over to the same agent: the message's own ({@code own}) or an agent's. */
+        private void ownStep(TaskState s, long at, boolean own, TaskStep.Status status) {
+            s.recordStep(TaskStep.of(Instant.ofEpochSecond(at), "agent", "support-desk", "help", own, status, null,
+                    null));
+        }
+
+        private java.time.LocalDateTime at(long epochSecond) {
+            return java.time.LocalDateTime.ofEpochSecond(epochSecond, 0, java.time.ZoneOffset.UTC);
         }
 
         @Test
@@ -1091,7 +1162,7 @@ class TaskViewServiceTest {
         Instant until = Instant.ofEpochSecond(EXP + 420);
         when(results.window(org.mockito.ArgumentMatchers.eq(taskId), org.mockito.ArgumentMatchers.eq(TENANT), any()))
                 .thenReturn(Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
-                        until, 1, 0)));
+                        until, 1, 0, Map.of())));
         given(research("TSLA").build());
         Map<String, Object> noStore = map(reply(Instant.ofEpochSecond(EXP + 120)).body().get("finish"));
         assertThat(noStore).containsEntry("available", false).containsEntry("until", null).containsEntry("note", null);
@@ -1105,7 +1176,8 @@ class TaskViewServiceTest {
                 .containsEntry("nextStep", "finish-answer");
 
         when(results.window(any(), any(), any())).thenReturn(Optional.of(
-                new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(until, 1, 1)));
+                new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(until, 1, 1,
+                        Map.of())));
         assertThat(map(reply(Instant.ofEpochSecond(EXP + 130)).body().get("finish"))).as("already used")
                 .containsEntry("available", false);
 

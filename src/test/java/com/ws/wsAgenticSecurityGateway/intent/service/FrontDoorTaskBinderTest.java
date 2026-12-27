@@ -204,7 +204,7 @@ class FrontDoorTaskBinderTest {
                 mock(com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.class);
         when(results.window(eq(ref.id()), eq("amitdev.local"), any())).thenReturn(kept == 0 ? Optional.empty()
                 : Optional.of(new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(
-                java.time.Instant.now().plusSeconds(120), kept, served)));
+                java.time.Instant.now().plusSeconds(120), kept, served, Map.of())));
         UUID originalRun = UUID.randomUUID();
         when(runs.runIdForTask("amitdev.local", ref.id())).thenReturn(originalRun);
         when(runs.linkFinish(any(), eq(ref.id()), eq(originalRun), any())).thenReturn(RunService.TaskLink.LINKED);

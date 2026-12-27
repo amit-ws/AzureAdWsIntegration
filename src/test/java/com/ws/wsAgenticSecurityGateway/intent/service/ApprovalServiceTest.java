@@ -1881,7 +1881,8 @@ class ApprovalServiceTest {
         service.setResultStore(results);
         Instant until = Instant.now().plusSeconds(90);
         when(results.window(eq(taskId), eq(TENANT), any())).thenReturn(Optional.of(
-                new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(until, 1, 1)));
+                new com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Window(until, 1, 1,
+                        Map.of())));
         StoredTask task = new StoredTask(taskId, envelope, "ACTIVE", "trace");
         when(tasks.check(eq(taskId), eq(S256), eq(SUB), eq(IDP), eq(TENANT), any(), eq(false), eq(until)))
                 .thenReturn(new TaskCheck(TaskCheck.Result.VALID, task));
