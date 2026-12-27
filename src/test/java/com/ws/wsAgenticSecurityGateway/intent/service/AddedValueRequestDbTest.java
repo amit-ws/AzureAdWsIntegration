@@ -46,10 +46,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 /**
- * Build order step 69 against a real database, inside one web request as the gateway serves it: the request keeps every
+ * Build order step 69 against a real database, inside one web request that keeps its database session: it keeps every
  * row it has read until it ends (Spring's open-in-view), while a hold's answer and its run are written straight to the
  * table. A value the person adds must read back as added in that same request, or the step waiting on it never runs;
- * and each later change (running, done) must read back as it now is.
+ * and each later change (running, done) must read back as it now is. The gateway's own requests don't keep a session
+ * any more (DatabaseSessionConfig), but a transaction keeps its rows the same way.
  */
 @ThrowawayDatabaseTest
 class AddedValueRequestDbTest {

@@ -139,9 +139,10 @@ public class HoldStore implements PlanStates {
     }
 
     /**
-     * Where a web request keeps the rows it has read until it ends (open-in-view), so a status change can drop that
-     * request's copy of the row it changed. Always there in the gateway, whose hold records are kept through it; not
-     * set in unit tests or in a context started without a database (the wiring tests), where no copies are kept.
+     * Where a transaction (or a request set to keep its database session) keeps the rows it has read until it ends, so
+     * a status change can drop its copy of the row it changed. Always there in the gateway, whose hold records are kept
+     * through it; not set in unit tests or in a context started without a database (the wiring tests), where no copies
+     * are kept.
      */
     @Autowired(required = false)
     public void setEntityManagers(EntityManagerFactory entityManagers) {
@@ -1052,11 +1053,11 @@ public class HoldStore implements PlanStates {
     // ── Helpers ──────────────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * Each status change above is written straight to the table, but a web request keeps every row it has read until
-     * it ends (open-in-view), so its next read would get the old copy: a value just added would still read as waiting,
-     * and the step waiting on it would never run. So after each change, that request's copy of the changed row is
-     * dropped and the next read gets the row as it now is. Only that row: nothing else the request has read is
-     * touched. With no request or transaction in progress there is no kept copy. Never fails the change.
+     * Each status change above is written straight to the table, but a transaction (and a request set to keep its
+     * database session) keeps every row it has read until it ends, so its next read would get the old copy: a value
+     * just added would still read as waiting, and the step waiting on it would never run. So after each change, the kept
+     * copy of the changed row is dropped and the next read gets the row as it now is. Only that row: nothing else that
+     * was read is touched. With nothing kept, there's no copy to drop. Never fails the change.
      */
     private void forget(UUID id) {
         EntityManager kept = keptRows();
