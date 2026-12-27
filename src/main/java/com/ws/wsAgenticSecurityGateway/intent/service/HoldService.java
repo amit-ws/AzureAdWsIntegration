@@ -691,13 +691,9 @@ public class HoldService {
                     return Optional.of(recorded(q, askForPlan(q, r, ref, f, Instant.now())));
                 }
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
-                if (existing.isEmpty()) {
-                    existing = ranInOtherWords(q, ref, r.envelope()); // build order step 106
-                }
-                if (existing.isEmpty()) {
-                    return Optional.empty();
-                }
-                return Optional.of(recorded(q, byStatus(q, existing.get(), Instant.now())));
+                Instant now = Instant.now();
+                return (existing.isPresent() ? Optional.of(byStatus(q, existing.get(), now))
+                        : inOtherWords(q, ref, r.envelope(), now)).map(o -> recorded(q, o)); // build order step 106
             } finally {
                 lock.unlock();
             }
@@ -820,11 +816,10 @@ public class HoldService {
             }
             if (call) {
                 Optional<StoredHold> existing = store.findForCall(ref.id(), callMac);
-                if (existing.isEmpty()) {
-                    existing = ranInOtherWords(q, ref, r.envelope()); // build order step 106
-                }
-                if (existing.isPresent()) {
-                    return byStatus(q, existing.get(), now);
+                Optional<HoldOutcome> answered = existing.isPresent() ? Optional.of(byStatus(q, existing.get(), now))
+                        : inOtherWords(q, ref, r.envelope(), now); // build order step 106
+                if (answered.isPresent()) {
+                    return answered.get();
                 }
             }
             if (onlyAdd) {
@@ -1200,13 +1195,17 @@ public class HoldService {
     }
 
     /**
-     * Build order step 106: in a turn that finishes the request, the card of a reviewed change or send that already ran
-     * and that this call asks for again in other words (a reply the agent wrote again): the same person, the same tool,
-     * and the same values but for the message it carries ({@link IntentFactsService#rewordedIdentity}). The person
-     * approved what ran, once, so the call is that card's: its kept answer, once, to the agent that asked for it, else
-     * already handled; never a second card or a second run. Empty when there is none, or the call isn't such a step.
+     * Build order step 106: in a turn that finishes the request, what the request's cards say about a reviewed change
+     * or send that this call asks for again in other words (a reply the agent wrote again): the same person, the same
+     * tool, and the same values but for the message it carries ({@link IntentFactsService#rewordedIdentity}). One that
+     * ran is what the person approved, once, so the call is that card's: its kept answer, once, to the agent that asked
+     * for it, else already handled. One that still waits keeps its card, with the message the person sees on it, and
+     * one they said no to stays declined. Never a second card or a second run. When one ran and another waits (two
+     * replies on one ticket), the call is the first's while its answer is still to be handed over, then the waiting
+     * one's. Empty when there is none, when nobody answered it in time or it was withdrawn (it may be asked again), or
+     * when the call isn't such a step.
      */
-    private Optional<StoredHold> ranInOtherWords(HoldRequest q, TaskRef ref, TaskEnvelope env) {
+    private Optional<HoldOutcome> inOtherWords(HoldRequest q, TaskRef ref, TaskEnvelope env, Instant now) {
         Hop hop = q.hop();
         if (hop.capabilityType() != CapabilityType.TOOL || env == null || !ref.id().equals(hop.finishes())) {
             return Optional.empty();
@@ -1220,8 +1219,12 @@ public class HoldService {
         DoorKinds k = kindsOf(env);
         String email = env.owner() != null ? env.owner().email() : null;
         Map<String, Object> mine = IntentFactsService.rewordedIdentity(hop.arguments(), label, declared, email, k);
+        StoredHold ran = null;
+        StoredHold waiting = null;
+        StoredHold declined = null;
         for (StoredHold h : store.forTask(ref.id())) {
-            if (h.kind() != HoldKind.CALL || !RAN.contains(h.status())) {
+            if (h.kind() != HoldKind.CALL
+                    || !(RAN.contains(h.status()) || h.pendingAt(now) || h.status() == HoldStatus.REJECTED)) {
                 continue;
             }
             HoldCheck check = store.verify(h.id());
@@ -1231,11 +1234,24 @@ public class HoldService {
             }
             Map<String, Object> theirs = store.argsJson(check).map(HoldService::argsOf)
                     .map(a -> IntentFactsService.rewordedIdentity(a, label, declared, email, k)).orElse(null);
-            if (mine.equals(theirs)) {
-                return Optional.of(h);
+            if (!mine.equals(theirs)) {
+                continue;
+            }
+            if (RAN.contains(h.status())) {
+                ran = ran == null ? h : ran;
+            } else if (h.status() == HoldStatus.REJECTED) {
+                declined = declined == null ? h : declined;
+            } else {
+                waiting = waiting == null ? h : waiting;
             }
         }
-        return Optional.empty();
+        if (ran != null) {
+            HoldOutcome o = byStatus(q, ran, now);
+            if (waiting == null || o.result() == HoldOutcome.Result.SERVED) {
+                return Optional.of(o);
+            }
+        }
+        return Optional.ofNullable(waiting != null ? waiting : declined).map(h -> byStatus(q, h, now));
     }
 
     /** Build order step 106: a card whose call ran, or may have. */

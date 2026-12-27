@@ -698,6 +698,80 @@ class HoldServiceTest {
                 IntentFacts.CHANGE_IN_READ_ONLY).result()).as("not finishing").isEqualTo(HoldOutcome.Result.HELD);
     }
 
+    @Test
+    @DisplayName("finishing the answer, a reply that still waits keeps its card when the agent writes it again in "
+            + "other words, and one the person said no to stays declined, as a held or an allowed step; one nobody "
+            + "answered in time or that was withdrawn may be asked again")
+    void finishingRewordedReplyNotAskedTwice() {
+        HoldOutcome first = holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body",
+                "Hi Dana, we refunded the duplicate charge."), IntentFacts.CHANGE_IN_READ_ONLY);
+        int created = store.created.size();
+        java.util.function.Supplier<HoldOutcome> again = () -> service.hold(request(finishing(REPLY,
+                args("ticket_id", "T-10482", "audience", "REQUESTER", "body", "Hello Dana, your refund is coming.")),
+                facts(IntentFacts.CHANGE_IN_READ_ONLY)));
+        java.util.function.Supplier<Optional<HoldOutcome>> allowedAgain = () -> service.priorHold(allowed(
+                finishing(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body", "A third wording"))));
+
+        assertThat(again.get()).as("it still waits").satisfies(o -> {
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.SAME);
+            assertThat(o.holdId()).isEqualTo(first.holdId());
+            assertThat(o.detail()).contains("Held for the person's approval");
+        });
+        assertThat(allowedAgain.get()).map(HoldOutcome::result).contains(HoldOutcome.Result.SAME);
+        assertThat(service.hold(request(finishing(REPLY, args("ticket_id", "T-10483", "audience", "REQUESTER",
+                "body", "Hi")), facts(IntentFacts.CHANGE_IN_READ_ONLY))).result()).as("another ticket")
+                .isEqualTo(HoldOutcome.Result.HELD);
+
+        store.close(first.holdId(), HoldStatus.REJECTED, "declined by the person");
+        assertThat(again.get()).as("they said no").satisfies(o -> {
+            assertThat(o.result()).isEqualTo(HoldOutcome.Result.DECLINED);
+            assertThat(o.holdId()).isEqualTo(first.holdId());
+            assertThat(o.detail()).contains("The person declined this action");
+        });
+        assertThat(allowedAgain.get()).map(HoldOutcome::result).contains(HoldOutcome.Result.DECLINED);
+        assertThat(store.created).as("only the other ticket's card is new").hasSize(created + 1);
+
+        for (HoldStatus over : List.of(HoldStatus.EXPIRED, HoldStatus.CANCELLED)) {
+            store.set(first.holdId(), over, null);
+            assertThat(allowedAgain.get()).as(over + ": as if it was never asked").isEmpty();
+        }
+        store.set(first.holdId(), HoldStatus.PENDING, Instant.now().minusSeconds(1));
+        assertThat(again.get().result()).as("overdue, not yet swept").isEqualTo(HoldOutcome.Result.HELD);
+        assertThat(store.created).hasSize(created + 2);
+    }
+
+    @Test
+    @DisplayName("finishing the answer when one reply on a ticket ran and another on it still waits: a reworded call "
+            + "is the first's while its answer is still to be handed over, then the waiting one's")
+    void finishingRewordedReplyRanThenWaits() {
+        HoldOutcome sent = holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body",
+                "Hi Dana, we refunded the duplicate charge."), IntentFacts.CHANGE_IN_READ_ONLY);
+        store.set(sent.holdId(), HoldStatus.DONE, null);
+        HoldOutcome waits = holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body",
+                "Is there anything else we can do?"), IntentFacts.CHANGE_IN_READ_ONLY);
+        assertThat(waits.result()).isEqualTo(HoldOutcome.Result.HELD);
+        service.setResultStore(keptOnce(sent.holdId(),
+                new com.ws.wsAgenticSecurityGateway.intent.result.KeptAnswer(
+                        List.of(new io.modelcontextprotocol.spec.McpSchema.TextContent("Reply posted")), false, null)));
+        java.util.function.Supplier<HoldOutcome> again = () -> service.hold(request(finishing(REPLY,
+                args("ticket_id", "T-10482", "audience", "REQUESTER", "body", "Anything else, Dana?")),
+                facts(IntentFacts.CHANGE_IN_READ_ONLY)));
+        assertThat(again.get()).extracting(HoldOutcome::result, HoldOutcome::holdId)
+                .containsExactly(HoldOutcome.Result.SERVED, sent.holdId());
+        assertThat(again.get()).extracting(HoldOutcome::result, HoldOutcome::holdId)
+                .containsExactly(HoldOutcome.Result.SAME, waits.holdId());
+
+        store.close(waits.holdId(), HoldStatus.REJECTED, "declined by the person");
+        assertThat(again.get()).as("nothing waits any more: the one that ran is already handled")
+                .extracting(HoldOutcome::result, HoldOutcome::holdId)
+                .containsExactly(HoldOutcome.Result.ALREADY_HANDLED, sent.holdId());
+        HoldOutcome last = holdTool(REPLY, args("ticket_id", "T-10482", "audience", "REQUESTER", "body",
+                "We close this ticket on Friday."), IntentFacts.CHANGE_IN_READ_ONLY);
+        assertThat(again.get()).as("one that waits comes before one they said no to")
+                .extracting(HoldOutcome::result, HoldOutcome::holdId)
+                .containsExactly(HoldOutcome.Result.SAME, last.holdId());
+    }
+
     /** A kept-results store whose results, by hold, can each be handed over once. */
     private com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore keptEach(
             Map<UUID, com.ws.wsAgenticSecurityGateway.intent.result.RequestResultStore.Served> kept) {
