@@ -90,6 +90,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BinaryOperator;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -1187,8 +1188,8 @@ public class IntentFactsService {
                 ? offTask(effect, label, hop.arguments(), traces, named, spec, envelope, fallback, words, kinds, answers,
                 addLimit, replayChange ? card : null, bound, extra,
                 () -> extra.get() == LeaveOut.SAYS_ALL && !tiesAnswers(hop, envelope)) : OffTask.ON;
-        MessageScanner.Retypes own = replayChange && !off.off() ? messageScanner.retypes(hop.arguments(), kinds,
-                requestValues(spec, envelope, kinds)) : MessageScanner.Retypes.NONE;
+        MessageScanner.Retypes own = replayChange && !off.off() ? messageScanner.retypes(hop.arguments(),
+                reviewedAmounts(label), kinds, requestValues(spec, envelope, kinds)) : MessageScanner.Retypes.NONE;
         if (replayChange && !off.off() && !onCard(own, card)) {
             off = OffTask.off(words.reason(ReasonCode.NOT_ON_APPROVED_CARD));
         }
@@ -1222,7 +1223,8 @@ public class IntentFactsService {
         boolean outsideAsks = outsideRead && label != null && !broken && type == CapabilityType.TOOL
                 && (changes || sends) && !byCard && !off.off();
         MessageScanner.Retypes outside = outsideAsks ? messageScanner.retypes(outsideInputs(label, hop.arguments()),
-                kinds, outsideHave(spec, envelope, kinds, bound, named.keySet())) : MessageScanner.Retypes.NONE;
+                reviewedAmounts(label), kinds, outsideHave(spec, envelope, kinds, bound, named.keySet()))
+                : MessageScanner.Retypes.NONE;
         if (outsideAsks && kinds.of(DoorKinds.TARGET).isPresent()) {
             // Build order step 113: a value this message only points at is one outside content could have chosen between,
             // so it is confirmed too, also when it is of a kind no scan tells from ordinary words.
@@ -1232,7 +1234,7 @@ public class IntentFactsService {
                 }
             }
         }
-        if (outsideAsks && !outside.typable()) {
+        if (outsideAsks && (!outside.typable() || unsureAmount(label, outsideInputs(label, hop.arguments()), kinds))) {
             off = OffTask.off(words.reason(ReasonCode.OUTSIDE_CANT_RETYPE));
             outside = MessageScanner.Retypes.NONE; // a refused step asks for nothing to be typed
         }
@@ -1279,7 +1281,7 @@ public class IntentFactsService {
             if (byCard) {
                 // Build order step 89: an input no check reads, holding a value the person typed again on the card
                 // (an account a refund goes to, say), is the card's.
-                all.removeIf(input -> inputOnCard(hop.arguments(), input, card, kinds, false));
+                all.removeIf(input -> inputOnCard(label, hop.arguments(), input, card, kinds, false));
                 outsideScope = outsideScope.stream().filter(all::contains).toList();
             }
             if (effect == ToolEffect.WRITE && type == CapabilityType.TOOL) {
@@ -1420,23 +1422,26 @@ public class IntentFactsService {
 
     /**
      * Build order step 89: whether one input of a step holds one value the person typed again on the approved card,
-     * read as the card's message was read: an amount of money (with its currency, or a number under an input named for
-     * money, in the currency the inputs beside it name), an address, an account or a value of one of the door's own
-     * kinds. A number under any other input isn't an amount, so a count is never taken for an amount typed on the card.
+     * read as the card's message was read: an amount of money (with its currency, or a number under an input that is
+     * one by its name or its review, in the currency the inputs beside it name), an address, an account or a value of
+     * one of the door's own kinds. A number under any other input isn't an amount, so a count is never taken for an
+     * amount typed on the card. An input with anything beside that value isn't the card's.
      *
      * @param money only an amount of money counts, under an input named for money: an amount typed on the card never
      *              stands for a count (how many of something), whichever way it is written
      */
-    private boolean inputOnCard(Map<String, Object> args, String input, HoldService.ApprovedCard card, DoorKinds kinds,
-                                boolean money) {
+    private boolean inputOnCard(ToolLabel label, Map<String, Object> args, String input, HoldService.ApprovedCard card,
+                                DoorKinds kinds, boolean money) {
+        return oneOnCard(args, input, moneyRead(label, args, input, kinds), card, money);
+    }
+
+    private boolean oneOnCard(Map<String, Object> args, String input, MessageScanner.Retypes read,
+                              HoldService.ApprovedCard card, boolean money) {
         HoldService cards = holdService;
         Object value = args == null || input == null ? null : args.get(input);
         if (cards == null || card == null || value == null || value instanceof Map<?, ?>
-                || value instanceof Collection<?> || value instanceof Object[]) {
-            return false;
-        }
-        MessageScanner.Retypes read = messageScanner.inputRetypes(args, input, kinds);
-        if (!read.typable() || read.values().size() != 1) {
+                || value instanceof Collection<?> || value instanceof Object[]
+                || !read.typable() || read.values().size() != 1) {
             return false;
         }
         MessageScanner.Retype v = read.values().get(0);
@@ -1449,16 +1454,13 @@ public class IntentFactsService {
         return ValueShapes.hints(TextForms.normalise(input)).contains(ValueShapes.NameHint.MONEY);
     }
 
-    /** Build order step 89: whether any input of a step holds one value the person typed again on the approved card. */
+    /**
+     * Build order step 89: whether any input of a step shows one value the person typed again on the approved card, so
+     * the step is about the card. Whether each input is the card's is checked by itself ({@link #inputOnCard}).
+     */
     private boolean anyInputOnCard(Map<String, Object> args, HoldService.ApprovedCard card, DoorKinds kinds) {
-        if (args != null) {
-            for (String input : args.keySet()) {
-                if (inputOnCard(args, input, card, kinds, false)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return args != null && args.keySet().stream().anyMatch(input ->
+                oneOnCard(args, input, messageScanner.fieldValues(args, input, kinds), card, false));
     }
 
     /**
@@ -1500,7 +1502,7 @@ public class IntentFactsService {
             Optional<String> size = notOnePlainValue(args, label.quantityArg()) ? Optional.empty()
                     : label.quantity(args);
             boolean asked = want != null && size.isPresent() && kinds.same(DoorKinds.QUANTITY, size.get(), want);
-            if (!asked && !inputOnCard(args, label.quantityArg(), card, kinds, true)) {
+            if (!asked && !inputOnCard(label, args, label.quantityArg(), card, kinds, true)) {
                 return false;
             }
         }
@@ -1508,7 +1510,7 @@ public class IntentFactsService {
             return true;
         }
         for (String input : label.inputsWith(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.NEW_VALUE)) {
-            if (args.get(input) == null || inputOnCard(args, input, card, kinds, false)) {
+            if (args.get(input) == null || inputOnCard(label, args, input, card, kinds, false)) {
                 continue;
             }
             Optional<String> given = ToolLabel.plainValue(args, input);
@@ -1822,6 +1824,30 @@ public class IntentFactsService {
         return out;
     }
 
+    /** Build order step 101: the inputs a reviewed tool's label says are amounts of money, whatever their names. */
+    private static Collection<String> reviewedAmounts(ToolLabel label) {
+        return label.inputsWith(LabelRole.AMOUNT);
+    }
+
+    /**
+     * Build order step 101: whether an input shows an amount of money and isn't that amount alone ("USD 84 and the
+     * rest"), or is an amount by its review and holds none ("as much as possible"): it can't be typed again, whether or
+     * not the request allows the amount it shows.
+     */
+    private boolean unsureAmount(ToolLabel label, Map<String, Object> args, DoorKinds kinds) {
+        for (String input : moneyInputs(label, args)) {
+            Object value = args.get(input);
+            if (value == null || value instanceof String s && s.isBlank()) {
+                continue;
+            }
+            MessageScanner.Retypes read = moneyRead(label, args, input, kinds);
+            if (money(read).isEmpty() ? label.role(input) == LabelRole.AMOUNT : !read.typable()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * What the request holds, for the values typed again once it has read outside content: its values, and each asked
      * part's new values, group, date and recipients. A value named only in an earlier message isn't one of them, nor is
@@ -2041,10 +2067,10 @@ public class IntentFactsService {
                 null, state.outsideContentRead(),
                 leaveOut(state, tenant, envelope, spec, kinds, false, AddAnswers.NONE, Instant.now()));
         // Build order step 101: a test run is the request's first step, so nothing of its money is spent or waiting.
-        MoneyTotals.Ask ask = moneyAsk(hop, label.orElse(null), reading, kinds);
         Map<String, Long> moneyLimits = MoneyTotals.limits(spec.ceilings());
-        Reason moneyWhy = ask == null || moneyLimits.isEmpty() ? null
-                : moneyReason(MoneyTotals.fit(moneyLimits, ask, c -> 0L), words);
+        MoneyTotals.Ask ask = moneyLimits.isEmpty() ? null
+                : moneyAsk(hop, label.orElse(null), reading, kinds, moneyLimits);
+        Reason moneyWhy = ask == null ? null : moneyReason(MoneyTotals.fit(moneyLimits, ask, c -> 0L), words);
         return validFacts(hop, uuidOf(envelope.id()), spec, state, reading, 1, 1,
                 limits.allowance(namedCount(spec, kinds), 0), open, fallback, words, moneyWhy);
     }
@@ -3366,7 +3392,7 @@ public class IntentFactsService {
             return MoneyCheck.NONE;
         }
         Map<String, Long> limits = MoneyTotals.limits(spec.ceilings());
-        MoneyTotals.Ask ask = limits.isEmpty() ? null : moneyAsk(hop, label, s, kinds);
+        MoneyTotals.Ask ask = limits.isEmpty() ? null : moneyAsk(hop, label, s, kinds, limits);
         if (ask == null) {
             return MoneyCheck.NONE;
         }
@@ -3399,16 +3425,43 @@ public class IntentFactsService {
     private boolean amountCounted(ToolLabel label, Map<String, Object> args, String input, TaskSpec spec,
                                   DoorKinds kinds) {
         return moneyTotals != null && label.role(input) == LabelRole.AMOUNT && args != null && args.get(input) != null
-                && readAsMoney(args, input, MoneyTotals.limits(spec.ceilings()).keySet(), kinds);
+                && readAsMoney(label, args, input, MoneyTotals.limits(spec.ceilings()).keySet(), kinds);
     }
 
-    /** Build order step 101: whether an input's value reads as money, all of it in one of these currencies. */
-    private boolean readAsMoney(Map<String, Object> args, String input, Set<String> currencies, DoorKinds kinds) {
-        MessageScanner.Retypes read = messageScanner.inputRetypes(args, input, kinds);
-        List<MessageScanner.Retype> money = read.values().stream()
-                .filter(v -> v.kind().startsWith(MessageScanner.AMOUNT_KIND + ":")).toList();
-        return !read.unchecked() && !money.isEmpty() && money.stream()
-                .allMatch(v -> currencies.contains(v.kind().substring(MessageScanner.AMOUNT_KIND.length() + 1)));
+    /** Build order step 101: whether an input is one plain amount of money in one of these currencies. */
+    private boolean readAsMoney(ToolLabel label, Map<String, Object> args, String input, Set<String> currencies,
+                                DoorKinds kinds) {
+        MessageScanner.Retypes read = moneyRead(label, args, input, kinds);
+        List<MessageScanner.Retype> money = money(read);
+        return read.typable() && !money.isEmpty() && money.stream().allMatch(v -> currencies.contains(currency(v)));
+    }
+
+    /** Build order step 101: an input read for its amount of money, whatever its name when its review says it is so. */
+    private MessageScanner.Retypes moneyRead(ToolLabel label, Map<String, Object> args, String input,
+                                             DoorKinds kinds) {
+        return messageScanner.inputRetypes(args, input, kinds, label.role(input) == LabelRole.AMOUNT);
+    }
+
+    /** The amounts of money among values read from an input. */
+    private static List<MessageScanner.Retype> money(MessageScanner.Retypes read) {
+        return read.values().stream().filter(v -> v.kind().startsWith(MessageScanner.AMOUNT_KIND + ":")).toList();
+    }
+
+    /** Counts amounts of money read from an input by their currency; false when one isn't a whole number of units. */
+    private static boolean count(List<MessageScanner.Retype> money, Map<String, Long> byCurrency,
+                                 BinaryOperator<Long> how) {
+        try {
+            money.forEach(v -> byCurrency.merge(currency(v),
+                    Long.parseLong(v.key().substring(v.key().indexOf(':') + 1)), how));
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** The currency of an amount of money read from an input. */
+    private static String currency(MessageScanner.Retype amount) {
+        return amount.kind().substring(MessageScanner.AMOUNT_KIND.length() + 1);
     }
 
     /**
@@ -3434,7 +3487,8 @@ public class IntentFactsService {
             return false;
         }
         for (String amount : moneyInputs(label, args)) {
-            if (!amount.equals(input) && args.get(amount) != null && readAsMoney(args, amount, currencies, kinds)) {
+            if (!amount.equals(input) && args.get(amount) != null
+                    && readAsMoney(label, args, amount, currencies, kinds)) {
                 return true;
             }
         }
@@ -3467,9 +3521,12 @@ public class IntentFactsService {
      * Build order step 101: what a step moves in money, or null when it moves none: a reviewed change whose label
      * marks an input as an amount (or has an input named for money and given no other role), or a change through a
      * tool the door's config pack says moves money. Each amount it gives is read as its card would read it, in its
-     * currency; a value that can't be read as an amount of money, or a step that gives none, counts as the whole limit.
+     * currency. A step that gives none, only zero (which a tool may take for all of it), or one that isn't a plain
+     * amount ("9000 (was USD 84)", "USD 84 and the rest"), counts as the whole limit; when what it shows is already
+     * more than the request allows, it counts as that, so it is refused.
      */
-    private MoneyTotals.Ask moneyAsk(Hop hop, ToolLabel label, Reading s, DoorKinds kinds) {
+    private MoneyTotals.Ask moneyAsk(Hop hop, ToolLabel label, Reading s, DoorKinds kinds,
+                                     Map<String, Long> limits) {
         if (hop.capabilityType() != CapabilityType.TOOL || label == null || s.broken()
                 || s.effect() != ToolEffect.WRITE) {
             return null;
@@ -3480,26 +3537,32 @@ public class IntentFactsService {
             return null;
         }
         Map<String, Long> moved = new TreeMap<>();
+        Map<String, Long> largest = new TreeMap<>(); // the largest amount shown by inputs that aren't one plain amount
+        boolean unsure = false;
         for (String input : inputs) {
             if (args == null || args.get(input) == null) {
                 continue;
             }
-            MessageScanner.Retypes read = messageScanner.inputRetypes(args, input, kinds);
-            List<MessageScanner.Retype> money = read.values().stream()
-                    .filter(v -> v.kind().startsWith(MessageScanner.AMOUNT_KIND + ":")).toList();
-            if (read.unchecked() || money.isEmpty()) {
-                return MoneyTotals.Ask.whole();
+            MessageScanner.Retypes read = moneyRead(label, args, input, kinds);
+            List<MessageScanner.Retype> money = money(read);
+            unsure |= !read.typable() || money.isEmpty();
+            if (read.unkeyed()) {
+                count(money, largest, Math::max);
+                money = money(messageScanner.fieldValues(args, input, kinds)); // a number beside one isn't added to it
             }
-            for (MessageScanner.Retype v : money) {
-                try {
-                    moved.merge(v.kind().substring(MessageScanner.AMOUNT_KIND.length() + 1),
-                            Long.parseLong(v.key().substring(v.key().indexOf(':') + 1)), MoneyTotals::add);
-                } catch (RuntimeException e) {
-                    return MoneyTotals.Ask.whole(); // not a whole number of the currency's smallest unit
+            unsure |= !count(money, moved, MoneyTotals::add);
+        }
+        if (!unsure && moved.values().stream().anyMatch(minor -> minor > 0)) {
+            return MoneyTotals.Ask.of(moved);
+        }
+        for (Map<String, Long> shown : List.of(largest, moved)) {
+            for (Map.Entry<String, Long> e : shown.entrySet()) {
+                if (!limits.containsKey(e.getKey()) || e.getValue() > limits.get(e.getKey())) {
+                    return MoneyTotals.Ask.of(Map.of(e.getKey(), e.getValue()));
                 }
             }
         }
-        return moved.isEmpty() ? MoneyTotals.Ask.whole() : MoneyTotals.Ask.of(moved);
+        return MoneyTotals.Ask.whole();
     }
 
     /** Build order step 101: why a step may not go ahead for the money its request allows; null when it may. */
@@ -3623,7 +3686,7 @@ public class IntentFactsService {
                 continue;
             }
             for (Map<String, Object> record : t.records()) {
-                ReasonCode why = recordFits(record, args, moneyInputs, kinds);
+                ReasonCode why = recordFits(record, label, args, moneyInputs, kinds);
                 if (why != null) {
                     return words.reason(why, fills("target", t.shown()));
                 }
@@ -3633,12 +3696,12 @@ public class IntentFactsService {
     }
 
     /** Why the amounts a change moves don't agree with one record of a value it acts on; null when they do. */
-    private ReasonCode recordFits(Map<String, Object> record, Map<String, Object> args, List<String> moneyInputs,
-                                  DoorKinds kinds) {
+    private ReasonCode recordFits(Map<String, Object> record, ToolLabel label, Map<String, Object> args,
+                                  List<String> moneyInputs, DoorKinds kinds) {
         List<Amount> limits = new ArrayList<>();
         for (String field : record.keySet()) {
             if (moneyInput(field)) {
-                limits.addAll(amounts(messageScanner.inputRetypes(record, field, kinds)));
+                limits.addAll(amounts(messageScanner.fieldValues(record, field, kinds)));
             }
         }
         if (limits.isEmpty()) {
@@ -3648,8 +3711,9 @@ public class IntentFactsService {
             if (args.get(input) == null) {
                 continue;
             }
-            List<Amount> moved = amounts(messageScanner.inputRetypes(args, input, kinds));
-            if (moved.isEmpty()) {
+            MessageScanner.Retypes read = moneyRead(label, args, input, kinds);
+            List<Amount> moved = amounts(read);
+            if (moved.isEmpty() || read.unkeyed()) {
                 return ReasonCode.BOUND_AMOUNT_UNCHECKED;
             }
             for (Amount a : moved) {

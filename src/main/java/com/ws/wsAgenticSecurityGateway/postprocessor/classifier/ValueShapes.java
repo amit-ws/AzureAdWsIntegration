@@ -3,6 +3,7 @@ package com.ws.wsAgenticSecurityGateway.postprocessor.classifier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -153,8 +154,12 @@ public final class ValueShapes {
     private static final Set<String> PHONE_NAMES =
             Set.of("phone", "mobile", "cell", "tel", "telephone", "fax", "sms", "whatsapp", "msisdn");
     // "price" is the one word here the engine's neutrality check counts; it has its own reviewed allow row (M1).
-    private static final Set<String> MONEY_NAMES = Set.of("amount", "total", "fee", "cost", "charge", "refund",
-            "payment", "pay", "payout", "price", "balance", "credit", "debit", "salary", "wage", "cent");
+    /** Words for money that name an amount itself... */
+    private static final Set<String> AMOUNT_NAMES = Set.of("amount", "total", "fee", "cost", "price", "balance",
+            "salary", "wage", "cent");
+    /** ...and those that may also name what an amount is for. */
+    private static final Set<String> PAID_NAMES = Set.of("charge", "refund", "payment", "pay", "payout", "credit",
+            "debit");
     private static final Set<String> DESTINATION_NAMES = Set.of("recipient", "destination", "webhook", "callback",
             "endpoint", "host", "hostname", "domain", "url", "uri", "email", "phone", "account", "acct", "routing",
             "iban", "swift", "bic", "wallet", "payee", "beneficiary", "address");
@@ -254,7 +259,7 @@ public final class ValueShapes {
             if (anyMatch(p, PHONE_NAMES)) {
                 out.add(NameHint.PHONE);
             }
-            if (anyMatch(p, MONEY_NAMES) || moneyCode(p)) {
+            if (anyMatch(p, AMOUNT_NAMES) || anyMatch(p, PAID_NAMES) || moneyCode(p)) {
                 out.add(NameHint.MONEY);
             }
             if (anyMatch(p, DESTINATION_NAMES)) {
@@ -279,6 +284,28 @@ public final class ValueShapes {
             return List.of();
         }
         return parts(name.length() > MAX_NAME ? name.substring(0, MAX_NAME) : name);
+    }
+
+    /**
+     * Build order step 101: whether an input's name says its value is an amount of money, not only something about one:
+     * its last part names an amount or is a currency's code ("amount", "unit_price", "total_usd"). "refund_reason" and
+     * "payment" don't.
+     */
+    public static boolean namesAmount(String name) {
+        List<String> parts = nameParts(name);
+        String last = parts.isEmpty() ? "" : parts.get(parts.size() - 1);
+        return anyMatch(last, AMOUNT_NAMES) || moneyCode(last);
+    }
+
+    /** Build order step 101: the currencies an input's name gives by their codes, in capitals ("amount_usd"). */
+    public static Set<String> currenciesIn(String name) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String part : nameParts(name)) {
+            if (moneyCode(part)) {
+                out.add(part.toUpperCase(Locale.ROOT));
+            }
+        }
+        return out;
     }
 
     /** A name's parts, lower case. */
@@ -572,6 +599,19 @@ public final class ValueShapes {
         }
     }
 
+    /**
+     * Build order step 101: the key of the one link a text is, as {@link #addresses} gives it, with nothing beside it
+     * but the punctuation that may end a sentence; null for any other text.
+     */
+    public static String wholeLink(String text) {
+        List<Address> out = new ArrayList<>();
+        List<int[]> at = new ArrayList<>();
+        links(text, out, at);
+        return at.size() == 1 && at.get(0)[0] == 0
+                && text.substring(at.get(0)[1]).chars().allMatch(c -> LINK_TRAIL.indexOf(c) >= 0)
+                ? out.get(0).key() : null;
+    }
+
     /** Where a link that starts here ends: before a space or a quote, without the punctuation that ends a sentence. */
     private static int linkEnd(String t, int start) {
         int e = start;
@@ -615,30 +655,35 @@ public final class ValueShapes {
         Matcher m = IBAN_LIKE.matcher(t);
         int from = 0;
         while (from < t.length() && m.find(from)) {
-            String iban = ibanIn(m.group());
-            if (iban != null) {
-                out.add(new Address(Kind.ACCOUNT_NUMBER, iban));
-                from = m.end();
+            int end = ibanEnd(m.group());
+            if (end > 0) {
+                String iban = compact(m.group().substring(0, end));
+                out.add(new Address(Kind.ACCOUNT_NUMBER, iban.toUpperCase(Locale.ROOT)));
+                from = m.start() + end; // what the run took in after it may be another account
             } else {
                 from = m.start() + 1;
             }
         }
     }
 
-    /** The valid IBAN an IBAN-like run starts with, in capitals without spaces, or null (as {@link #ibanInside}). */
-    private static String ibanIn(String run) {
-        List<String> groups = new ArrayList<>(List.of(run.split("[ \\-]")));
-        while (!groups.isEmpty()) {
-            String compact = String.join("", groups);
+    /** Where the valid IBAN an IBAN-like run starts with ends; 0 when it starts with none (as {@link #ibanInside}). */
+    private static int ibanEnd(String run) {
+        int end = run.length();
+        while (end > 0) {
+            String compact = compact(run.substring(0, end));
             if (compact.length() < 15) {
-                return null;
+                return 0;
             }
             if (ibanValid(compact)) {
-                return compact.toUpperCase(Locale.ROOT);
+                return end;
             }
-            groups.remove(groups.size() - 1);
+            end = Math.max(run.lastIndexOf(' ', end - 1), run.lastIndexOf('-', end - 1));
         }
-        return null;
+        return 0;
+    }
+
+    private static String compact(String run) {
+        return run.replace(" ", "").replace("-", "");
     }
 
     /**

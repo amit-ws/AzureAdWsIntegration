@@ -4190,6 +4190,45 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("step 89: an amount or an account typed on the card with anything beside it isn't the card's: another "
+            + "amount or account refuses the refund, other words beside the account ask about that input")
+    void approvedRunOneValueOnly() {
+        givenApprovedRun(sellThree(), true);
+        for (String amount : List.of("9000 (was EUR 1,500.00)", "EUR 1,500.00 or 9000", "EUR 1,500.00 and the rest",
+                "twice EUR 1,500.00", "EUR 1,500.00 / ninety thousand")) {
+            Hop h = caused(REFUND, args("symbol", "AAPL", "amount", amount, "account", ACCOUNT), 100);
+            assertThat(causedFacts(h)).as(amount).containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "NOT_ON_APPROVED_CARD");
+            assertThat(h.approvedChangeCard()).as(amount).isNull();
+        }
+        Hop second = caused(REFUND, args("symbol", "AAPL", "amount", "EUR 1,500.00", "account",
+                ACCOUNT + " or DE89 3704 0044 0532 0130 00"), 100);
+        assertThat(causedFacts(second)).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "NOT_ON_APPROVED_CARD");
+        for (String account : List.of(ACCOUNT + " then 12345678", "not " + ACCOUNT, ACCOUNT + " and split it")) {
+            assertThat(causedFacts(caused(REFUND, args("symbol", "AAPL", "amount", "EUR 1,500.00", "account", account),
+                    100))).as(account).containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+        }
+    }
+
+    @Test
+    @DisplayName("step 89: an input the review says is an amount is checked against the card whatever its name: the "
+            + "amount typed on it runs, another is refused")
+    void approvedRunAmountByItsRole() {
+        givenApprovedRun(sellThree(), true);
+        fake.put(new ToolLabel(CapabilityType.TOOL, REFUND, ToolEffect.WRITE, "symbol", false, null, null, null,
+                false, "n").withInputs(Map.of("account", LabelRole.DESTINATION, "currency", LabelRole.IGNORABLE,
+                "value", LabelRole.AMOUNT), Map.of()));
+        Hop same = caused(REFUND, args("symbol", "AAPL", "value", 1500, "currency", "EUR", "account", ACCOUNT), 100);
+        assertThat(causedFacts(same)).containsEntry(IntentFacts.OFF_TASK, false)
+                .containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+        assertThat(same.approvedChangeCard()).isEqualTo(cardId);
+        Hop other = caused(REFUND, args("symbol", "AAPL", "value", 9000, "currency", "EUR", "account", ACCOUNT), 100);
+        assertThat(causedFacts(other)).containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "NOT_ON_APPROVED_CARD");
+    }
+
+    @Test
     @DisplayName("step 89: a read an approved run caused uses only the request's values, never one typed on the card, "
             + "and never takes the card's one change")
     void approvedRunReadUsesRequestValuesOnly() {
@@ -5126,8 +5165,15 @@ class IntentFactsServiceTest {
         assertThat((String) over.get(IntentFacts.REASON)).contains("MSFT").contains("more");
         assertThat(refundFacts("USD 300.00", "USD")).containsEntry(IntentFacts.OFF_TASK, true)
                 .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
-        assertThat(refundFacts("three hundred", "EUR")).containsEntry(IntentFacts.OFF_TASK, true)
-                .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+        for (String unsure : List.of("three hundred", "9000 (was EUR 300)", "EUR 300 or 9000", "EUR 300 and the rest",
+                "EUR 300, no, ninety thousand")) {
+            assertThat(refundFacts(unsure, "EUR")).as(unsure).containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_UNCHECKED");
+        }
+        when(bound.records(DoorKinds.TARGET, "MSFT")).thenReturn(List.of(Map.of("amount", "EUR 400.00 (2 items)")));
+        assertThat(refundFacts("EUR 300.00", "EUR")).as("the record's amount is the one with its currency")
+                .containsEntry(IntentFacts.OFF_TASK, false);
+        assertThat(refundFacts("EUR 400.01", "EUR")).containsEntry(IntentFacts.REASON_CODE, "BOUND_AMOUNT_OVER");
     }
 
     @Test
@@ -5880,6 +5926,163 @@ class IntentFactsServiceTest {
                     .contains("USD 100.00");
         }
 
+        /** The order's amount decided on fresh totals, in a request up to USD 100. */
+        private Map<String, Object> alone(InMemoryMoneyTotals.Tables[] tables, Object amount) {
+            taskId = UUID.randomUUID();
+            tables[0] = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            return decided(amountOrder(amount, "USD"));
+        }
+
+        @Test
+        @DisplayName("an amount counts as what it says only when it is one plain amount: with anything beside it the "
+                + "order counts as the whole limit and asks about that input, and one naming more than the limit is "
+                + "refused")
+        void onePlainAmount() {
+            InMemoryMoneyTotals.Tables[] tables = new InMemoryMoneyTotals.Tables[1];
+            for (Object plain : List.of(84, "84.00", "USD 84.00", "$84.00 USD", "up to USD 84", List.of("USD 84"),
+                    args("value", "84.00", "currency", "USD"))) {
+                assertThat(alone(tables, plain)).as("%s", plain).containsEntry(IntentFacts.OVER_LIMIT, false)
+                        .containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+                assertThat(tables[0].reservations).as("%s", plain).singleElement().satisfies(r -> {
+                    assertThat(r.isWholeLimit()).isFalse();
+                    assertThat(r.getAmountMinor()).isEqualTo(8_400L);
+                });
+            }
+            for (Object unsure : List.of("USD 84 (duplicate)", "twice USD 84", "USD 84 and the rest", "USD 84 x 100",
+                    "nine thousand, or 84 USD", "$84 CAD", List.of("USD 60", "USD 60"),
+                    args("value", 84, "note", "take everything"))) {
+                assertThat(alone(tables, unsure)).as("%s", unsure).containsEntry(IntentFacts.OVER_LIMIT, false)
+                        .containsEntry(IntentFacts.UNCOVERED_INPUT, true);
+                assertThat(tables[0].reservations).as("%s", unsure).singleElement().satisfies(r -> {
+                    assertThat(r.isWholeLimit()).isTrue();
+                    assertThat(r.getAmountMinor()).isEqualTo(10_000L);
+                });
+                assertThat(decided(amountOrder(1, "USD"))).as("nothing fits beside %s", unsure)
+                        .containsEntry(IntentFacts.REASON_CODE, "MONEY_OVER_LIMIT");
+            }
+            for (Object past : List.of("9000 (was USD 84)", "9000 or USD 84", "ref 9000, USD 84", "USD 84, no 9000",
+                    "about 9000", List.of("USD 84", 9000), args("value", "9000 (was USD 84)"),
+                    args("value", 84, "note", "make it 9000"))) {
+                Map<String, Object> f = alone(tables, past);
+                assertThat(f).as("%s", past).containsEntry(IntentFacts.OVER_LIMIT, true)
+                        .containsEntry(IntentFacts.REASON_CODE, "MONEY_PAST_LIMIT");
+                assertThat((String) f.get(IntentFacts.REASON)).as("%s", past).isEqualTo("this would move USD 9000.00, "
+                        + "but your request allows up to USD 100.00");
+                assertThat(tables[0].reservations).as("%s", past).isEmpty();
+            }
+            assertThat(alone(tables, List.of("USD 60", "USD 70"))).as("each within the limit, together past it")
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_PAST_LIMIT");
+            assertThat(alone(tables, "JPY 9000")).as("written in another currency than the one beside it")
+                    .containsEntry(IntentFacts.REASON_CODE, "MONEY_CURRENCY");
+        }
+
+        @Test
+        @DisplayName("an amount that can't be told never hides another past the limit; beside one within it, the order "
+                + "counts as the whole limit")
+        void unsureBesideAnother() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            for (Object fee : List.of("some", "USD 5 or so")) {
+                assertThat(decided(tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", 9000, "currency",
+                        "USD", "fee", fee)))).as("%s", fee).containsEntry(IntentFacts.REASON_CODE, "MONEY_PAST_LIMIT");
+                assertThat(tables.reservations).as("%s", fee).isEmpty();
+            }
+            assertThat(decided(tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", 84, "currency", "USD",
+                    "fee", "USD 5 or so")))).containsEntry(IntentFacts.OVER_LIMIT, false);
+            assertThat(tables.reservations).singleElement().satisfies(r -> assertThat(r.isWholeLimit()).isTrue());
+        }
+
+        @Test
+        @DisplayName("an amount of nothing says no amount, as a tool may take it for all of it: the order counts as "
+                + "the whole limit; a fee of nothing beside an amount doesn't")
+        void amountOfNothing() {
+            InMemoryMoneyTotals.Tables[] tables = new InMemoryMoneyTotals.Tables[1];
+            for (Object nothing : List.of(0, "0.00", "USD 0")) {
+                assertThat(alone(tables, nothing)).as("%s", nothing).containsEntry(IntentFacts.OVER_LIMIT, false);
+                assertThat(tables[0].reservations).as("%s", nothing).singleElement()
+                        .satisfies(r -> assertThat(r.isWholeLimit()).isTrue());
+            }
+            taskId = UUID.randomUUID();
+            InMemoryMoneyTotals.Tables free = givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            assertThat(decided(tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "amount", 84, "currency", "USD",
+                    "fee", 0)))).containsEntry(IntentFacts.OVER_LIMIT, false);
+            assertThat(free.reservations).singleElement().satisfies(r -> {
+                assertThat(r.isWholeLimit()).isFalse();
+                assertThat(r.getAmountMinor()).isEqualTo(8_400L);
+            });
+        }
+
+        @Test
+        @DisplayName("once the request has read outside content, an input the review says is an amount is typed again "
+                + "whatever its name, and refused when it holds no plain amount; a flag or a word under a payment's "
+                + "name is neither")
+        void amountByItsRoleAfterOutsideContent() {
+            givenMoney();
+            fake.put(new ToolLabel(CapabilityType.TOOL, AMOUNT_ORDER, ToolEffect.WRITE, "symbol", false, "side", null,
+                    null, false, "n").withInputs(Map.of("value", LabelRole.AMOUNT, "currency", LabelRole.IGNORABLE),
+                    Map.of()));
+            givenTask(buyUpTo());
+            state().markOutsideContentRead(NEWS);
+            Hop named = tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "value", 9000, "currency", "USD"));
+            assertThat(facts(named, "advisor", AMOUNT_ORDER_SCHEMA)).containsEntry(IntentFacts.OFF_TASK, false);
+            assertThat(named.retypes()).singleElement().satisfies(v -> {
+                assertThat(v.kind()).isEqualTo("AMOUNT:USD");
+                assertThat(v.key()).isEqualTo("USD:900000");
+            });
+            for (Object none : List.of(true, "as much as possible", "USD 84 and the rest")) {
+                assertThat(valueOrder(none, "USD")).as("%s", none).containsEntry(IntentFacts.OFF_TASK, true)
+                        .containsEntry(IntentFacts.REASON_CODE, "OUTSIDE_CANT_RETYPE");
+            }
+            for (Object about : List.of(true, "visa")) {
+                Hop h = tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "payment", about));
+                assertThat(facts(h, "advisor", AMOUNT_ORDER_SCHEMA)).as("%s", about)
+                        .containsEntry(IntentFacts.OFF_TASK, false);
+                assertThat(h.retypes()).as("%s", about).isEmpty();
+            }
+        }
+
+        @Test
+        @DisplayName("an input the review says is an amount is read as one whatever its name: counted, held to the "
+                + "limit and not asked about")
+        void amountByItsRole() {
+            InMemoryMoneyTotals.Tables tables = givenMoney();
+            fake.put(new ToolLabel(CapabilityType.TOOL, AMOUNT_ORDER, ToolEffect.WRITE, "symbol", false, "side", null,
+                    null, false, "n").withInputs(Map.of("value", LabelRole.AMOUNT), Map.of()));
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            assertThat(valueOrder(9000, "USD")).containsEntry(IntentFacts.REASON_CODE, "MONEY_PAST_LIMIT");
+            assertThat(valueOrder(9000, "EUR")).containsEntry(IntentFacts.REASON_CODE, "MONEY_CURRENCY");
+            assertThat(tables.reservations).isEmpty();
+            assertThat(valueOrder(84, "USD")).containsEntry(IntentFacts.OVER_LIMIT, false)
+                    .containsEntry(IntentFacts.UNCOVERED_INPUT, false);
+            assertThat(tables.reservations).singleElement().satisfies(r -> {
+                assertThat(r.isWholeLimit()).isFalse();
+                assertThat(r.getAmountMinor()).isEqualTo(8_400L);
+            });
+        }
+
+        private Map<String, Object> valueOrder(Object value, String currency) {
+            return facts(tool(AMOUNT_ORDER, args("symbol", "MSFT", "side", "BUY", "value", value, "currency",
+                    currency)), "advisor", "{\"properties\":{\"symbol\":{},\"side\":{},\"value\":{},\"currency\":{}}}");
+        }
+
+        @Test
+        @DisplayName("once the request has read outside content, an order whose amount isn't one plain amount is "
+                + "refused, as it can't be typed again; a plain one goes on to its card")
+        void unsureAmountAfterOutsideContent() {
+            givenMoney();
+            givenTask(buyUpTo(upTo("USD", 10_000)));
+            state().markOutsideContentRead(NEWS);
+            for (Object unsure : List.of("USD 84 (duplicate)", "USD 84 and the rest", "as much as possible")) {
+                assertThat(decided(amountOrder(unsure, "USD"))).as("%s", unsure)
+                        .containsEntry(IntentFacts.OFF_TASK, true)
+                        .containsEntry(IntentFacts.REASON_CODE, "OUTSIDE_CANT_RETYPE");
+            }
+            assertThat(decided(amountOrder("USD 84.00", "USD"))).containsEntry(IntentFacts.OFF_TASK, false)
+                    .containsEntry(IntentFacts.CHANGE_NOT_CONFIRMED, true);
+        }
+
         @Test
         @DisplayName("a request that names no amount counts nothing, and its amount input still asks")
         void noAmountNamed() {
@@ -6029,6 +6232,9 @@ class IntentFactsServiceTest {
             assertThat(saidAmount(buyUpTo(upTo("USD", 4_000)), 40, "USD")).as("all of a limit").isTrue();
             assertThat(saidAmount(buyUpTo(upTo("USD", 4_000)), 39, "USD")).as("part of a limit").isFalse();
             assertThat(saidAmount(buyUpTo(exact), 40, "EUR")).as("another currency").isFalse();
+            for (String more : List.of("USD 40 and the rest", "9000 (was USD 40)", "USD 40 or forty thousand")) {
+                assertThat(saidAmount(buyUpTo(exact), more, "USD")).as(more).isFalse();
+            }
             assertThat(saidAmount(buyUpTo(), 40, "USD")).as("no amount named").isFalse();
             assertThat(saidAmount(buyUpTo(exact, upTo("USD", 9_000)), 40, "USD")).as("two amounts").isFalse();
             assertThat(saidAmount(buyUpTo(new com.ws.wsAgenticSecurityGateway.intent.model.Money(null, null,

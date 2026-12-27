@@ -863,6 +863,23 @@ class ApprovalServiceTest {
         assertThat(service.approve(person, unclear.toString(), "42.5", Instant.now()).status()).isEqualTo(200);
     }
 
+    @Test
+    @DisplayName("Build order step 114: an amount with anything beside it is typed exactly as it is shown, never as "
+            + "the one amount in it")
+    void retypedMoneyWithMoreBesideIt() {
+        for (String shown : List.of("9000 (was USD 84)", "USD 84 and the rest")) {
+            rows.clear();
+            org.mockito.Mockito.reset(orchestrator);
+            UUID id = refundHold(shown, "USD");
+            for (String part : List.of("84", "USD 84", "$84.00", "9000")) {
+                refusedAndWaiting(service.approve(person, id.toString(), part, Instant.now()), 422,
+                        "That doesn't match this action's amount. Nothing was run.", id);
+            }
+            runs(ApprovedRun.Outcome.DONE, ok());
+            assertThat(service.approve(person, id.toString(), shown, Instant.now()).status()).as(shown).isEqualTo(200);
+        }
+    }
+
     // ── Build order step 87: work handed to another agent ──────────────────────────────────────────────────
 
     private static final String REFUND_MESSAGE = "Refund EUR 1,500.00 to account GB82 WEST 1234 5698 7654 32 for "

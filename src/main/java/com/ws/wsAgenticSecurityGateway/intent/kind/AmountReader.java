@@ -206,6 +206,14 @@ public final class AmountReader {
             "(?iu)^\\s*(?:at\\s+most|max(?:imum)?|tops|or\\s+(?:less|under|below))(?![\\p{L}])");
     private static final int LIMIT_WINDOW = 32;
 
+    /**
+     * Build order step 101: a number that stands by itself: not part of a word, of a code ("INV-90312", "#4471"), of a
+     * date or a time ("2026-12-27", "10:30") or of a share ("10%").
+     */
+    private static final Pattern NUMBER_ALONE = Pattern.compile("(?<![\\p{L}\\p{N}#])"
+            + "(?<![\\p{L}\\p{N}][-_\u2010-\u2015])(?<!\\d[:/.,'\u2019])\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?"
+            + "(?![\\p{L}\\p{N}]|\\h?%|[-_\u2010-\u2015][\\p{L}\\p{N}]|[:/.,'\u2019]\\d)");
+
     private AmountReader() {
     }
 
@@ -326,6 +334,60 @@ public final class AmountReader {
         } catch (ArithmeticException | NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * Build order step 101: a text that is one amount of money with its currency and nothing else ("USD 84.00", "up to
+     * $84"), its currency said once or twice ("$84.00 USD"). Null for any other text: what stands beside an amount may
+     * change it ("USD 84 and the rest", "9000 (was USD 84)").
+     */
+    public static Money wholeAmount(String words, String doorCurrency, String baseCurrency) {
+        String t = words == null ? "" : words.strip();
+        Money m = alone(t, doorCurrency, baseCurrency);
+        int first = t.indexOf(' ');
+        if (m != null || first < 0) {
+            return m;
+        }
+        int last = t.lastIndexOf(' ');
+        for (String[] said : new String[][]{{t.substring(0, first), t.substring(first)},
+                {t.substring(last + 1), t.substring(0, last)}}) {
+            String currency = said[0].toUpperCase(Locale.ROOT);
+            if (Money.knownCurrency(currency) && !WORD_CODES.contains(currency)) {
+                Money plain = plainAmount(said[1], currency);
+                Money beside = plain != null ? plain : alone(said[1].strip(), currency, baseCurrency);
+                if (beside != null && currency.equals(beside.currency())) {
+                    return beside;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** The one amount a text holds with nothing beside it but a word for a limit; null when it isn't that. */
+    private static Money alone(String t, String doorCurrency, String baseCurrency) {
+        Found found = read(t, doorCurrency, baseCurrency, List.of());
+        if (found.amounts().size() != 1 || !found.drops().isEmpty()) {
+            return null;
+        }
+        Money m = found.amounts().get(0);
+        int[] at = placeWithLimit(t, m);
+        return (t.substring(0, at[0]) + t.substring(at[1])).isBlank() ? m : null;
+    }
+
+    /**
+     * Build order step 101: the numbers that stand by themselves in a text, outside the places given, each read in one
+     * currency: what else an input that holds an amount may mean by it ("9000 (was USD 84)"). Null for one that can't
+     * be read ("84,9000"), and for those after the first {@value #MOST}.
+     */
+    static List<Money> numbers(String words, String currency, List<int[]> skip) {
+        List<Money> out = new ArrayList<>();
+        Matcher m = NUMBER_ALONE.matcher(words == null ? "" : words);
+        while (out.size() <= MOST && m.find()) {
+            if (!overlaps(m.start(), m.end(), skip)) {
+                out.add(out.size() < MOST ? plainAmount(m.group(), currency) : null);
+            }
+        }
+        return out;
     }
 
     /**

@@ -124,6 +124,19 @@ class ValueShapesTest {
     }
 
     @Test
+    @DisplayName("step 101: a name whose last part is an amount's says its value is one; the name of a payment, or of "
+            + "something about an amount, doesn't")
+    void amountNames() {
+        for (String name : List.of("amount", "totalAmount", "refund_total", "fees", "unit_price", "price_usd", "inr")) {
+            assertThat(ValueShapes.namesAmount(name)).as(name).isTrue();
+        }
+        for (String name : List.of("payment", "refund", "charge", "credit", "payout", "refund_reason", "payment_method",
+                "amount_id", "note", "")) {
+            assertThat(ValueShapes.namesAmount(name)).as(name).isFalse();
+        }
+    }
+
+    @Test
     @DisplayName("step 66: where a text holds amounts written with digits, joined when they touch, in order; an amount "
             + "in words only when a currency is named; the count is the places, else one for words")
     void amountPlacesAndWords() {

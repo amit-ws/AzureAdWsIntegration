@@ -10,7 +10,9 @@ import java.math.BigDecimal;
 import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -23,6 +25,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -291,19 +295,26 @@ public final class MessageScanner {
      * for money is read in there (one a sibling input named for a currency gives, {@link #UNCLEAR} when those don't
      * agree on one the gateway knows, or null when none is given), and whether an input beside it, or around it, gives
      * an amount's size in a word ("unit": "thousand"), so no amount there can be read for sure.
+     *
+     * @param amount build order step 101: whether it is an amount by the name it sits under or its input's review, not
+     *               only something about one, so a plain number beside an amount there may be what it means
      */
-    private record Node(Object value, Set<NameHint> hints, int depth, String currency, boolean sized) {
+    private record Node(Object value, Set<NameHint> hints, int depth, String currency, boolean sized,
+                        boolean amount) {
 
         Node(Object value, Set<NameHint> hints, int depth) {
-            this(value, hints, depth, null, false);
+            this(value, hints, depth, null, false, false);
         }
     }
 
     /** The currency of inputs whose sibling inputs named for a currency don't give one the gateway knows. */
     private static final String UNCLEAR = "";
 
-    /** How amounts are told apart in one scan: the door's and the gateway's currency, and the request's amounts. */
-    private record Amounts(String doorCurrency, String baseCurrency, List<Money> ceilings) {
+    /**
+     * How amounts are told apart in one scan: the door's and the gateway's currency, the request's amounts, and whether
+     * a plain number beside an amount counts as one too in an input that holds an amount (build order step 101).
+     */
+    private record Amounts(String doorCurrency, String baseCurrency, List<Money> ceilings, boolean numbers) {
 
         /** The currency a number with none of its own is read in: the input's, else the door's, else the gateway's. */
         String forBare(String inputCurrency) {
@@ -320,6 +331,19 @@ public final class MessageScanner {
 
     /** A run of spaces, line breaks included. */
     private static final Pattern SPACES = Pattern.compile("(?U)\\s+");
+    /** An email address in angle brackets after the name of who it belongs to; only one in quotes holds a comma. */
+    private static final Pattern MAILBOX = Pattern.compile("(?:\"[^\"<>@]*\"\\s*|[^\"<>@,;:]*)<([^<>]+)>");
+    /** A name in quotes before an email address in angle brackets. */
+    private static final Pattern QUOTED_NAME = Pattern.compile("\"[^\"<>@]*\"(?=\\s*<)");
+    /** What a mail or call link starts with. */
+    private static final Pattern CONTACT = Pattern.compile("(?i)^(?:mailto|tel|sms|callto):");
+    /** What stands between two recipients written in one text. */
+    private static final Pattern BETWEEN = Pattern.compile("[,;&\\r\\n]+|(?i)(?<=\\s)and(?=\\s)");
+    /** A field's name that holds no value of its own: words only. */
+    private static final Pattern PLAIN_NAME = Pattern.compile("[\\p{L}_\\- ]*");
+    /** Parts of an input's name that say it gives the size of the amount beside it ("unit": "thousand"). */
+    private static final Set<String> SIZE_NAMES = Set.of("unit", "units", "scale", "multiplier", "magnitude",
+            "denomination", "factor", "size", "in");
 
     /** What the request holds, read as the message is read. */
     private record Have(Set<String> addresses, Map<ValueKind, Set<String>> kindKeys) {
@@ -384,10 +408,9 @@ public final class MessageScanner {
             }
             List<ValueKind> strong = strongKinds(k);
             Have have = have(r, k, strong);
-            Amounts money = new Amounts(k.of(DoorKinds.AMOUNT).map(ValueKind::currency).orElse(null), baseCurrency,
-                    r.ceilings());
             Found found = new Found();
-            walk(arguments, k, r, have, strong, money, found);
+            walk(arguments, List.of(), k, r, have, strong,
+                    new Amounts(doorCurrency(k), baseCurrency, r.ceilings(), true), found);
             List<Count> counts = new ArrayList<>();
             found.values.forEach((kind, keys) -> counts.add(new Count(kind.one(), kind.plural(), keys.size())));
             return new Result(found.addresses, false, found.amounts, counts, r.changes());
@@ -411,6 +434,22 @@ public final class MessageScanner {
      * @param request what the request holds; {@link RequestValues#NONE} for every value to be typed again
      */
     public Retypes retypes(Map<String, Object> arguments, DoorKinds kinds, RequestValues request) {
+        return retypes(arguments, List.of(), kinds, request);
+    }
+
+    /**
+     * Build order step 101: as {@link #retypes(Map, DoorKinds, RequestValues)}, for the inputs of a reviewed step.
+     *
+     * @param amounts the inputs their review says are amounts of money, whatever their names
+     */
+    public Retypes retypes(Map<String, Object> arguments, Collection<String> amounts, DoorKinds kinds,
+                           RequestValues request) {
+        return retypes(arguments, amounts, kinds, request, true);
+    }
+
+    /** @param numbers whether a plain number beside an amount counts as one too ({@link Amounts#numbers}) */
+    private Retypes retypes(Map<String, Object> arguments, Collection<String> amounts, DoorKinds kinds,
+                            RequestValues request, boolean numbers) {
         if (arguments == null || arguments.isEmpty()) {
             return Retypes.NONE;
         }
@@ -422,8 +461,8 @@ public final class MessageScanner {
             }
             List<ValueKind> strong = strongKinds(k);
             Found found = new Found();
-            walk(arguments, k, r, have(r, k, strong), strong, new Amounts(k.of(DoorKinds.AMOUNT)
-                    .map(ValueKind::currency).orElse(null), baseCurrency, r.ceilings()), found);
+            walk(arguments, amounts, k, r, have(r, k, strong), strong, new Amounts(doorCurrency(k), baseCurrency,
+                    r.ceilings(), numbers), found);
             return new Retypes(List.copyOf(found.retypes.values()), found.unkeyed, false);
         } catch (Unchecked e) {
             return new Retypes(List.of(), false, true);
@@ -433,27 +472,200 @@ public final class MessageScanner {
     }
 
     /**
-     * Build order step 89: the values one input of a step carries, every one as a value to type again, read as {@link
-     * #retypes} reads them within the step's inputs: a number under an input named for money is read in the currency
-     * the inputs beside it name. Never throws: an input it can't read is unchecked.
+     * Build order step 89: the value one input of a step holds, as a value to type again, read as {@link #retypes}
+     * reads it within the step's inputs: a number under an input named for money is read in the currency the inputs
+     * beside it name. Build order step 101: it is read for sure only when the input holds that value and nothing else,
+     * since a tool may act on what stands beside it ("9000 (was USD 84)", "USD 84 and the rest"); otherwise the result
+     * has each value the input shows and is {@link Retypes#unkeyed}. Never throws: an input it can't read is unchecked.
      */
     public Retypes inputRetypes(Map<String, Object> arguments, String input, DoorKinds kinds) {
+        return inputRetypes(arguments, input, kinds, false);
+    }
+
+    /**
+     * Build order step 101: as {@link #inputRetypes(Map, String, DoorKinds)}, for an input that may be an amount of
+     * money by its review.
+     *
+     * @param amount whether the review says the input is an amount: a plain number in it is one, whatever its name
+     */
+    public Retypes inputRetypes(Map<String, Object> arguments, String input, DoorKinds kinds, boolean amount) {
         if (arguments == null || input == null || !arguments.containsKey(input)) {
             return Retypes.NONE;
         }
         try {
-            Map<String, Object> alone = new LinkedHashMap<>();
-            alone.put(input, arguments.get(input));
-            for (Map.Entry<String, Object> e : arguments.entrySet()) {
-                if (e.getKey() != null && !input.equals(e.getKey())
-                        && ValueShapes.hints(TextForms.normalise(e.getKey())).contains(NameHint.CURRENCY)) {
-                    alone.put(e.getKey(), e.getValue());
-                }
+            Map<String, Object> alone = alone(arguments, input, true);
+            Retypes shown = retypes(alone, amount ? List.of(input) : List.of(), kinds, RequestValues.NONE);
+            if (shown.unchecked()) {
+                return shown;
             }
-            return retypes(alone, kinds, RequestValues.NONE);
+            List<Retype> whole = shown.values().size() > MAX_RETYPES ? List.of()
+                    : whole(alone, input, kinds == null ? DoorKinds.NONE : kinds, amount, shown.values());
+            return !whole.isEmpty() ? new Retypes(whole, false, false)
+                    : shown.values().isEmpty() ? shown : new Retypes(shown.values(), true, false);
+        } catch (RuntimeException | StackOverflowError e) {
+            return new Retypes(List.of(), false, true);
+        }
+    }
+
+    /**
+     * Build order step 101: each value one field of a record shows, whatever else stands beside it, as its system wrote
+     * it ("EUR 400.00 for 2 nights" is that amount). Never throws: a field it can't read is unchecked.
+     */
+    public Retypes fieldValues(Map<String, Object> record, String field, DoorKinds kinds) {
+        if (record == null || field == null || !record.containsKey(field)) {
+            return Retypes.NONE;
+        }
+        try {
+            return retypes(alone(record, field, false), List.of(), kinds, RequestValues.NONE, false);
         } catch (RuntimeException e) {
             return new Retypes(List.of(), false, true);
         }
+    }
+
+    /**
+     * One input with the inputs beside it that say how its amount is read: its currency and, when asked, its size in a
+     * word. A short form counts only under a name that says so, as it may be something else ("country": "TR").
+     */
+    private static Map<String, Object> alone(Map<String, Object> arguments, String input, boolean sizes) {
+        Map<String, Object> alone = new LinkedHashMap<>();
+        alone.put(input, arguments.get(input));
+        for (Map.Entry<String, Object> e : arguments.entrySet()) {
+            if (e.getKey() == null || input.equals(e.getKey())) {
+                continue;
+            }
+            String name = TextForms.normalise(e.getKey());
+            if (ValueShapes.hints(name).contains(NameHint.CURRENCY)
+                    || sizes && e.getValue() instanceof String s && AmountReader.sizeWord(TextForms.normalise(s))
+                    && (s.strip().length() > 2 || !Collections.disjoint(ValueShapes.nameParts(name), SIZE_NAMES))) {
+                alone.put(e.getKey(), e.getValue());
+            }
+        }
+        return alone;
+    }
+
+    /**
+     * Build order step 101: what the whole of one input says when it holds one value and nothing else: a text or a
+     * number, or a list or an object with only that in it (an object may name the value's currency too). Empty when
+     * anything else is there, also in a field's name.
+     *
+     * @param alone the input with the inputs beside it that say how its amount is read
+     * @param shown the values the input shows, whatever else stands beside them
+     */
+    private List<Retype> whole(Map<String, Object> alone, String input, DoorKinds k, boolean amount,
+                               List<Retype> shown) {
+        String name = TextForms.normalise(input);
+        boolean money = amount || ValueShapes.hints(name).contains(NameHint.MONEY)
+                || shown.stream().anyMatch(v -> v.kind().startsWith(AMOUNT_KIND + ":"));
+        boolean sized = sized(alone) || sizedName(name);
+        String currency = currencyUnder(name, currencyOf(alone, null));
+        Object value = alone.get(input);
+        while (value instanceof Map<?, ?> || value instanceof Collection<?> || value instanceof Object[]) {
+            Object only = null;
+            if (value instanceof Map<?, ?> map) {
+                String own = currencyOf(map, null);
+                currency = own == null ? currency : currency == null || currency.equals(own) ? own : UNCLEAR;
+                for (Map.Entry<?, ?> e : map.entrySet()) {
+                    String part = TextForms.normalise(String.valueOf(e.getKey()));
+                    if (empty(e.getValue()) || currency != null && !currency.isEmpty()
+                            && ValueShapes.hints(part).contains(NameHint.CURRENCY)) {
+                        continue;
+                    }
+                    if (only != null || !PLAIN_NAME.matcher(part).matches()) {
+                        return List.of(); // two values, or a name that may say another
+                    }
+                    only = e.getValue();
+                    sized |= sizedName(part);
+                    currency = currencyUnder(part, currency);
+                }
+            } else {
+                for (Object e : value instanceof Object[] array ? Arrays.asList(array) : (Collection<?>) value) {
+                    if (!empty(e) && only != null) {
+                        return List.of();
+                    }
+                    only = empty(e) ? only : e;
+                }
+            }
+            value = only;
+        }
+        if (value == null || value instanceof Boolean) {
+            return List.of();
+        }
+        List<Retype> whole = null;
+        for (String form : value instanceof Number n ? List.of(plain(n)) : forms(value.toString())) {
+            String t = form.strip();
+            Found said = new Found();
+            Money one = money && !sized ? wholeAmount(t, currency, k) : null;
+            if (one != null) {
+                said.amount(one);
+            }
+            shown.stream().filter(v -> wholly(v, t, k)).forEach(v -> said.retype(v.kind(), v.key(), v.words()));
+            if (whole == null) {
+                whole = new ArrayList<>(said.retypes.values());
+            } else {
+                whole.retainAll(said.retypes.values());
+            }
+        }
+        return whole == null ? List.of() : whole;
+    }
+
+    /** Whether an input, an item or a field holds nothing: none, an empty text, or an empty list or object. */
+    private static boolean empty(Object value) {
+        return value == null || value instanceof String s && s.isBlank()
+                || value instanceof Collection<?> c && c.isEmpty() || value instanceof Map<?, ?> m && m.isEmpty();
+    }
+
+    /**
+     * The amount of money the whole of a text is, in the currency an input beside it names when one does; null when it
+     * isn't one, or when it is written in another currency.
+     */
+    private Money wholeAmount(String text, String beside, DoorKinds k) {
+        if (UNCLEAR.equals(beside)) {
+            return null;
+        }
+        String door = doorCurrency(k);
+        String bare = beside != null ? beside : door != null ? door : baseCurrency;
+        String t = SPACES.matcher(text).replaceAll(" ");
+        Money plain = AmountReader.plainAmount(t, bare);
+        Money m = plain != null ? plain : AmountReader.wholeAmount(t, bare, baseCurrency);
+        return m != null && (beside == null || beside.equals(m.currency())) ? m : null;
+    }
+
+    /** Whether the whole of a text is a value it shows, an amount of money aside. */
+    private static boolean wholly(Retype v, String t, DoorKinds k) {
+        if (v.kind().startsWith(AMOUNT_KIND + ":")) {
+            return false;
+        }
+        if (v.kind().startsWith(KIND_PREFIX)) {
+            ValueKind kind = k.byKey().get(v.kind().substring(KIND_PREFIX.length()));
+            return kind != null && kind.read(t, k.zone()).filter(r -> r.key().equals(v.key())).isPresent();
+        }
+        Kind kind = Kind.valueOf(v.kind());
+        return kind == Kind.DESTINATION ? v.key().equals(destinationKey(t)) : isAddress(t, kind, v.key());
+    }
+
+    /**
+     * Whether the whole of a text is one address: an email address (with the name of who it belongs to before it, in
+     * angle brackets), a phone number, a link or an account number, however it is spaced.
+     */
+    private static boolean isAddress(String t, Kind kind, String key) {
+        String opens = CONTACT.matcher(t).replaceFirst(""); // what a mail or call link opens
+        return switch (kind) {
+            case EMAIL -> isEmail(t, key);
+            case PHONE -> key.equals(phoneValue(t));
+            case WEB_LINK -> opens.equals(t) ? key.equals(ValueShapes.wholeLink(t))
+                    : isEmail(opens, key) || key.equals(phoneValue(opens));
+            case ACCOUNT_NUMBER -> SPACES.matcher(t.replace("-", "")).replaceAll("").equalsIgnoreCase(key);
+            default -> false;
+        };
+    }
+
+    private static boolean isEmail(String t, String key) {
+        Matcher named = MAILBOX.matcher(t);
+        return SPACES.matcher(named.matches() ? named.group(1) : t).replaceAll("").equalsIgnoreCase(key);
+    }
+
+    private static String doorCurrency(DoorKinds k) {
+        return k.of(DoorKinds.AMOUNT).map(ValueKind::currency).orElse(null);
     }
 
     /**
@@ -629,8 +841,9 @@ public final class MessageScanner {
 
     // ── The message ───────────────────────────────────────────────────────────────────────────────────────────
 
-    private void walk(Map<String, Object> arguments, DoorKinds k, RequestValues r, Have have, List<ValueKind> strong,
-                      Amounts money, Found found) {
+    /** @param amounts the inputs that are amounts of money by their review, whatever their names */
+    private void walk(Map<String, Object> arguments, Collection<String> amounts, DoorKinds k, RequestValues r,
+                      Have have, List<ValueKind> strong, Amounts money, Found found) {
         Deque<Node> stack = new ArrayDeque<>();
         stack.push(new Node(arguments, Set.of(), 1));
         while (!stack.isEmpty()) {
@@ -643,22 +856,30 @@ public final class MessageScanner {
                     String name = String.valueOf(e.getKey());
                     EnumSet<NameHint> own = EnumSet.noneOf(NameHint.class);
                     boolean sizedName = false;
+                    boolean amount = n.depth() == 1 && amounts.contains(name);
+                    if (amount) {
+                        own.add(NameHint.MONEY);
+                    }
+                    String under = currency;
                     for (String form : forms(name)) {
                         text(form, k, have, strong, found);
                         own.addAll(ValueShapes.hints(form));
                         sizedName |= sizedName(form);
+                        amount |= ValueShapes.namesAmount(form);
+                        under = currencyUnder(form, under);
                     }
                     EnumSet<NameHint> hints = EnumSet.copyOf(own);
                     hints.addAll(n.hints()); // a value under a recipient's object counts as one too
-                    stack.push(new Node(e.getValue(), hints, n.depth() + 1, currency, sized || sizedName));
+                    stack.push(new Node(e.getValue(), hints, n.depth() + 1, under, sized || sizedName,
+                            amount || n.amount() && own.isEmpty()));
                 }
             } else if (v instanceof Collection<?> list) {
                 for (Object e : list) {
-                    stack.push(new Node(e, n.hints(), n.depth() + 1, n.currency(), n.sized()));
+                    stack.push(new Node(e, n.hints(), n.depth() + 1, n.currency(), n.sized(), n.amount()));
                 }
             } else if (v instanceof Object[] array) {
                 for (Object e : array) {
-                    stack.push(new Node(e, n.hints(), n.depth() + 1, n.currency(), n.sized()));
+                    stack.push(new Node(e, n.hints(), n.depth() + 1, n.currency(), n.sized(), n.amount()));
                 }
             } else if (v instanceof Number number) {
                 value(plain(number), true, n, k, r, have, strong, money, found);
@@ -671,12 +892,13 @@ public final class MessageScanner {
     /**
      * The currency the numbers under one object's inputs named for money are read in: the one its inputs named for a
      * currency give ("currency": "EUR"), {@link #UNCLEAR} when one of them isn't a currency the gateway knows or two of
-     * them differ, else the one the object sits in.
+     * them differ, else the one the object sits in. An input left empty gives none.
      */
     private static String currencyOf(Map<?, ?> map, String inherited) {
         String named = null;
         for (Map.Entry<?, ?> e : map.entrySet()) {
-            if (!ValueShapes.hints(TextForms.normalise(String.valueOf(e.getKey()))).contains(NameHint.CURRENCY)) {
+            if (!ValueShapes.hints(TextForms.normalise(String.valueOf(e.getKey()))).contains(NameHint.CURRENCY)
+                    || empty(e.getValue())) {
                 continue;
             }
             String code = e.getValue() instanceof String str ? TextForms.normalise(str).strip()
@@ -687,6 +909,18 @@ public final class MessageScanner {
             named = code;
         }
         return named != null ? named : inherited;
+    }
+
+    /**
+     * Build order step 101: the currency of the amounts under one input: the one its own name says ("amount_usd"),
+     * {@link #UNCLEAR} when what stands beside it says another, else that one.
+     */
+    private static String currencyUnder(String name, String beside) {
+        String currency = beside;
+        for (String named : ValueShapes.currenciesIn(name)) {
+            currency = currency == null || currency.equals(named) ? named : UNCLEAR;
+        }
+        return currency;
     }
 
     /**
@@ -724,7 +958,7 @@ public final class MessageScanner {
         int seen = 0;
         for (String form : forms) {
             text(form, k, have, strong, found);
-            Tally t = amounts(form, money, strong, k.zone(), at.sized() ? null : found);
+            Tally t = amounts(form, money, strong, k.zone(), at.sized() ? null : found, at);
             amounts = Math.max(amounts, t.lacking());
             seen = Math.max(seen, t.found());
         }
@@ -760,42 +994,31 @@ public final class MessageScanner {
         found.amounts += amounts;
         if (byName.contains(Kind.DESTINATION) && !first.isBlank() && !destinationInRequest(first, k, r, have)) {
             found.addresses.add(Kind.DESTINATION);
-            if (!carriesAsked(forms.isEmpty() ? List.of(raw) : forms, k, strong, found)) {
+            if (!carriesAsked(forms.isEmpty() ? List.of(raw) : forms, k, have, strong, found)) {
                 found.retype(Kind.DESTINATION.name(), destinationKey(first), Kind.DESTINATION.words());
             }
         }
     }
 
     /**
-     * Build order step 87: whether a recipient or destination already carries an address, or a value of the door's
-     * kinds, that the person types again: that value says where it goes, so the person isn't asked a second time.
+     * Build order step 87: whether a recipient or destination is an address, or a value of the door's kinds, that the
+     * person types again: that value says where it goes, so the person isn't asked a second time. Not when anything
+     * else stands beside it, which may name another recipient.
      */
-    private static boolean carriesAsked(List<String> forms, DoorKinds k, List<ValueKind> strong, Found found) {
-        for (String form : forms) {
-            for (Address a : ValueShapes.addresses(form)) {
-                if (found.asks(a.kind().name(), a.key())) {
-                    return true;
-                }
-            }
-            String phone = phoneValue(form);
-            if (phone != null && found.asks(Kind.PHONE.name(), phone)) {
-                return true;
-            }
-            for (ValueKind kind : strong) {
-                for (String key : find(kind, form, k.zone())) {
-                    if (found.asks(KIND_PREFIX + kind.key(), key)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+    private static boolean carriesAsked(List<String> forms, DoorKinds k, Have have, List<ValueKind> strong,
+                                        Found found) {
+        return forms.stream().anyMatch(form -> eachRecipient(form, one -> {
+            Address a = addressOf(one);
+            return a != null && (found.asks(a.kind().name(), a.key()) || have.addresses().contains(a.key()))
+                    || strong.stream().anyMatch(kind -> kind.read(one, k.zone())
+                    .filter(read -> found.asks(KIND_PREFIX + kind.key(), read.key())).isPresent());
+        }));
     }
 
     /**
      * Whether a value under an input named for a recipient or a destination is one the request has: its recipient, as
-     * the door's recipient kind compares them ("me" being the person's own email), or a value whose every address the
-     * request holds.
+     * the door's recipient kind compares them ("me" being the person's own email), or addresses the request holds with
+     * nothing else beside them.
      */
     private static boolean destinationInRequest(String value, DoorKinds k, RequestValues r, Have have) {
         String v = value.strip();
@@ -807,17 +1030,31 @@ public final class MessageScanner {
                 return true;
             }
         }
-        List<Address> inside = ValueShapes.addresses(v);
-        String phone = phoneValue(v);
-        if (inside.isEmpty() && phone == null) {
-            return false;
+        return eachRecipient(v, one -> {
+            Address a = addressOf(one);
+            return a != null && have.addresses().contains(a.key());
+        });
+    }
+
+    /** Whether a text is one recipient that passes a test, or several, each of which does, written as a list. */
+    private static boolean eachRecipient(String text, Predicate<String> passes) {
+        String t = QUOTED_NAME.matcher(text).replaceAll("").strip();
+        if (passes.test(t)) {
+            return true;
         }
-        for (Address a : inside) {
-            if (!have.addresses().contains(a.key())) {
-                return false;
-            }
+        List<String> each = BETWEEN.splitAsStream(t).map(String::strip).filter(one -> !one.isEmpty()).toList();
+        return each.size() > 1 && each.stream().allMatch(passes);
+    }
+
+    /** The address the whole of a text is, or null when it is none, or more than that. */
+    private static Address addressOf(String t) {
+        String phone = phoneValue(t);
+        if (phone != null) {
+            return new Address(Kind.PHONE, phone);
         }
-        return phone == null || have.addresses().contains(phone);
+        List<Address> inside = ValueShapes.addresses(t);
+        return inside.size() > MAX_RETYPES ? null
+                : inside.stream().filter(a -> isAddress(t, a.kind(), a.key())).findFirst().orElse(null);
     }
 
     /** One form of a text: its addresses the request lacks, its values of the door's strong kinds the request lacks. */
@@ -847,9 +1084,11 @@ public final class MessageScanner {
      * more decimals than its currency has, too many digits, too many amounts); each other place the shapes find an
      * amount and the reader reads none ("$3.1K"); and an amount written in words anywhere else. Only the first can be
      * allowed: the others can't be read for sure. The digits of a value of the door's strong kinds right before an
-     * amount are the value's, as in the person's own words (build order step 115).
+     * amount are the value's, as in the person's own words (build order step 115). In an input that holds an amount, a
+     * plain number beside it counts as one too, in its currency (build order step 101).
      */
-    private static Tally amounts(String text, Amounts money, List<ValueKind> strong, ZoneId zone, Found found) {
+    private static Tally amounts(String text, Amounts money, List<ValueKind> strong, ZoneId zone, Found found,
+                                 Node at) {
         // An amount's parts read together however they are spaced: a run of spaces as one, a run with a line break as
         // one line break ("$12   thousand" is "$12 thousand").
         String t = SPACES.matcher(text).replaceAll(r -> r.group().indexOf('\n') >= 0 || r.group().indexOf('\r') >= 0
@@ -890,6 +1129,23 @@ public final class MessageScanner {
         }
         if (found != null && unread > 0) {
             found.unkeyed = true; // an amount found but not read for sure can't be typed again
+        }
+        if (at.amount() && money.numbers()) {
+            List<int[]> taken = new ArrayList<>(values);
+            taken.addAll(read.places());
+            taken.addAll(shapes);
+            Set<String> beside = new HashSet<>();
+            read.amounts().forEach(m -> beside.add(m.currency()));
+            String currency = (at.currency() == null || at.currency().isEmpty()) && beside.size() == 1
+                    ? beside.iterator().next() : money.forBare(at.currency());
+            for (Money m : AmountReader.numbers(t, currency, taken)) {
+                if (!allowed(m, money.ceilings())) {
+                    lacking++;
+                    if (found != null) {
+                        found.amount(m);
+                    }
+                }
+            }
         }
         return new Tally(seen, lacking);
     }

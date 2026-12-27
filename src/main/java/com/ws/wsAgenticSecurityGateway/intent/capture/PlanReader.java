@@ -272,15 +272,10 @@ public final class PlanReader {
     private static Money amount(String text, ValueKind kind, DoorKinds kinds) {
         Money m = AmountReader.plainAmount(text, kind.currency());
         if (m == null) {
-            AmountReader.Found found = AmountReader.read(text, kind.currency(), null, List.of());
-            if (found.amounts().size() != 1 || !found.drops().isEmpty()) {
-                return null;
-            }
-            m = found.amounts().get(0);
-            int[] at = AmountReader.placeWithLimit(text, m);
-            if (!(text.substring(0, at[0]) + text.substring(at[1])).isBlank()) {
-                return null;
-            }
+            m = AmountReader.wholeAmount(text, kind.currency(), null);
+        }
+        if (m == null) {
+            return null;
         }
         String number = m.shown().substring(m.shown().indexOf(' ') + 1);
         boolean ofKind = !Objects.equals(m.currency(), kind.currency()) || kind.read(number, kinds.zone()).isPresent();

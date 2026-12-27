@@ -705,4 +705,206 @@ class MessageScannerTest {
             assertThat(MessageScanner.the(null)).isEqualTo("the value");
         }
     }
+
+    @Nested
+    @DisplayName("step 101: an input is one value only when nothing else stands beside it")
+    class OneValue {
+
+        private static final String FIRST_ACCOUNT = "GB82 WEST 1234 5698 7654 32";
+        private static final String SECOND_ACCOUNT = "DE89 3704 0044 0532 0130 00";
+
+        private static MessageScanner.Retypes amount(Object value, Object... beside) {
+            Map<String, Object> args = inputs(beside);
+            args.put("amount", value);
+            return GATEWAY.inputRetypes(args, "amount", TRAVEL);
+        }
+
+        private static List<String> keys(MessageScanner.Retypes r) {
+            return r.values().stream().map(MessageScanner.Retype::key).toList();
+        }
+
+        @Test
+        @DisplayName("an amount is read for sure as a plain number, or with its currency the ways people write it, "
+                + "also as the one value of a list or an object")
+        void amountsForSure() {
+            for (Object one : List.of(84, 84.0, "84", " 84.00 ", "\u20ac84", "EUR 84.00", "84 EUR", "84 euros",
+                    "\u20ac84.00 eur", "EUR \u20ac84", "up to \u20ac84", "\u20ac84 max", List.of("\u20ac84"),
+                    inputs("value", "84.00", "currency_code", "EUR"), inputs("value", 84, "note", " ", "memo", null))) {
+                MessageScanner.Retypes r = amount(one);
+                assertThat(r.typable()).as("%s", one).isTrue();
+                assertThat(keys(r)).as("%s", one).containsExactly("EUR:8400");
+            }
+            assertThat(keys(amount("EUR 1,500.00"))).containsExactly("EUR:150000");
+            assertThat(amount("EUR 1,500.00").typable()).isTrue();
+        }
+
+        @Test
+        @DisplayName("an amount with anything else beside it, or given twice, isn't read for sure")
+        void amountsNotForSure() {
+            for (Object messy : List.of("9000 (was \u20ac84)", "\u20ac84 or 9000", "\u20ac84, no 9000",
+                    "nine thousand, or 84 EUR", "twice \u20ac84", "\u20ac84 and the rest", "\u20ac84 x 100",
+                    "\u20ac84 (duplicate)", "-\u20ac84", "\u20ac84 / \u20ac9000", "\u20ac84 USD", "about 84",
+                    "84%20(was \u20ac9000)", List.of("\u20ac84", "\u20ac84"), List.of(84, 9000),
+                    inputs("value", 84, "note", "take everything"), inputs("value", 84, "all", true),
+                    inputs("not 9000", 84), inputs("eve@evil.example", 84))) {
+                assertThat(amount(messy).typable()).as("%s", messy).isFalse();
+            }
+        }
+
+        @Test
+        @DisplayName("the currency an input beside it names is the amount's: a sign several currencies share is read "
+                + "as that one, an amount written in another isn't read for sure, and one left empty names none")
+        void currencyBeside() {
+            assertThat(amount("$84", "currency", "CAD").typable()).isTrue();
+            assertThat(keys(amount("$84", "currency", "CAD"))).containsExactly("CAD:8400");
+            assertThat(amount("\u20ac84", "currency", "eur").typable()).isTrue();
+            for (String other : List.of("USD", "GBP", "the usual")) {
+                assertThat(amount("\u20ac84", "currency", other).typable()).as(other).isFalse();
+            }
+            MessageScanner.Retypes empty = amount(84, "currency", null);
+            assertThat(empty.typable()).isTrue();
+            assertThat(keys(empty)).containsExactly("EUR:8400");
+        }
+
+        @Test
+        @DisplayName("an address, an account number or a value of the door's own kinds is the whole input, however it "
+                + "is spaced; a name before an email address in angle brackets leaves it the same address")
+        void otherValues() {
+            for (String one : List.of(FIRST_ACCOUNT, "gb82west12345698765432", "+44 (20) 7946-0958", "jane@x.example",
+                    "Jane Doe <Jane@x.example>", "\"Doe, Jane\" <jane@x.example>", "https://files.example/Drop",
+                    "https://files.example/Java_(language)", "BA117", "ba 117")) {
+                MessageScanner.Retypes r = GATEWAY.inputRetypes(inputs("reference", one), "reference", TRAVEL);
+                assertThat(r.typable()).as(one).isTrue();
+                assertThat(r.values()).as(one).hasSize(1);
+            }
+            for (String messy : List.of(FIRST_ACCOUNT + " then 12345678", "not " + FIRST_ACCOUNT,
+                    "jane@x.example, bob", "bob, Jane <jane@x.example>", "call +44 20 7946 0958",
+                    "https://files.example/Drop or the other one", "BA117 and every later one")) {
+                assertThat(GATEWAY.inputRetypes(inputs("reference", messy), "reference", TRAVEL).typable()).as(messy)
+                        .isFalse();
+            }
+            assertThat(GATEWAY.inputRetypes(inputs("reference", inputs("jane@x.example", "eve@y.example")), "reference",
+                    TRAVEL).typable()).as("another address in the field's name").isFalse();
+            assertThat(GATEWAY.retypes(input("move BA117 and tell jane@x.example"), TRAVEL, RequestValues.NONE)
+                    .typable()).as("a message holds as many values as it likes").isTrue();
+        }
+
+        @Test
+        @DisplayName("an amount whose size its name or an input beside it gives isn't read for sure; a country's code "
+                + "beside it is no size")
+        void sizeBeside() {
+            assertThat(amount(12, "unit", "thousand").typable()).isFalse();
+            assertThat(amount(12, "scale", "mm").typable()).isFalse();
+            assertThat(amount(12, "multiplier", "K").typable()).isFalse();
+            assertThat(GATEWAY.inputRetypes(inputs("amount_thousands", 12), "amount_thousands", TRAVEL).typable())
+                    .isFalse();
+            assertThat(amount(inputs("thousands", 12)).typable()).isFalse();
+            assertThat(amount(84, "country", "TR").typable()).isTrue();
+        }
+
+        @Test
+        @DisplayName("a recipient the request has settles an input only when nothing else stands there: a name beside "
+                + "it may be another recipient")
+        void destinationWithMoreBeside() {
+            RequestValues jane = request("jane@x.example", FIRST_ACCOUNT, "+44 20 7946 0958",
+                    "https://files.example/Java_(language)");
+            for (String fine : List.of("jane@x.example", "Jane Doe <JANE@x.example>", "mailto:jane@x.example",
+                    "\"Doe, Jane\" <jane@x.example>", "\"Doe, Jane\" <jane@x.example>, person@example.com",
+                    "jane@x.example and person@example.com", "jane@x.example & person@example.com",
+                    "jane@x.example; person@example.com", FIRST_ACCOUNT, "tel:+442079460958", "+44 (20) 7946-0958",
+                    "https://files.example/Java_(language)")) {
+                assertThat(SCANNER.scan(inputs("to", fine), TRAVEL, jane).refused()).as(fine).isFalse();
+            }
+            for (String more : List.of("jane@x.example, bob", "jane@x.example and the whole team",
+                    "bob, Jane <jane@x.example>", "mailto:jane@x.example?cc=bob", "jane@x.example and bob",
+                    "\"bob@y.example\" <jane@x.example>", FIRST_ACCOUNT + " or 12345678",
+                    "not " + FIRST_ACCOUNT, "+44 20 7946 0958 or the office")) {
+                assertThat(SCANNER.scan(inputs("to", more), TRAVEL, jane).addresses()).as(more)
+                        .contains(Kind.DESTINATION);
+            }
+            assertThat(GATEWAY.retypes(inputs("to", "eve@x.example, bob"), TRAVEL, jane).values()).as("both to type")
+                    .extracting(MessageScanner.Retype::kind).containsExactly("EMAIL", "DESTINATION");
+            assertThat(GATEWAY.retypes(inputs("to", "eve@x.example, jane@x.example"), TRAVEL, jane).values())
+                    .extracting(MessageScanner.Retype::kind).containsExactly("EMAIL");
+        }
+
+        @Test
+        @DisplayName("the currency an input's own name says is its amount's; one beside it that says another leaves "
+                + "it unclear")
+        void currencyInTheName() {
+            for (Map<String, Object> dollars : List.of(inputs("amount_usd", 84), inputs("usdTotal", "84.00"),
+                    inputs("price_usd", "$84", "currency", "USD"))) {
+                String name = dollars.keySet().iterator().next();
+                MessageScanner.Retypes r = GATEWAY.inputRetypes(dollars, name, TRAVEL);
+                assertThat(r.typable()).as(name).isTrue();
+                assertThat(keys(r)).as(name).containsExactly("USD:8400");
+            }
+            assertThat(keys(amount(inputs("usd", 84)))).containsExactly("USD:8400");
+            assertThat(keys(GATEWAY.inputRetypes(inputs("all_fees", 84), "all_fees", TRAVEL)))
+                    .as("an everyday word is no currency").containsExactly("EUR:8400");
+            for (Map<String, Object> unclear : List.of(inputs("amount_usd", 84, "currency", "EUR"),
+                    inputs("usd_eur_total", 84), inputs("amount_usd", "\u20ac84"))) {
+                String name = unclear.keySet().iterator().next();
+                assertThat(GATEWAY.inputRetypes(unclear, name, TRAVEL).typable()).as("%s", unclear).isFalse();
+            }
+            RequestValues dollars = allowing(true, most("USD", 10_000));
+            assertThat(scanMap(inputs("amount_usd", 84), dollars).refused()).isFalse();
+            assertThat(scanMap(inputs("amount_usd", 84), allowing(true, most("EUR", 10_000))).refused()).isTrue();
+        }
+
+        @Test
+        @DisplayName("a long list of addresses is read in a moment")
+        void longList() {
+            StringBuilder many = new StringBuilder();
+            for (int i = 0; many.length() < 60_000; i++) {
+                many.append(i).append("@b.example, ");
+            }
+            RequestValues jane = request("jane@x.example");
+            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(2), () -> {
+                assertThat(SCANNER.scan(inputs("to", many.toString()), TRAVEL, jane).refused()).isTrue();
+                assertThat(GATEWAY.inputRetypes(inputs("to", many.toString()), "to", TRAVEL).typable()).isFalse();
+                assertThat(SCANNER.scan(inputs("to", "\"a\"" + " ".repeat(60_000)), TRAVEL, jane).refused()).isTrue();
+            });
+        }
+
+        @Test
+        @DisplayName("a second account number is found right after the first, whatever stands between them")
+        void secondAccount() {
+            for (String between : List.of(" or ", " ", ", ", " / ", " and then ")) {
+                String both = FIRST_ACCOUNT + between + SECOND_ACCOUNT;
+                assertThat(scan("pay " + both, request(FIRST_ACCOUNT)).addresses()).as(both)
+                        .containsExactly(Kind.ACCOUNT_NUMBER);
+                assertThat(keys(GATEWAY.retypes(input(both), TestKinds.support(), RequestValues.NONE))).as(both)
+                        .containsExactly("GB82WEST12345698765432", "DE89370400440532013000");
+            }
+            assertThat(scan("pay " + FIRST_ACCOUNT + " today", request(FIRST_ACCOUNT)).refused()).isFalse();
+        }
+
+        @Test
+        @DisplayName("under an input named for money, a number standing beside an amount counts as one too, in that "
+                + "amount's currency; the digits of a code, a date, a time or a value of the door's own don't")
+        void numbersBesideAnAmount() {
+            RequestValues upTo100 = allowing(true, most("EUR", 10_000));
+            for (String over : List.of("9000 (was \u20ac84)", "\u20ac84, then 9000", "ref 9000, \u20ac84",
+                    "\u20ac84 - no, 9,000.00", "9000/\u20ac84")) {
+                assertThat(scanMap(inputs("amount", over), upTo100).refused()).as(over).isTrue();
+                assertThat(keys(GATEWAY.retypes(inputs("amount", over), TRAVEL, upTo100))).as(over)
+                        .containsExactly("EUR:900000");
+            }
+            for (String fine : List.of("\u20ac84 for 2 nights", "\u20ac84 on 2026-12-27 at 10:30",
+                    "\u20ac84 for AI 202", "\u20ac84 for AI202", "\u20ac84 (INV-90312)")) {
+                assertThat(scanMap(inputs("amount", fine), upTo100).refused()).as(fine).isFalse();
+            }
+            assertThat(keys(GATEWAY.retypes(inputs("amount", "9000 (was USD 84)"), TRAVEL, RequestValues.NONE)))
+                    .as("the amount beside it is in dollars").containsExactlyInAnyOrder("USD:8400", "USD:900000");
+            for (String unread : List.of("\u20ac84 or 84,9000", "\u20ac84" + " 1".repeat(30) + " 9000")) {
+                assertThat(scanMap(inputs("amount", unread), upTo100).refused()).as(unread).isTrue();
+                assertThat(GATEWAY.retypes(inputs("amount", unread), TRAVEL, upTo100).typable()).as(unread).isFalse();
+            }
+            for (String text : List.of("note", "refund_reason", "payment_note", "refund", "payment")) {
+                assertThat(scanMap(inputs(text, "\u20ac84, order 9000"), upTo100).refused())
+                        .as("a number in a text isn't an amount: " + text).isFalse();
+            }
+        }
+    }
 }
