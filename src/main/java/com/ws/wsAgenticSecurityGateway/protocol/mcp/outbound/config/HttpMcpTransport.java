@@ -2,7 +2,10 @@ package com.ws.wsAgenticSecurityGateway.protocol.mcp.outbound.config;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ws.wsAgenticSecurityGateway.capabilityRegistry.pin.EndpointFingerprint;
+import com.ws.wsAgenticSecurityGateway.common.crypto.CredentialMask;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import lombok.extern.slf4j.Slf4j;
@@ -16,6 +19,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -30,6 +34,13 @@ public class HttpMcpTransport implements McpClientTransport {
     private final ObjectMapper mapper;
     private final AtomicBoolean connected;
     private final int timeout;
+    /**
+     * The gateway's own credentials every call to this server carries, in its address or its headers. Whatever the
+     * server says comes in through this class, so they're taken out of it here, before anything else reads it: a
+     * provider over its limit, for one, answers with the key it was called with.
+     */
+    private final CredentialMask sent;
+    private final AtomicBoolean repeatReported = new AtomicBoolean(false);
 
     private Thread sseThread;
     private volatile HttpURLConnection sseConnection;
@@ -59,6 +70,7 @@ public class HttpMcpTransport implements McpClientTransport {
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
         this.connected = new AtomicBoolean(false);
         this.timeout = timeout;
+        this.sent = CredentialMask.sentWith(baseUrl, headers);
 
  log.debug("HTTP MCP Transport created for: {}", baseUrl);
     }
@@ -76,6 +88,7 @@ public class HttpMcpTransport implements McpClientTransport {
     @Override
     public Mono<Void> sendMessage(McpSchema.JSONRPCMessage message) {
         return Mono.fromRunnable(() -> {
+            CredentialMask hidden = carriedBy(requestOverrideHeaders.get());
             try {
                 String json = mapper.writeValueAsString(message);
  log.debug("Sending a message ({} characters)", json.length()); // never its body: inputs (build order step 58)
@@ -109,7 +122,7 @@ public class HttpMcpTransport implements McpClientTransport {
                     try (var es = conn.getErrorStream()) {
                         if (es != null) {
                             log.debug("Session not found at the tool server: {}",
-                                    new String(es.readAllBytes(), StandardCharsets.UTF_8));
+                                    hidden.mask(new String(es.readAllBytes(), StandardCharsets.UTF_8)));
                         }
                     } catch (Exception ignored) {
                         // the answer's text is only for the debug log
@@ -149,13 +162,13 @@ public class HttpMcpTransport implements McpClientTransport {
  log.debug("Got SSE stream");
                     connected.set(true);
                     sseConnection = conn;
-                    startSseReader(conn);
+                    startSseReader(conn, hidden);
                 } else {
                     try (var is = conn.getInputStream()) {
                         String resp = new String(is.readAllBytes(), StandardCharsets.UTF_8);
                         if (!resp.trim().isEmpty()) {
  log.debug("Got a JSON answer ({} characters)", resp.length()); // never its body: a tool's reply
-                            processMessage(resp);
+                            processMessage(resp, hidden);
                         }
                     }
                     connected.set(true);
@@ -175,8 +188,9 @@ public class HttpMcpTransport implements McpClientTransport {
                 if (!(e instanceof DownstreamHttpException)) {
                     lose(LinkProblem.of(e));
                 }
-                log.error("Send failed: {}", e.getMessage());
-                throw new RuntimeException(e);
+                Exception told = withoutCredentials(e, hidden);
+                log.error("Send failed: {}", told.getMessage());
+                throw new RuntimeException(told);
             } finally {
                 requestOverrideHeaders.remove();
             }
@@ -272,7 +286,7 @@ public class HttpMcpTransport implements McpClientTransport {
         }
     }
 
-    private void startSseReader(HttpURLConnection conn) {
+    private void startSseReader(HttpURLConnection conn, CredentialMask hidden) {
         sseThread = new Thread(() -> {
             try (BufferedReader r = new BufferedReader(
                     new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -289,7 +303,7 @@ public class HttpMcpTransport implements McpClientTransport {
                         data.setLength(0);
                         if (!msg.isEmpty()) {
  log.debug("Got a stream message ({} characters)", msg.length()); // never its body
-                            processMessage(msg);
+                            processMessage(msg, hidden);
                         }
                     }
                 }
@@ -312,11 +326,59 @@ public class HttpMcpTransport implements McpClientTransport {
         sseThread.start();
     }
 
-    private void processMessage(String json) {
+    /** What one call carries: this server's credentials, and the agent's own when it brought them for the call. */
+    private CredentialMask carriedBy(Map<String, String> overrides) {
+        return overrides == null || overrides.isEmpty() ? sent
+                : sent.and(CredentialMask.sentWith(null, overrides));
+    }
+
+    /**
+     * A failure without the credentials the call carried: an error's text is the server's own, and Java's can quote the
+     * address or a header (one with a line break in it, say). The same failure when it holds none.
+     */
+    private Exception withoutCredentials(Exception failure, CredentialMask hidden) {
+        String cleaned = hidden.mask(failure.getMessage());
+        if (Objects.equals(cleaned, failure.getMessage())) {
+            return failure;
+        }
+        if (failure instanceof DownstreamHttpException) {
+            reportRepeat();
+            return new DownstreamHttpException(cleaned);
+        }
+        return new IOException(cleaned);
+    }
+
+    /**
+     * A message from the server, without the credentials the call carried. It's cleaned as JSON, value by value, so its
+     * shape stays as it was; one that holds none is read exactly as it came.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> read(String json, CredentialMask hidden) throws IOException {
+        if (!hidden.isEmpty()) {
+            JsonNode answer = mapper.readTree(json);
+            JsonNode cleaned = hidden.maskTree(answer);
+            if (cleaned != answer) {
+                reportRepeat();
+                return mapper.convertValue(cleaned, Map.class);
+            }
+        }
+        return mapper.readValue(json, Map.class);
+    }
+
+    /** Says that this server repeats credentials: once per connection as a warning, never which one or its value. */
+    private void reportRepeat() {
+        String said = "The tool server at {} repeated a credential the gateway called it with; it was taken out of the "
+                + "answer";
+        if (repeatReported.compareAndSet(false, true)) {
+            log.warn(said, EndpointFingerprint.originOf(baseUrl));
+        } else {
+            log.debug(said, EndpointFingerprint.originOf(baseUrl));
+        }
+    }
+
+    private void processMessage(String json, CredentialMask hidden) {
         try {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> raw = mapper.readValue(json, Map.class);
-            McpSchema.JSONRPCMessage msg = parseMessage(raw);
+            McpSchema.JSONRPCMessage msg = parseMessage(read(json, hidden));
 
             if (messageHandler != null) {
                 messageHandler.apply(Mono.just(msg))

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.ws.wsAgenticSecurityGateway.common.crypto.CredentialMask;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.CapabilityResult;
 import com.ws.wsAgenticSecurityGateway.orchestration.model.Hop;
 import com.ws.wsAgenticSecurityGateway.protocol.a2a.outbound.A2aAgentDirectory;
@@ -18,6 +19,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -98,7 +100,10 @@ public class A2aAdapter implements ProtocolAdapter {
         String requestBody = buildMessageSend(skillId, extractInput(argsJson), hop.continues(), hop.finishNote());
         String obo = OboTokenHolder.get();
 
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(endpoint))
+        // The pass is this agent's alone, and its address may hold a key: neither may come back in what it answers.
+        CredentialMask hidden = CredentialMask.sentWith(endpoint,
+                obo != null ? Map.of("Authorization", "Bearer " + obo) : null);
+        HttpRequest.Builder builder = HttpRequest.newBuilder(addressOf(endpoint, agentName))
                 .timeout(Duration.ofSeconds(timeoutSeconds))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json")
@@ -111,13 +116,23 @@ public class A2aAdapter implements ProtocolAdapter {
             log.info("[{}] A2A dispatch → agent='{}', skill='{}' (obo={})",
                     correlationId, agentName, skillId, obo != null ? "attached" : "none");
             HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-            return parseResult(response, agentName, skillId);
+            return parseResult(response, agentName, hidden);
         } catch (IllegalStateException e) {
             throw e;
         } catch (Exception e) {
+            String why = hidden.mask(e.getMessage());
             log.error("[{}] A2A dispatch failed for agent '{}' skill '{}': {}",
-                    correlationId, agentName, skillId, e.getMessage());
-            throw new IllegalStateException("A2A skill invocation failed: " + e.getMessage(), e);
+                    correlationId, agentName, skillId, why);
+            throw new IllegalStateException("A2A skill invocation failed: " + why, e);
+        }
+    }
+
+    /** The agent's address; one that isn't valid is named without quoting it, since it may hold a key. */
+    private static URI addressOf(String endpoint, String agentName) {
+        try {
+            return URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            throw new NotSentException("The address of agent '" + agentName + "' isn't valid");
         }
     }
 
@@ -173,14 +188,14 @@ public class A2aAdapter implements ProtocolAdapter {
         }
     }
 
-    private CapabilityResult parseResult(HttpResponse<String> response, String agentName, String skillId) {
+    private CapabilityResult parseResult(HttpResponse<String> response, String agentName, CredentialMask hidden) {
         if (response.statusCode() / 100 != 2) {
             throw new IllegalStateException("A2A skill invocation failed: HTTP " + response.statusCode()
                     + " from agent '" + agentName + "'");
         }
         JsonNode body;
         try {
-            body = mapper.readTree(response.body());
+            body = hidden.maskTree(mapper.readTree(response.body()));
         } catch (Exception e) {
             throw new IllegalStateException("A2A skill invocation failed: unparseable response from '" + agentName + "'", e);
         }

@@ -103,6 +103,44 @@ class A2aAdapterTest {
     }
 
     @Test
+    void whatTheAgentAnswers_neverHoldsItsPassOrTheKeyInItsAddress() {
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl + "/?api_key=Ad-Key-4242"));
+        OboTokenHolder.set("header1.claims2.signature3");
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"message\",\"role\":\"agent\","
+                + "\"messageId\":\"m1\",\"parts\":[{\"kind\":\"text\",\"text\":\"42 USD, called with "
+                + "header1.claims2.signature3 and Ad-Key-4242\"}]}}";
+
+        CapabilityResult result = adapter.invokeSkill(skillHop(), mapper.valueToTree(Map.of("input", "quote")),
+                "c", LocalDateTime.now(), 1);
+
+        assertThat(capturedAuth.get()).as("the agent itself still gets its pass")
+                .isEqualTo("Bearer header1.claims2.signature3");
+        assertThat(result.fullText()).isEqualTo("42 USD, called with [credential removed] and [credential removed]");
+        assertThat(String.valueOf(result.payload())).doesNotContain("signature3").doesNotContain("Ad-Key-4242");
+    }
+
+    @Test
+    void anAgentsErrorThatRepeatsItsPass_isToldWithoutIt() {
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
+        OboTokenHolder.set("header1.claims2.signature3");
+        cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"error\":{\"code\":-32000,"
+                + "\"message\":\"Bearer header1.claims2.signature3 was turned down\"}}";
+
+        assertThatThrownBy(() -> adapter.invokeSkill(skillHop(), mapper.valueToTree(Map.of("input", "quote")),
+                "c", LocalDateTime.now(), 1)).isInstanceOf(PeerErrorReplyException.class)
+                .hasMessage("A2A skill invocation failed: [credential removed] was turned down");
+    }
+
+    @Test
+    void anAddressThatIsntValid_isNamedWithoutQuotingIt() {
+        when(directory.resolve("billing-agent")).thenReturn(Optional.of("http://127.0.0.1/a b?api_key=Ad-Key-4242"));
+
+        assertThatThrownBy(() -> adapter.invokeSkill(skillHop(), mapper.valueToTree(Map.of("input", "quote")),
+                "c", LocalDateTime.now(), 1)).isInstanceOf(NotSentException.class).hasNoCause()
+                .hasMessage("The address of agent 'billing-agent' isn't valid");
+    }
+
+    @Test
     void invokeSkill_sendsSpecMessageSend_attachesOboBearer_andMapsMessageResult() throws Exception {
         when(directory.resolve("billing-agent")).thenReturn(Optional.of(baseUrl));
         cannedResponse = "{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"kind\":\"message\",\"role\":\"agent\","
