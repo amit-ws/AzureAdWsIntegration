@@ -1323,6 +1323,54 @@ class PackStoreTest {
     }
 
     @Test
+    @DisplayName("A door's tools are named by the changes its pack has in force through them, never by a look-up or a "
+            + "send; drafts, a removed pack, another door and another tenant name none")
+    void changeToolsInForceOnly() {
+        assertThat(store.kinds(TENANT, CONSOLE).changeTools()).isEmpty();
+        install(CONSOLE, "finance");
+        assertThat(store.kinds(TENANT, CONSOLE).changeTools()).as("drafts").isEmpty();
+        approveFinance();
+        com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds k = store.kinds(TENANT, CONSOLE);
+        assertThat(k.changeTools()).isEqualTo(Map.of("broker_place_order", "order"));
+        assertThat(k.changeThrough("broker_place_order")).contains("order");
+        assertThat(k.changeThrough("broker_send_report")).as("a send the pack names").isEmpty();
+        assertThat(store.kinds(TENANT, "helpdesk-app").changeTools()).as("another door").isEmpty();
+        assertThat(store.kinds("another-tenant", CONSOLE).changeTools()).as("another tenant").isEmpty();
+        store.remove(TENANT, CONSOLE, REASON, "sub-admin", "Admin A", "r");
+        assertThat(store.kinds(TENANT, CONSOLE).changeTools()).as("removed").isEmpty();
+    }
+
+    @Test
+    @DisplayName("A tool two of a pack's changes go through is named by neither, so a card never names the wrong one; "
+            + "a change that isn't in force, or whose tools can't be read, names none")
+    void changeToolsNamedByOneChange() {
+        PackStore.DoorPack p = new PackStore.DoorPack("desk", "support", 1, List.of(
+                action("refund", "CHANGE", PackStore.State.IN_FORCE, "create_refund", "adjust"),
+                action("credit", "CHANGE", PackStore.State.IN_FORCE, "adjust", "add_credit"),
+                action("credit-again", "CHANGE", PackStore.State.IN_FORCE, "adjust"),
+                action("cancel", "CHANGE", PackStore.State.DRAFT, "cancel_order"),
+                action("look-up", "READ", PackStore.State.IN_FORCE, "get_payment"),
+                action("reply", "SEND", PackStore.State.IN_FORCE, "reply_to_ticket"),
+                item("ACTION", "close", "not json", PackStore.State.IN_FORCE),
+                item("FORM", "refund", "{\"effect\":\"CHANGE\"}", PackStore.State.IN_FORCE)));
+        assertThat(PackStore.changeToolsInForce(p))
+                .isEqualTo(Map.of("billing_create_refund", "refund", "billing_add_credit", "credit"));
+        assertThat(PackStore.changeToolsInForce(new PackStore.DoorPack("desk", null, null, List.of()))).isEmpty();
+    }
+
+    /** One of a pack's actions, relying on these tools of the billing server. */
+    private static PackStore.ItemView action(String key, String effect, PackStore.State state, String... tools) {
+        List<String> needs = new ArrayList<>();
+        for (String tool : tools) {
+            needs.add("{\"protocol\":\"MCP\",\"owner\":\"billing\",\"key\":\"" + tool + "\"}");
+        }
+        IntentPackItemEntity row = IntentPackItemEntity.builder().id(UUID.randomUUID()).section("ACTION").itemKey(key)
+                .body("{\"effect\":\"" + effect + "\"}").needs("[" + String.join(",", needs) + "]").build();
+        return new PackStore.ItemView(row, PackSection.ACTION, state, null, null, false, null, List.of(),
+                List.of(), null, null, null, List.of());
+    }
+
+    @Test
     @DisplayName("Build order step 114: a door's plans are those its pack has in force, each step asking for what its "
             + "request form reads, and each form is a step of its own; drafts, a removed pack, another door and "
             + "another tenant give none")

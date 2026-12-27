@@ -46,6 +46,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -757,7 +758,8 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
         }
         return PackKinds.doorKinds(byKey, forms, p.pack()).withAliases(PackKinds.aliases(byKey, aliases))
-                .withDirections(directionsInForce(p)).withMoneyTools(moneyToolsInForce(p));
+                .withDirections(directionsInForce(p)).withMoneyTools(moneyToolsInForce(p))
+                .withChangeTools(changeToolsInForce(p));
     }
 
     /**
@@ -783,6 +785,33 @@ public class PackStore implements org.springframework.beans.factory.SmartInitial
             }
         }
         return out;
+    }
+
+    /**
+     * The change each tool makes at a door: the key of the one change in force that relies on it, by the name agents
+     * see. A tool several changes rely on has none, so a card never names the wrong one; a change whose body or tools
+     * can't be read names no tool.
+     */
+    static Map<String, String> changeToolsInForce(DoorPack p) {
+        Map<String, Set<String>> changes = new TreeMap<>();
+        for (ItemView i : p.items()) {
+            if (i.section() != PackSection.ACTION || i.state() != State.IN_FORCE) {
+                continue;
+            }
+            try {
+                if ("CHANGE".equals(MAPPER.readTree(i.row().getBody()).path(PackCatalog.EFFECT).asText())) {
+                    for (PackFile.Need n : needsOf(i.row())) {
+                        if (n != null && n.protocol() != null && n.owner() != null && n.key() != null) {
+                            changes.computeIfAbsent(publicName(n.protocol(), n.owner(), n.key()), t -> new TreeSet<>())
+                                    .add(i.row().getItemKey());
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                // Left out: an action that can't be read names no tool.
+            }
+        }
+        return soleActions(changes);
     }
 
     /** The ways a change may go at a door (build order step 79), from its pack's actions in force. */

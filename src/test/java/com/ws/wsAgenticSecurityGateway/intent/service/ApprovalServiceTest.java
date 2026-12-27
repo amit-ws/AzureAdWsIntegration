@@ -2496,6 +2496,74 @@ class ApprovalServiceTest {
                 .doesNotContain(taskId.toString());
     }
 
+    /** The support door, whose pack's refund goes through the refund tool. */
+    private void refundsNamed() {
+        service.setKinds(ValueKinds.always(TestKinds.support()
+                .withChangeTools(Map.of("billing_create_refund", "refund"))));
+    }
+
+    @Test
+    @DisplayName("A refund's card says what its tool does, by the config pack's word for it, and how much money it "
+            + "moves, with its currency; its exact values stay beside them")
+    void cardNamesTheChangeAndItsMoney() {
+        cardWords("advisor", TENANT);
+        refundHold(84, "USD");
+        refundsNamed();
+        assertThat(roles(onlyCard())).containsEntry("does", "refund").containsEntry("amount", "USD 84.00")
+                .containsEntry("targets", List.of("PAY-90314")).containsEntry("action", "requested_by_customer")
+                .containsEntry("quantity", "84");
+    }
+
+    @Test
+    @DisplayName("A card's money is read as it is counted: in the step's own currency, or the door's when it names "
+            + "none; a value that isn't one plain number, or whose currency can't be read, is no amount, and the card "
+            + "shows it only as it is")
+    void cardMoneyInItsOwnCurrency() {
+        cardWords("advisor", TENANT);
+        List<List<Object>> cases = List.of(List.of("1500", "EUR", "EUR 1500.00", "1500"),
+                List.of(" 8,400.50 ", "USD", "USD 8400.50", "8,400.50"),
+                List.of(42.5, "", "USD 42.50", "42.5"), List.of(42.5, "the usual", "", "42.5"),
+                List.of(42.005, "USD", "", "42.005"), List.of(-42, "USD", "", "-42"),
+                List.of("42 or 50", "USD", "", "42 or 50"),
+                // Each holds an amount that isn't what the whole value says.
+                List.of("84 (was USD 90)", "USD", "", "84 (was USD 90)"),
+                List.of("ref 90312 USD 84", "USD", "", "ref 90312 USD 84"),
+                List.of("not 84 USD", "USD", "", "not 84 USD"), List.of("84 EUR", "USD", "", "84 EUR"));
+        for (List<Object> c : cases) {
+            rows.clear();
+            refundHold(c.get(0), "".equals(c.get(1)) ? null : (String) c.get(1));
+            refundsNamed();
+            assertThat(roles(onlyCard())).as(c.toString()).containsEntry("does", "refund")
+                    .containsEntry("amount", "".equals(c.get(2)) ? null : c.get(2)).containsEntry("quantity", c.get(3));
+        }
+    }
+
+    @Test
+    @DisplayName("A number of shares is no amount of money; a tool no change of the pack goes through has no word for "
+            + "what it does; and a look-up or a send never has one")
+    void cardNamesNoChange() {
+        cardWords("advisor", TENANT);
+        service.setKinds(ValueKinds.always(TestKinds.finance()
+                .withChangeTools(Map.of(ORDER, "order", QUOTE, "look", SEND_TOOL, "mail"))));
+        Map<String, Object> order = new HashMap<>(Map.of("symbol", "MSFT", "side", "BUY", "quantity", 10));
+        UUID id = hold(ORDER, order, ORDER_SCHEMA, facts("WRITE", IntentFacts.CHANGE_NOT_CONFIRMED),
+                chain("advisor", true), false, AGENT_ID, "intent-confirm-order");
+        assertThat(roles(onlyCard())).containsEntry("does", "order").containsEntry("amount", null)
+                .containsEntry("quantity", "10");
+        service.setKinds(TestKinds.financeEverywhere());
+        assertThat(roles(onlyCard())).as("the pack names no change through it").containsEntry("does", null);
+        rows.get(id).setStatus("REJECTED");
+
+        service.setKinds(ValueKinds.always(TestKinds.finance()
+                .withChangeTools(Map.of(QUOTE, "look", SEND_TOOL, "mail"))));
+        UUID read = quoteHold();
+        assertThat(roles(onlyCard())).as("a look-up").containsEntry("does", null).containsEntry("amount", null);
+        rows.get(read).setStatus("REJECTED");
+        hold(SEND_TOOL, new HashMap<>(Map.of("to", "me", "body", "x")), SEND_SCHEMA, facts("SEND",
+                IntentFacts.ANY_SEND), chain("advisor", true), false, AGENT_ID, "intent-confirm-send");
+        assertThat(roles(onlyCard())).as("a send").containsEntry("does", null).containsEntry("amount", null);
+    }
+
     @Test
     @DisplayName("build order step 79: the request's first card for a change or a send says what the gateway "
             + "understood the request to be, once; a look-up's card, a later change or send, and a card with no "

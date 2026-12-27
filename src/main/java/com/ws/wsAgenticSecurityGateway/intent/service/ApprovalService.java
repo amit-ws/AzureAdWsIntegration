@@ -5,6 +5,7 @@ import com.ws.wsAgenticSecurityGateway.audit.service.AuditGapTracker;
 import com.ws.wsAgenticSecurityGateway.intent.kind.MessageScanner;
 import com.ws.wsAgenticSecurityGateway.intent.kind.DoorKinds;
 import com.ws.wsAgenticSecurityGateway.intent.kind.ValueKinds;
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 import com.ws.wsAgenticSecurityGateway.intent.wording.ReasonCode;
 import com.ws.wsAgenticSecurityGateway.intent.wording.Wording;
 import com.ws.wsAgenticSecurityGateway.intent.wording.WordingKey;
@@ -2205,7 +2206,7 @@ public class ApprovalService {
         StoredLabel held = w != null ? heldLabel(env, r) : null;
         DoorKinds cardKinds = w != null ? cardKinds(task, env.tenant(), personApp) : null;
         card.put("effect", effect(env));
-        Map<String, Object> roles = w != null ? roles(held, env, values, task, cardKinds) : null;
+        Map<String, Object> roles = w != null ? roles(held, env, values, task, cardKinds, scanner()) : null;
         card.put("roles", blind ? null : roles);
         card.put("agent", w != null ? agentName(w.agents(), env, agentNames) : null);
         card.put("request", w != null && stored != null && w.views() != null ? w.views().summary(stored) : null);
@@ -2464,12 +2465,13 @@ public class ApprovalService {
     /**
      * The values the step's label gives a role (engine plan step 16): its targets (at most the summary's number by
      * value, the rest counted), its action, its quantity and its recipient, each exactly as the card's values hold it,
-     * and whether that recipient is the person who asked (null when that can't be known). Only under the label the
+     * and whether that recipient is the person who asked (null when that can't be known). A change also carries what
+     * the door's config pack calls it, and its quantity as an amount of money when it is one. Only under the label the
      * step was held with: none for a tool nobody reviewed, a label that didn't match the tool, or a label whose effect
      * has changed since.
      */
     static Map<String, Object> roles(StoredLabel held, HoldEnvelope env, Map<String, Object> values,
-                                     TaskEnvelope task, DoorKinds kinds) {
+                                     TaskEnvelope task, DoorKinds kinds, MessageScanner scanner) {
         String effect = effect(env);
         if (held == null || values == null || effect == null || env.flags().labelBroken()
                 || env.capability() == null) {
@@ -2484,6 +2486,9 @@ public class ApprovalService {
         String to = label.recipient(values).orElse(null);
         String ownerEmail = task != null && task.owner() != null ? task.owner().email() : null;
         Map<String, Object> out = new LinkedHashMap<>();
+        out.put("does", label.effect() == ToolEffect.WRITE && kinds != null
+                ? kinds.changeThrough(env.capability().publicName()).orElse(null) : null);
+        out.put("amount", moneyOf(values, label.quantityArg(), kinds, scanner));
         out.put("targets", List.copyOf(targets.subList(0, listed)));
         out.put("moreTargets", targets.size() - listed);
         out.put("action", label.action(values).orElse(null));
@@ -2498,6 +2503,25 @@ public class ApprovalService {
                 .anyMatch(f -> kinds != null ? kinds.same(DoorKinds.RECIPIENT, f, to) : f.equalsIgnoreCase(to.trim()))
                 ? Boolean.TRUE : null);
         return out;
+    }
+
+    /**
+     * An input as an amount of money with its currency ("USD 84.00"), read as the limits on money read it. Null for an
+     * input that holds no money, and unless its whole value is one plain number read for sure: "84 (was USD 90)" holds
+     * an amount that isn't what the value says, so the card shows it only as it is.
+     */
+    private static String moneyOf(Map<String, Object> values, String input, DoorKinds kinds, MessageScanner scanner) {
+        Object value = input == null ? null : values.get(input);
+        if (!(value instanceof Number) && !(value instanceof String s && s.strip().matches("[0-9][0-9.,]*"))) {
+            return null;
+        }
+        MessageScanner.Retypes read = scanner.inputRetypes(values, input, kinds);
+        if (!read.typable() || read.values().size() != 1
+                || !read.values().get(0).kind().startsWith(MessageScanner.AMOUNT_KIND + ":")) {
+            return null;
+        }
+        String[] amount = read.values().get(0).key().split(":", 2);
+        return MoneyTotals.shown(amount[0], Long.parseLong(amount[1]));
     }
 
     /**

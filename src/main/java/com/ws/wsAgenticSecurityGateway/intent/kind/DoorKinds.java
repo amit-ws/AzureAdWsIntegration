@@ -28,9 +28,12 @@ import java.util.Set;
  * @param moneyTools the tools the door's config pack has an action in force that moves money rely on, by the name
  *                   agents see (build order step 101): a step through one of them moves money even when it doesn't
  *                   say how much
+ * @param changeTools the change each tool makes, as the door's config pack calls it: the key of the one change in force
+ *                   that relies on the tool, by the name agents see, so a card can say what its step does
  */
 public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
-                        ValueAliases aliases, Set<String> directions, Set<String> moneyTools) {
+                        ValueAliases aliases, Set<String> directions, Set<String> moneyTools,
+                        Map<String, String> changeTools) {
 
     /** What a request names: the values a step must be about. */
     public static final String TARGET = "target";
@@ -62,7 +65,7 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
     /** A door's kinds with no tools that move money named (every door before build order step 101). */
     public DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> byKey, ZoneId zone, String pack,
                      ValueAliases aliases, Set<String> directions) {
-        this(byRole, byKey, zone, pack, aliases, directions, Set.of());
+        this(byRole, byKey, zone, pack, aliases, directions, Set.of(), Map.of());
     }
 
     public DoorKinds {
@@ -80,21 +83,32 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
         }
         directions = Collections.unmodifiableSet(ways);
         moneyTools = moneyTools == null ? Set.of() : Set.copyOf(moneyTools);
+        changeTools = changeTools == null ? Map.of() : Map.copyOf(changeTools);
     }
 
     /** The same kinds with these approved aliases (build order step 78). */
     public DoorKinds withAliases(ValueAliases other) {
-        return new DoorKinds(byRole, byKey, zone, pack, other, directions, moneyTools);
+        return new DoorKinds(byRole, byKey, zone, pack, other, directions, moneyTools, changeTools);
     }
 
     /** The same kinds with these ways a change may go (build order step 79). */
     public DoorKinds withDirections(Set<String> ways) {
-        return new DoorKinds(byRole, byKey, zone, pack, aliases, ways, moneyTools);
+        return new DoorKinds(byRole, byKey, zone, pack, aliases, ways, moneyTools, changeTools);
     }
 
     /** The same kinds with these tools that move money (build order step 101). */
     public DoorKinds withMoneyTools(Set<String> tools) {
-        return new DoorKinds(byRole, byKey, zone, pack, aliases, directions, tools);
+        return new DoorKinds(byRole, byKey, zone, pack, aliases, directions, tools, changeTools);
+    }
+
+    /** The same kinds with the change each of these tools makes. */
+    public DoorKinds withChangeTools(Map<String, String> tools) {
+        return new DoorKinds(byRole, byKey, zone, pack, aliases, directions, moneyTools, tools);
+    }
+
+    /** What the door's config pack calls the change this tool makes; empty when it names none, or more than one. */
+    public Optional<String> changeThrough(String publicName) {
+        return Optional.ofNullable(publicName == null ? null : changeTools.get(publicName));
     }
 
     /** Whether the door's config pack has an action in force that moves money through this tool (step 101). */
@@ -126,7 +140,8 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
     /** The same kinds read in another time zone. */
     public DoorKinds inZone(ZoneId other) {
         ZoneId z = other == null ? ZoneOffset.UTC : other;
-        return z.equals(zone) ? this : new DoorKinds(byRole, byKey, z, pack, aliases, directions, moneyTools);
+        return z.equals(zone) ? this
+                : new DoorKinds(byRole, byKey, z, pack, aliases, directions, moneyTools, changeTools);
     }
 
     /** The kind a part of a request is read as. */

@@ -142,6 +142,21 @@ class DoorKindsTest {
     }
 
     @Test
+    @DisplayName("The change a tool makes is the one the door names for it, kept whatever else about the door is set; "
+            + "any other tool, and a door that names none, has none")
+    void changeTools() {
+        DoorKinds d = DoorKinds.NONE.withChangeTools(Map.of("billing_create_refund", "refund"));
+        assertThat(d.changeThrough("billing_create_refund")).contains("refund");
+        assertThat(d.changeThrough("billing_get_payment")).isEmpty();
+        assertThat(d.changeThrough(null)).isEmpty();
+        assertThat(d.withAliases(ValueAliases.NONE).withDirections(java.util.Set.of("UP"))
+                .withMoneyTools(java.util.Set.of("x")).inZone(ZoneId.of("Asia/Kolkata")).changeTools())
+                .isEqualTo(Map.of("billing_create_refund", "refund"));
+        assertThat(DoorKinds.NONE.changeTools()).isEmpty();
+        assertThat(DoorKinds.NONE.withChangeTools(null).changeTools()).isEmpty();
+    }
+
+    @Test
     @DisplayName("Build order step 113: two values are of one type when the part's kind says so, when it can't tell, or "
             + "when it has no types; what one of them is called is its type, else the kind's own word")
     void types() {
