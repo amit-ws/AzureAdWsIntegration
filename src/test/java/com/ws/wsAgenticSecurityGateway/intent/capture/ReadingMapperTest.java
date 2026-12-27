@@ -91,6 +91,26 @@ class ReadingMapperTest {
     }
 
     @Test
+    @DisplayName("the most a change may be for is on its change parts and on one only asked about, beside no exact "
+            + "number, and never on a look-up or a send")
+    void limitOnHowMany() {
+        TaskSlot ten = new TaskSlot("10", 30, 32);
+        TaskSpec s = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.WRITE, List.of(AI202), null, null, true,
+                new TaskSlot("me", 40, 42), Set.of(), List.of(), List.of(), List.of(), new TaskSlot("all", 50, 53),
+                ten), ACTIONS, MODEL);
+        assertThat(s.quantityMost()).isEqualTo(ten);
+        assertThat(s.quantity()).isNull();
+        for (Clause c : s.clauses()) {
+            assertThat(c.quantityMost()).as("%s", c.effect()).isEqualTo(
+                    c.effect() == Clause.Effect.CHANGE ? ten : null);
+        }
+        assertThat(s.clauses()).extracting(Clause::effect).contains(Clause.Effect.CHANGE, Clause.Effect.SEND,
+                Clause.Effect.READ);
+        assertThat(map(TaskMode.WRITE, List.of(AI202), null, new TaskSlot("2", 1, 2), false, null, Set.of(),
+                List.of()).quantityMost()).isNull();
+    }
+
+    @Test
     @DisplayName("a send with no one named has no recipient; a part with no form in force at the door has no action")
     void sendToNoOne() {
         TaskSpec s = ReadingMapper.map(new ReadingMapper.Reading(TaskMode.READ, List.of(), null, null, true, null,

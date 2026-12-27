@@ -55,7 +55,7 @@ public final class TaskFixtures {
     public static final String REVOKED = "REVOKED";
 
     /** The version of the capture checks that every task records today. */
-    public static final String VALIDATOR = "validator-v6";
+    public static final String VALIDATOR = "validator-v7";
 
     private TaskFixtures() {
     }
@@ -190,6 +190,15 @@ public final class TaskFixtures {
                 spec.earlier(), spec.unmatched());
     }
 
+    /** The same request, whose change is for at most this many, as the reader writes "up to 10". */
+    public static TaskSpec upTo(TaskSpec spec, TaskSlot most) {
+        return new TaskSpec(spec.clauses().stream().map(c -> c.effect() != Clause.Effect.CHANGE ? c
+                : new Clause(c.action(), c.effect(), c.polarity(), c.mood(), c.targets(), c.direction(), c.amount(),
+                null, c.date(), c.newValues(), c.recipients(), c.audience(), c.scope(), c.conditions(), most))
+                .toList(), spec.excluded(), spec.ceilings(), spec.offer(), spec.capture(), spec.earlier(),
+                spec.unmatched());
+    }
+
     /** A task the person typed, as words plus what was understood from them. */
     public static final class SpecBuilder {
         private final TaskMode mode;
@@ -200,6 +209,7 @@ public final class TaskFixtures {
         private final List<String> spanned = new ArrayList<>();
         private String side;
         private String quantity;
+        private String most;
         private boolean sendAsked;
         private String recipient;
         private CaptureInfo capture = modelCapture();
@@ -246,6 +256,13 @@ public final class TaskFixtures {
             return this;
         }
 
+        /** The person set a limit and no exact number: "up to 10". */
+        public SpecBuilder upTo(String value) {
+            this.quantity = null;
+            this.most = value;
+            return this;
+        }
+
         /** The person asked to send the result; {@code to} may be null (no one named). */
         public SpecBuilder send(String to) {
             this.sendAsked = true;
@@ -287,6 +304,7 @@ public final class TaskFixtures {
             }
             TaskSpec spec = spec(mode, open, List.copyOf(built), slotOf(side), slotOf(quantity), sendAsked,
                     slotOf(recipient), capture, ceilings);
+            spec = most == null ? spec : TaskFixtures.upTo(spec, slotOf(most));
             return scope == null ? spec : TaskFixtures.wide(spec, slotOf(scope));
         }
 

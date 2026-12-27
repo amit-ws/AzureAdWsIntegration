@@ -93,8 +93,11 @@ public final class RequestLines {
         String out;
         if (change) {
             String direction = direction(text(p.get(TaskSummary.DIRECTION)));
-            String quantity = text(p.get(TaskSummary.QUANTITY));
-            String size = quantity != null && WHOLE.matcher(quantity).matches() ? quantity : "";
+            String size = whole(p.get(TaskSummary.QUANTITY));
+            String most = whole(p.get(TaskSummary.QUANTITY_MOST));
+            if (size.isEmpty() && !most.isEmpty()) {
+                size = "up to " + most;
+            }
             if (!direction.isEmpty()) {
                 List<String> parts = new ArrayList<>();
                 for (String part : new String[]{direction, size, named}) {
@@ -179,6 +182,12 @@ public final class RequestLines {
 
     private static String text(JsonNode n) {
         return n != null && n.isTextual() ? n.asText() : null;
+    }
+
+    /** A whole number above zero as written, or "" for anything else. */
+    private static String whole(JsonNode n) {
+        String t = text(n);
+        return t != null && WHOLE.matcher(t).matches() ? t : "";
     }
 
     private static boolean isTrue(JsonNode n) {

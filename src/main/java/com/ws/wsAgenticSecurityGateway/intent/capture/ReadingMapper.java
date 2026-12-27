@@ -45,7 +45,8 @@ import java.util.Set;
  * <p>Since build order step 84 a change is written as one part for each value the words set and the targets it goes
  * with ("move AI 202 to B12 and AI 305 to C4": two parts), and a send as one part for each group it tells and the
  * targets it is for ({@link ValuePairs}), so a step must fit one part. The targets tied to no value keep a part of
- * their own with none. Every part keeps the direction, the quantity and the recipient read for the whole request.
+ * their own with none. Every part keeps the direction, the quantity (or the most it may be) and the recipient read for
+ * the whole request.
  */
 public final class ReadingMapper {
 
@@ -75,14 +76,25 @@ public final class ReadingMapper {
      * @param audiences build order step 84: each group the words tell for a send, with the targets it is for
      * @param scope     build order step 86: the words the person typed that ask for data about no one value, as
      *                  written, which the request's read part keeps; null when they typed none
+     * @param most      the most a change may be for, when the words set a limit and no exact number ("up to 10"), or
+     *                  null
      */
     public record Reading(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
                           boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings,
-                          List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences, TaskSlot scope) {
+                          List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences, TaskSlot scope,
+                          TaskSlot most) {
 
         public Reading {
             newValues = newValues == null ? List.of() : newValues.stream().filter(Objects::nonNull).toList();
             audiences = audiences == null ? List.of() : audiences.stream().filter(Objects::nonNull).toList();
+        }
+
+        /** A reading whose words set no limit on how many. */
+        public Reading(TaskMode mode, List<TaskTarget> targets, TaskSlot direction, TaskSlot quantity,
+                       boolean sendAsked, TaskSlot recipient, Set<OfferCause> offer, List<Money> ceilings,
+                       List<ValuePairs.Pair> newValues, List<ValuePairs.Pair> audiences, TaskSlot scope) {
+            this(mode, targets, direction, quantity, sendAsked, recipient, offer, ceilings, newValues, audiences,
+                    scope, null);
         }
 
         /** A reading whose words ask for no data about no one value. */
@@ -179,12 +191,13 @@ public final class ReadingMapper {
                 }
                 clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
                         t.targets(), r.direction(), null, r.quantity(), null, List.copyOf(values), List.of(), null,
-                        null, on));
+                        null, on, r.most()));
             }
             List<TaskTarget> alone = untied(r.newValues(), asked);
             if (!alone.isEmpty() || clauses.isEmpty()) {
                 clauses.add(new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, changeMood,
-                        alone, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null, on));
+                        alone, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null, on,
+                        r.most()));
             }
             // Build order step 86: a change whose words also ask for data about no one value ("close this ticket
             // once all open tickets are checked") reads that data too.
@@ -217,7 +230,8 @@ public final class ReadingMapper {
         if (change && !changeAsked && moods.stream().noneMatch(c -> c.effect() == Clause.Effect.CHANGE)) {
             // "did we rebook BA117?" with no action word read: the reader's change, kept as asked about, never asked.
             moods.add(0, new Clause(a.get(CHANGE), Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.QUESTION,
-                    every, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null));
+                    every, r.direction(), null, r.quantity(), null, List.of(), List.of(), null, null, List.of(),
+                    r.most()));
         }
         if (send && !sendAsked && moods.stream().noneMatch(c -> c.effect() == Clause.Effect.SEND)) {
             moods.add(new Clause(a.get(SEND), Clause.Effect.SEND, Clause.Polarity.DO, Clause.Mood.QUESTION, every,

@@ -11,6 +11,7 @@ import com.ws.wsAgenticSecurityGateway.intent.model.TaskMode;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSlot;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskSpec;
 import com.ws.wsAgenticSecurityGateway.intent.model.TaskTarget;
+import com.ws.wsAgenticSecurityGateway.intent.money.MoneyTotals;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,7 +28,8 @@ import java.util.regex.Pattern;
  * dashboard's task card. Never the person's words, offsets into them, capture internals (model, fallback cause), the
  * owner's email or a recipient's address. Values are listed only when they are values of the kind the door reads them
  * as (build order step 61), in the kind's own form; others are only counted. A change's direction is shown only as a
- * code (as a config pack names its directions), a quantity only when it is a value of the door's quantity kind.
+ * code (as a config pack names its directions), a quantity, or the most it may be, only when it is a value of the
+ * door's quantity kind.
  *
  * <p>Format 2 (build order step 54) names its pieces in the engine's own words: the request's kind ("read" or
  * "change"), the values it names and a change's direction. People read a request as one line the gateway words from
@@ -42,8 +44,9 @@ import java.util.regex.Pattern;
  *
  * <p>Since build order step 66 each part, and the request's amounts, also say what the gateway does with each piece
  * ({@link #CHECKS}), so the person sees what is enforced today and what is only kept: {@value #CHECKED} (every step is
- * checked against it), {@value #HANDOVERS} (checked when work is handed to another assistant, kept on the assistant's
- * own steps) or {@value #RECORDED} (kept with the request, not checked yet).
+ * checked against it) or {@value #RECORDED} (kept with the request, not checked yet). A summary recorded before the
+ * checks of build order step 101 were named here may also say "handovers" for an amount: checked when work is handed to
+ * another assistant.
  *
  * <p>Since build order step 67 a part may be asked not to be done ({@link #ASKED} false), and the values a request
  * leaves out are listed ({@link #EXCLUDED}: the values of the door's kind by name, the rest only counted; null when it
@@ -73,6 +76,8 @@ final class TaskSummary {
     static final String FALLBACK = "fallback";
     static final String DIRECTION = "direction";
     static final String QUANTITY = "quantity";
+    /** The most a change may be for ("up to 10"), on a summary only when the request sets such a limit. */
+    static final String QUANTITY_MOST = "quantityMost";
     static final String SEND = "send";
     static final String TO = "to";
     // Build order step 64: each part of the request, the amounts it names and why it may offer to add values.
@@ -95,7 +100,6 @@ final class TaskSummary {
     // Build order step 66: what the gateway does with each piece of a request.
     static final String CHECKS = "checks";
     static final String CHECKED = "checked";
-    static final String HANDOVERS = "handovers";
     static final String RECORDED = "recorded";
     // Build order step 67: the values the request leaves out.
     static final String EXCLUDED = "excluded";
@@ -140,6 +144,9 @@ final class TaskSummary {
         out.put(FALLBACK, fallback);
         out.put(DIRECTION, change ? direction(spec.direction()) : null);
         out.put(QUANTITY, change ? quantity(spec.quantity(), k) : null);
+        if (change && spec.quantityMost() != null) {
+            out.put(QUANTITY_MOST, quantity(spec.quantityMost(), k));
+        }
         out.put(SEND, spec.sendAsked() ? Map.of(TO, recipient(spec.recipient(), ownerEmail, k)) : null);
         out.put(PARTS, parts(spec, ownerEmail, k, listedMost));
         out.put(CEILINGS, spec.ceilings() == null ? List.of()
@@ -251,6 +258,9 @@ final class TaskSummary {
             if (c.quantity() != null) {
                 p.put(QUANTITY, quantity(c.quantity(), k));
             }
+            if (c.quantityMost() != null) {
+                p.put(QUANTITY_MOST, quantity(c.quantityMost(), k));
+            }
             if (c.amount() != null) {
                 p.put(AMOUNT, money(c.amount()));
             }
@@ -281,10 +291,11 @@ final class TaskSummary {
      * What the gateway does with each piece of one part (build order step 66), for the pieces the part has. Checked on
      * every step: what it does (a change in a request that only reads, or a send it didn't ask for, is refused, and a
      * change or a send asks the person first), the values it names (a step about another one is refused), a change's
-     * direction and how many (when the tool's review names the input that carries them) and who a send goes to. An
-     * amount is checked when work is handed to another assistant in a request that changes something, and kept
-     * otherwise. New values, dates and who is told are kept, not checked yet. What a read covers is checked (build order
-     * step 86): a read about no one value runs only in a request whose read part says what it covers.
+     * direction, how many or the most it may be, and the new value it sets (when the tool's review names the input that
+     * carries them), who a send goes to and which group it tells (build order step 84). An amount is checked on every
+     * step that moves money in a request that changes something, and kept otherwise. A date is kept, not checked yet.
+     * What a read covers is checked (build order step 86): a read about no one value runs only in a request whose read
+     * part says what it covers.
      */
     private static Map<String, Object> checks(Map<String, Object> part, TaskSpec spec) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -299,7 +310,7 @@ final class TaskSummary {
                 || part.get(MORE_NAMED) instanceof Integer more && more > 0) {
             out.put(NAMED, CHECKED);
         }
-        for (String piece : List.of(DIRECTION, QUANTITY, TO)) {
+        for (String piece : List.of(DIRECTION, QUANTITY, QUANTITY_MOST, TO)) {
             if (part.get(piece) != null) {
                 out.put(piece, CHECKED);
             }
@@ -309,7 +320,7 @@ final class TaskSummary {
         }
         for (String piece : List.of(NEW_VALUES, DATED, TO_GROUP)) {
             if (part.containsKey(piece)) {
-                out.put(piece, RECORDED);
+                out.put(piece, DATED.equals(piece) ? RECORDED : CHECKED);
             }
         }
         if (part.containsKey(SCOPED)) {
@@ -320,11 +331,12 @@ final class TaskSummary {
 
     /**
      * What the gateway does with the amounts a request names (build order step 66): in a request that changes
-     * something, an amount handed to another assistant that none of them allows is refused; in one that only reads,
-     * nothing it asks for can move money, so they are kept.
+     * something, every step that moves money counts against them (build order step 101), and an amount handed to
+     * another assistant that none of them allows is refused; in one that only reads, nothing it asks for can move
+     * money, so they are kept, as is an amount with no number of its own ("in full").
      */
     private static String amountCheck(TaskSpec spec) {
-        return spec.mode() == TaskMode.WRITE ? HANDOVERS : RECORDED;
+        return spec.mode() == TaskMode.WRITE && !MoneyTotals.limits(spec.ceilings()).isEmpty() ? CHECKED : RECORDED;
     }
 
     /** An amount as codes: its currency, its value in the currency's own form and how it was asked; never the words. */

@@ -909,8 +909,15 @@ public class TaskStore implements TaskKeyIds {
         JsonNode clauses = root == null ? null : root.path("task").path("clauses");
         if (clauses != null && clauses.isArray()) {
             for (JsonNode c : clauses) {
-                if (c instanceof ObjectNode part && !part.has("conditions")) {
-                    part.putArray("conditions");
+                if (c instanceof ObjectNode part) {
+                    if (!part.has("conditions")) {
+                        part.putArray("conditions");
+                    }
+                    // Build order step 115: a part that sets no limit on how many (and every part before then) leaves
+                    // it out, so its bytes stay as they were.
+                    if (!part.has("quantityMost")) {
+                        part.putNull("quantityMost");
+                    }
                 }
             }
         }
@@ -1229,6 +1236,11 @@ public class TaskStore implements TaskKeyIds {
         }
         requireSlot(c.direction(), words, "direction");
         requireSlot(c.quantity(), words, "quantity");
+        // The most a change may be for ("up to 10"): never beside an exact number, which would already say it.
+        if (c.quantityMost() != null && (!change || c.quantity() != null)) {
+            throw new IllegalArgumentException("Only a change with no exact quantity has the most it may be for");
+        }
+        requireSlot(c.quantityMost(), words, "limit on how many");
         requireSlot(c.date(), words, "date");
         if (c.amount() != null) {
             requireMoney(c.amount(), words);

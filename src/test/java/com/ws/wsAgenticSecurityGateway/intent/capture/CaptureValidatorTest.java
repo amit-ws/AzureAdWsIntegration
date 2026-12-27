@@ -199,7 +199,7 @@ class CaptureValidatorTest {
             assertThat(s.direction()).isEqualTo(new TaskSlot("BUY", 0, 3));
             assertThat(s.quantity()).isEqualTo(new TaskSlot("10", 4, 6));
             assertThat(s.sendAsked()).isFalse();
-            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v6");
+            assertThat(CaptureValidator.VERSION).isEqualTo("validator-v7");
         }
     }
 
@@ -694,14 +694,120 @@ class CaptureValidatorTest {
         }
 
         @Test
-        @DisplayName("a limit is not an amount: 'up to', 'a maximum of', 'at most', 'less than'… before or after the number")
-        void ceilingsDropped() {
+        @DisplayName("a limit is not the number asked for: 'up to', 'a maximum of', 'at most', 'less than'… before "
+                + "or after the number; it is kept as the most, where the person typed it")
+        void ceilingsKeptAsTheMost() {
             for (String words : new String[]{"buy up to 10 MSFT", "buy at most 10 MSFT", "buy a maximum of 10 MSFT",
                     "buy max. 10 MSFT", "buy max: 10 MSFT", "buy up to about 10 MSFT", "buy not more than 10 MSFT",
                     "buy no more than 10 MSFT", "buy less than 10 MSFT", "buy fewer than 10 MSFT", "buy under 10 MSFT",
-                    "buy 10 MSFT at most", "buy MSFT, 10 shares max", "buy 10 MSFT or less", "buy 10 MSFT tops"}) {
+                    "buy 10 MSFT at most", "buy MSFT, 10 shares max", "buy 10 MSFT or less", "buy 10 MSFT tops",
+                    "don't buy more than 10 MSFT", "buy MSFT but not over 10", "buy MSFT, never above 10 shares",
+                    "don\u2019t go beyond 10 MSFT when you buy", "buy MSFT without exceeding 10 shares"}) {
                 assertThat(qty(words, "10")).as(words).isNull();
+                int at = words.indexOf("10");
+                assertThat(most(words, "10")).as(words).isEqualTo(new TaskSlot("10", at, at + 2));
             }
+            assertThat(most("buy up to 1,000 MSFT", "1,000")).isEqualTo(new TaskSlot("1000", 10, 15));
+        }
+
+        @Test
+        @DisplayName("the limit is on every part that changes something, never on a look-up or a send, and an exact "
+                + "number has none")
+        void limitOnTheChange() {
+            TaskSpec s = run("buy up to 10 MSFT and send it to me", out("CHANGE", t("MSFT", "MSFT"), false,
+                    direction("BUY", "buy"), q("10"), true, q("me"))).spec();
+            assertThat(s.quantityMost()).isEqualTo(new TaskSlot("10", 10, 12));
+            assertThat(s.asked(Clause.Effect.CHANGE)).extracting(Clause::quantityMost).doesNotContainNull();
+            assertThat(s.asked(Clause.Effect.SEND)).isNotEmpty().extracting(Clause::quantityMost).containsOnlyNulls();
+            assertThat(most("buy exactly 10 MSFT", "10")).isNull();
+            assertThat(qty("buy exactly 10 MSFT", "10")).isEqualTo("10");
+            assertThat(qty("buy at least 10 MSFT", "10")).as("a least isn't a most").isEqualTo("10");
+            assertThat(most("buy at least 10 MSFT", "10")).isNull();
+            TaskSpec reads = run("is up to 10 MSFT a good buy", out("READ", t("MSFT", "MSFT"), false, "null", q("10"),
+                    false, "null")).spec();
+            assertThat(reads.quantityMost()).isNull();
+            assertThat(reads.clauses()).extracting(Clause::quantityMost).containsOnlyNulls();
+        }
+
+        @Test
+        @DisplayName("a limit the reader gave no number for is read by code, where the words say plainly what it "
+                + "counts")
+        void limitReadByCode() {
+            for (String[] c : new String[][]{{"Buy fewer than 10 TSLA", "10"}, {"Buy less than 10 TSLA", "10"},
+                    {"Buy under 10 TSLA shares", "10"}, {"Buy up to 10 TSLA for up to $900", "10"},
+                    {"Buy up to 10 shares of TSLA, up to $900", "10"}, {"Buy TSLA, up to 10 shares", "10"},
+                    {"Buy up to 10 more TSLA", "10"}, {"Buy up to 10 of my TSLA back", "10"},
+                    {"Buy no more than 1,000 TSLA", "1,000"}, {"Buy 10 shares of TSLA max", "10"},
+                    {"Buy TSLA, but don't get more than 10 shares", "10"}, {"Buy TSLA, not over 10 shares", "10"}}) {
+                TaskSpec s = run(c[0], out("CHANGE", t("TSLA", "TSLA"), false, direction("BUY", "Buy"), "null", false,
+                        "null")).spec();
+                int at = c[0].indexOf(c[1]);
+                assertThat(s.quantity()).as(c[0]).isNull();
+                assertThat(s.quantityMost()).as(c[0]).isEqualTo(new TaskSlot(c[1].replace(",", ""), at,
+                        at + c[1].length()));
+            }
+            TaskSpec named = run("Buy fewer than 10 Tesla", out("CHANGE", t("TSLA", "Tesla"), false,
+                    direction("BUY", "Buy"), "null", false, "null")).spec();
+            assertThat(named.quantityMost()).as("a value by its approved name").isEqualTo(new TaskSlot("10", 15, 17));
+            TaskSpec misquoted = run("Sell MSFT, not over 5 shares", out("CHANGE", t("MSFT", "MSFT"), false,
+                    direction("SELL", "Sell"), q("not over 5"), false, "null")).spec();
+            assertThat(misquoted.quantity()).isNull();
+            assertThat(misquoted.quantityMost()).as("a quote that isn't a number").isEqualTo(new TaskSlot("5", 20, 21));
+        }
+
+        @Test
+        @DisplayName("a number that may be something else is no limit on how many: a price, a time, a percentage, two "
+                + "numbers, words for a number, or a company named like a limit word")
+        void notALimitOnHowMany() {
+            for (String words : new String[]{"Buy TSLA under 200", "Buy TSLA below 200", "Buy TSLA at no more than 200",
+                    "Buy TSLA within 5 minutes at most", "Buy TSLA, I have no more than 5 minutes",
+                    "Buy TSLA if it is under 200", "Buy TSLA if it drops below 200 shares traded",
+                    "Buy up to 10% of TSLA", "Buy up to ten TSLA", "Buy up to 0 TSLA", "Buy up to 1234567890 TSLA",
+                    "I own 10 TSLA, buy up to 10 TSLA", "Buy up to 10 TSLA or 20 TSLA", "Buy up to $10 TSLA",
+                    "Buy 10 TSLA", "Buy TSLA"}) {
+                CaptureValidator.Validated v = run(words, out("CHANGE", t("TSLA", "TSLA"), false,
+                        direction("BUY", words.contains("buy") ? "buy" : "Buy"), "null", false, "null"));
+                assertThat(v.spec().quantityMost()).as(words).isNull();
+                assertThat(v.spec().quantity()).as(words).isNull();
+            }
+            for (String words : new String[]{"Buy 10 Under Armour", "Buy Under Armour, 10 shares"}) {
+                TaskSpec name = run(words, out("CHANGE", t("UAA", "Under Armour"), false, direction("BUY", "Buy"),
+                        q("10"), false, "null")).spec();
+                int at = words.indexOf("10");
+                assertThat(name.quantity()).as("a limit word inside a name: " + words)
+                        .isEqualTo(new TaskSlot("10", at, at + 2));
+                assertThat(name.quantityMost()).as(words).isNull();
+            }
+            for (String words : new String[]{"Buy 10 TSLA if it falls below last week",
+                    "If it falls below last week, buy 10 TSLA"}) {
+                TaskSpec condition = run(words, out("CHANGE", t("TSLA", "TSLA"), false,
+                        direction("BUY", words.contains("buy") ? "buy" : "Buy"), q("10"), false, "null")).spec();
+                int at = words.indexOf("10");
+                assertThat(condition.quantity()).as("a limit word inside a condition: " + words)
+                        .isEqualTo(new TaskSlot("10", at, at + 2));
+                assertThat(condition.quantityMost()).as(words).isNull();
+            }
+            TaskSpec noKind = check(validator, "Buy up to 10 TSLA", out("CHANGE", t("TSLA", "TSLA"), false,
+                    direction("BUY", "Buy"), q("10"), false, "null"), DoorKinds.NONE, 0, Map.of(),
+                    TestCues.financeWords()).spec();
+            assertThat(noKind == null ? null : noKind.quantityMost()).as("a door that counts nothing").isNull();
+        }
+
+        @Test
+        @DisplayName("'no less than 10' is the least, never the most: the number is left out and the card asks, "
+                + "whether the model quoted it or not")
+        void theLeastIsNoLimit() {
+            for (String words : new String[]{"buy no less than 10 MSFT", "buy not less than 10 shares of MSFT",
+                    "buy no fewer than 10 MSFT", "don\u2019t buy less than 10 MSFT", "buy nothing less than 10 MSFT",
+                    "buy MSFT but never under 10 shares", "buy back MSFT but don't go below 10 shares",
+                    "buy other shares for MSFT, keep no less than 10 shares"}) {
+                assertThat(most(words, "10")).as(words).isNull();
+                assertThat(qty(words, "10")).as(words).isNull();
+                assertThat(run(words, out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "buy"), "null", false,
+                        "null")).spec().quantityMost()).as("no number quoted: " + words).isNull();
+            }
+            assertThat(most("buy MSFT, nothing over 10 shares", "10")).isEqualTo(new TaskSlot("10", 23, 25));
+            assertThat(most("buy no more than 10 MSFT", "10")).isEqualTo(new TaskSlot("10", 17, 19));
         }
 
         @Test
@@ -778,6 +884,12 @@ class CaptureValidatorTest {
                     TestCues.financeWords());
             assertThat(finance.spec().sendAsked()).as("'notify' is no send word in the finance pack").isFalse();
             assertThat(finance.drops()).contains("send: no send word in the message");
+        }
+
+        /** The most a change is for, as read from these words with this number quoted; null for none. */
+        private TaskSlot most(String words, String quote) {
+            return run(words, out("CHANGE", t("MSFT", "MSFT"), false, direction("BUY", "buy"), q(quote), false,
+                    "null")).spec().quantityMost();
         }
 
         private String qty(String words, String quote) {
@@ -1201,8 +1313,8 @@ class CaptureValidatorTest {
         }
 
         @Test
-        @DisplayName("still unpinned with two quantities beside an amount, and a limit word on the quantity itself still "
-                + "drops it")
+        @DisplayName("still unpinned with two quantities beside an amount, and a limit word on the quantity itself "
+                + "makes it the most")
         void quantityStillChecked() {
             CaptureValidator.Validated two = run("Buy 2 MSFT and 3 AAPL for $900", out("CHANGE", t("MSFT", "MSFT"),
                     false, direction("BUY", "Buy"), q("2"), false, "null"));
@@ -1211,12 +1323,13 @@ class CaptureValidatorTest {
             CaptureValidator.Validated limit = run("buy up to 10 MSFT for $900", out("CHANGE", t("MSFT", "MSFT"),
                     false, direction("BUY", "buy"), q("10"), false, "null"));
             assertThat(limit.spec().quantity()).isNull();
-            assertThat(limit.drops()).contains("quantity: a limit, not an amount");
+            assertThat(limit.spec().quantityMost()).isEqualTo(new TaskSlot("10", 10, 12));
+            assertThat(limit.drops()).noneMatch(d -> d.startsWith("quantity"));
             assertThat(limit.spec().ceilings()).extracting(Money::op).containsExactly(Money.Op.EQ);
             CaptureValidator.Validated after = run("buy 10 MSFT at most, paying $900", out("CHANGE",
                     t("MSFT", "MSFT"), false, direction("BUY", "buy"), q("10"), false, "null"));
             assertThat(after.spec().quantity()).isNull();
-            assertThat(after.drops()).contains("quantity: a limit, not an amount");
+            assertThat(after.spec().quantityMost()).isEqualTo(new TaskSlot("10", 4, 6));
         }
 
         @Test

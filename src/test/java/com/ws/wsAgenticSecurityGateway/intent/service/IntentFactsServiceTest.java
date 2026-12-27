@@ -982,6 +982,49 @@ class IntentFactsServiceTest {
     }
 
     @Test
+    @DisplayName("'up to 10': an order for 10 or fewer is within the request, one for more is refused and says so")
+    void quantityUpTo() {
+        givenTask(TaskFixtures.order("TSLA", "BUY", null).upTo("10").build());
+        for (Object within : List.of(1, 8, 10, 10.0, "10", "8", 0.5)) {
+            assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", within))))
+                    .as("%s", within).containsEntry(IntentFacts.OFF_TASK, false);
+        }
+        for (Object[] over : new Object[][]{{11, "11"}, {500, "500"}, {"500", "500"}, {10.5, "10.5"}}) {
+            assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", over[0]))))
+                    .as("%s", over[0]).containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "QUANTITY_DIFFERS")
+                    .containsEntry(IntentFacts.REASON, "the order's quantity (" + over[1]
+                            + ") differs from your request (up to 10)");
+        }
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "SELL", "quantity", 8))))
+                .as("the rest of the request still holds").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON_CODE, "DIRECTION_DIFFERS");
+    }
+
+    @Test
+    @DisplayName("'up to 10': an order that gives no plain number above zero can't be told within it, so it is refused")
+    void quantityUpToNeedsANumber() {
+        givenTask(TaskFixtures.order("TSLA", "BUY", null).upTo("10").build());
+        String reason = "this step didn't give one plain value where your request named up to 10";
+        for (Object bad : List.of("ten", "", 0, "0", -5, "-5", "1e1", List.of(5), Map.of("n", 5), true)) {
+            assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY", "quantity", bad))))
+                    .as("%s", bad).containsEntry(IntentFacts.OFF_TASK, true)
+                    .containsEntry(IntentFacts.REASON_CODE, "NOT_ONE_VALUE").containsEntry(IntentFacts.REASON, reason);
+        }
+        assertThat(facts(tool(ORDER, args("symbol", "TSLA", "side", "BUY"))))
+                .as("a missing quantity could default to anything").containsEntry(IntentFacts.OFF_TASK, true)
+                .containsEntry(IntentFacts.REASON, reason);
+    }
+
+    @Test
+    @DisplayName("'up to 10': the 10 is one of the request's own values, so work handed on with it adds nothing")
+    void limitIsTheRequestsOwn() {
+        TaskSpec s = TaskFixtures.order("TSLA", "BUY", null).upTo("10").build();
+        assertThat(IntentFactsService.requestValues(s, TaskFixtures.envelope(UUID.randomUUID(), s).build(),
+                TestKinds.finance()).values()).containsExactly("TSLA", "10", EMAIL);
+    }
+
+    @Test
     @DisplayName("a task with no side or quantity doesn't check them")
     void sideAndQuantityNotNamed() {
         givenTask(spec(TaskMode.WRITE, false, null, null, false, null, CaptureMethod.MODEL, "TSLA"));

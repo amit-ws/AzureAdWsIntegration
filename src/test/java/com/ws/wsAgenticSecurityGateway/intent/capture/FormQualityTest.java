@@ -269,4 +269,13 @@ class FormQualityTest {
                 .isEqualTo(CaptureOutput.UNCLEAR);
         assertThat(FormQuality.summary(null)).isEqualTo("not kept");
     }
+
+    @Test
+    @DisplayName("A limit on how many reads apart from an exact number, so one read as the other is a miss")
+    void limitReadsApart() {
+        assertThat(FormQuality.summary(com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.order("INTC", "SELL",
+                "3").build())).isEqualTo("change, names INTC, goes SELL, how many 3");
+        assertThat(FormQuality.summary(com.ws.wsAgenticSecurityGateway.intent.support.TaskFixtures.order("INTC", "SELL",
+                null).upTo("3").build())).isEqualTo("change, names INTC, goes SELL, how many up to 3");
+    }
 }

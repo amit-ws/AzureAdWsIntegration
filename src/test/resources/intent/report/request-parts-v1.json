@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, checked on handovers, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy. Since build order step 67 a request may also leave values out: summary.excluded lists the ones the door's kind reads by name and counts the rest (never shown: they are the person's own words), null when none are left out, and the box shows them on one line; shown.excluded is null when nothing is left out. Since build order step 68 a change or a send may be only asked about (mood question) or asked for only on a condition (mood condition): a step doing it asks the person first, so summary checks.mood is checked for such a part asked to be done, and the box shows how it was asked first. The condition's own words are never in a summary: only the person's card shows them.",
+  "about": "What the person's request box shows of each part of a request (build order step 66). Each example names a request; summary is the part of the gateway's summary of it that the box reads (its parts, the amounts it names and what the gateway does with each piece: checked on every step, or recorded only); shown is what the box shows for it, line by line, with its tags. The gateway checks every summary; the console checks every line. The console keeps a byte-identical copy. Since build order step 67 a request may also leave values out: summary.excluded lists the ones the door's kind reads by name and counts the rest (never shown: they are the person's own words), null when none are left out, and the box shows them on one line; shown.excluded is null when nothing is left out. Since build order step 68 a change or a send may be only asked about (mood question) or asked for only on a condition (mood condition): a step doing it asks the person first, so summary checks.mood is checked for such a part asked to be done, and the box shows how it was asked first. The condition's own words are never in a summary: only the person's card shows them. Since build order step 115 a change may be for at most a number (quantityMost: \"up to 10\"), shown as such and checked on every step; and an amount in a request that changes something, a new value and a group read as checked, as they have been since steps 84 and 101. A summary recorded before then says checked on handovers for that amount, and the box still shows it.",
   "cases": [
     {
       "name": "change-with-a-ceiling",
@@ -27,7 +27,7 @@
               "named": "checked",
               "direction": "checked",
               "quantity": "checked",
-              "amount": "handovers"
+              "amount": "checked"
             }
           }
         ],
@@ -40,7 +40,7 @@
         ],
         "excluded": null,
         "checks": {
-          "ceilings": "handovers"
+          "ceilings": "checked"
         }
       },
       "shown": {
@@ -49,12 +49,8 @@
             "line": "Changes (Order) · TSLA · which way: buy · how many: 2 · at most USD 900.00",
             "tags": [
               {
-                "text": "Checked: what it does, the values it names, which way, how many",
+                "text": "Checked: what it does, the values it names, which way, how many, the amount",
                 "check": "checked"
-              },
-              {
-                "text": "Checked on handovers: the amount",
-                "check": "handovers"
               }
             ]
           }
@@ -63,11 +59,54 @@
           "line": "Amounts (the most it may move): USD 900.00",
           "tags": [
             {
-              "text": "Checked on handovers",
-              "check": "handovers"
+              "text": "Checked",
+              "check": "checked"
             }
           ]
         },
+        "excluded": null
+      }
+    },
+    {
+      "name": "change-up-to-a-number",
+      "summary": {
+        "parts": [
+          {
+            "action": "order",
+            "effect": "change",
+            "asked": true,
+            "mood": "plain",
+            "named": [
+              "TSLA"
+            ],
+            "moreNamed": 0,
+            "direction": "BUY",
+            "quantityMost": "10",
+            "checks": {
+              "effect": "checked",
+              "named": "checked",
+              "direction": "checked",
+              "quantityMost": "checked"
+            }
+          }
+        ],
+        "ceilings": [],
+        "excluded": null,
+        "checks": {}
+      },
+      "shown": {
+        "parts": [
+          {
+            "line": "Changes (Order) · TSLA · which way: buy · how many: up to 10",
+            "tags": [
+              {
+                "text": "Checked: what it does, the values it names, which way, how many at most",
+                "check": "checked"
+              }
+            ]
+          }
+        ],
+        "amounts": null,
         "excluded": null
       }
     },
@@ -182,7 +221,7 @@
         ],
         "excluded": null,
         "checks": {
-          "ceilings": "handovers"
+          "ceilings": "checked"
         }
       },
       "shown": {
@@ -201,8 +240,8 @@
           "line": "Amounts (the most it may move): USD 1,500,000.00",
           "tags": [
             {
-              "text": "Checked on handovers",
-              "check": "handovers"
+              "text": "Checked",
+              "check": "checked"
             }
           ]
         },
@@ -227,7 +266,7 @@
             "checks": {
               "effect": "checked",
               "named": "checked",
-              "newValues": "recorded",
+              "newValues": "checked",
               "dated": "recorded"
             }
           },
@@ -248,7 +287,7 @@
               "mood": "checked",
               "named": "checked",
               "to": "checked",
-              "toGroup": "recorded"
+              "toGroup": "checked"
             }
           },
           {
@@ -286,11 +325,11 @@
             "line": "Not to be done: Changes (Order) · TSLA · 1 new value · on a date you gave",
             "tags": [
               {
-                "text": "Checked: what it does, the values it names",
+                "text": "Checked: what it does, the values it names, new values",
                 "check": "checked"
               },
               {
-                "text": "Recorded only: new values, the date",
+                "text": "Recorded only: the date",
                 "check": "recorded"
               }
             ]
@@ -299,12 +338,8 @@
             "line": "Only if a condition holds: Sends (Notify) · TSLA · to you and 1 more · tells a group you named",
             "tags": [
               {
-                "text": "Checked: what it does, that it asks you first, the values it names, who gets it",
+                "text": "Checked: what it does, that it asks you first, the values it names, who gets it, the group told",
                 "check": "checked"
-              },
-              {
-                "text": "Recorded only: the group told",
-                "check": "recorded"
               }
             ]
           },

@@ -281,6 +281,13 @@ public record TaskSpec(
         return c != null ? c.quantity() : null;
     }
 
+    /** The most the request's change may be for, when it says a limit and no exact number ("up to 10"). */
+    @JsonIgnore
+    public TaskSlot quantityMost() {
+        Clause c = first(Clause.Effect.CHANGE);
+        return c != null ? c.quantityMost() : null;
+    }
+
     /** Who the request's send goes to, when it says. */
     @JsonIgnore
     public TaskSlot recipient() {

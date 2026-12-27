@@ -35,8 +35,9 @@ import java.util.regex.Pattern;
  *   <li>a value must have its kind's shape, from the door's config pack; a value the model mapped from a name is
  *       allowed only through an alias the door approved, because the name is in the words;</li>
  *   <li>a direction must agree with one of that direction's words in its quote, as the door's pack lists them; a
- *       quantity is read from the quote by code and must be a plain positive number with no "up to" in front; a
- *       recipient must be one of its kind's words for the person or a value of its kind;</li>
+ *       quantity is read from the quote by code and must be a plain positive number, kept as the most a change may be
+ *       for, never as the number asked for, when a limit word is beside it ("up to 10"); a recipient must be one of its
+ *       kind's words for the person or a value of its kind;</li>
  *   <li>a direction and a quantity count only for a change, a recipient only when a send was asked.</li>
  * </ul>
  * Anything that fails is dropped, never repaired. A dropped value makes the task open (reads allowed up to a limit,
@@ -71,9 +72,10 @@ public final class CaptureValidator {
      * (build order step 79): the words for a send, a direction and a comparison come from the door's config pack. v5
      * (build order step 113): a word that only points at something said before ("it") names nothing. v6 (build order
      * step 115): the digits of a value right before an amount aren't the amount's, and a phrase that asks for a send
-     * counts with the value it is about inside it.
+     * counts with the value it is about inside it. v7: a limit on how many ("up to 10") is kept as the most a change
+     * may be for, where it was left out.
      */
-    public static final String VERSION = "validator-v6";
+    public static final String VERSION = "validator-v7";
 
     /** The most values one request may leave out; more can't be kept, so the request is unsure (the store's limit). */
     static final int MOST_EXCLUDED = 50;
@@ -117,10 +119,23 @@ public final class CaptureValidator {
     /** Any standalone number in the words (digits, with group commas and decimals), not part of a word or code. */
     private static final Pattern NUMBER_TOKEN = Pattern.compile(
             "(?<![\\p{L}\\p{N}.,])\\d[\\d,]*(?:\\.\\d+)?(?![\\p{L}\\p{N}]|[.,]\\d)");
-    /** A limit word in the words just before a number: "up to", "a maximum of", "at most", "less than"... */
-    private static final Pattern LIMIT_BEFORE = Pattern.compile(
-            "(?i)\\b(?:up\\s*to|at\\s+most|no\\s+more\\s+than|not\\s+more\\s+than|max(?:imum)?|less\\s+than"
-                    + "|fewer\\s+than|under|below)\\b");
+    /** The words that make a number after them the most: "up to", "a maximum of", "at most", "less than"... */
+    private static final String LIMIT_WORDS = "\\b(?:up\\s*to|at\\s+most|no\\s+more\\s+than|not\\s+more\\s+than"
+            + "|max(?:imum)?|less\\s+than|fewer\\s+than|under|below)\\b";
+    /** A limit word in the words just before a number. */
+    private static final Pattern LIMIT_BEFORE = Pattern.compile("(?i)" + LIMIT_WORDS);
+    /** A limit word right before a number, with nothing but a word like "about" between them. */
+    private static final Pattern LIMIT_RIGHT_BEFORE = Pattern.compile(
+            "(?i)" + LIMIT_WORDS + "\\s*[:.]?\\s*(?:(?:of|about|another)\\s+)*$");
+    /** A no, and the words up to the one it is about, in the same part of the sentence. */
+    private static final String A_NO = "(?:\\b(?:no|not|nothing|never|without|cannot|dont)\\b|n['\u2019]t\\b)"
+            + "[^.,;:!?\\d]*\\b";
+    /** "More than", or a word like it, right before a number, after a no: "don't take more than 10", "not over 10". */
+    private static final Pattern NOT_OVER = Pattern.compile("(?i)" + A_NO
+            + "(?:more\\s+than|over|above|beyond|past|exceed(?:ing)?)\\s+(?:about\\s+)?$");
+    /** "Less than", or a word like it, right before a number, after a no: the least ("no less than 10"), no limit. */
+    private static final Pattern NOT_UNDER = Pattern.compile("(?i)" + A_NO
+            + "(?:less\\s+than|fewer\\s+than|under|below)\\s+(?:about\\s+)?$");
     /** A limit word just after a number: "10 at most", "10 seats max", "10 or less", "10 tops". */
     private static final Pattern LIMIT_AFTER = Pattern.compile(
             "(?i)\\b(?:at\\s+most|max(?:imum)?|tops|or\\s+(?:less|fewer))\\b");
@@ -131,6 +146,12 @@ public final class CaptureValidator {
     private static final Pattern MONEY_AFTER = Pattern.compile(
             "(?i)^\\s*(?:%|percent\\b|per\\s+cent\\b|dollars?\\b|usd\\b|rupees?\\b|inr\\b|euros?\\b|eur\\b|pounds?\\b)");
     private static final int LIMIT_WINDOW = 24;
+    /** How far before a number a no may be for "more than" after it to be a limit. */
+    private static final int NO_WINDOW = 40;
+    /** The words that may stand between a number and what it counts: "10 more seats", "10 of my seats". */
+    private static final Pattern BEFORE_COUNTED = Pattern.compile("(?i)\\s+(?:(?:more|of|the|my|our)\\s+)*");
+    /** One word. */
+    private static final Pattern WORD = Pattern.compile("\\p{L}+");
     /**
      * Words a model writes for a value it couldn't tell, read in capitals. The model is told to leave such a value out
      * and say the request refers to values it doesn't name; one it ties to the person's words as a stand-in instead
@@ -315,18 +336,37 @@ public final class CaptureValidator {
         }
         notQuantities.addAll(conditionPlaces);
 
+        // The places whose words set no limit on how many: an amount with its own limit word ("at most $900"), a
+        // condition ("if it drops below 200") and a name the person typed ("Under Armour").
+        List<int[]> notLimits = new ArrayList<>(amountPlaces);
+        notLimits.addAll(conditionPlaces);
+        for (CaptureOutput.Target t : o.targets()) {
+            int[] named = find(words, t.quote());
+            if (named != null) {
+                notLimits.add(named);
+            }
+        }
+        // How many the change is for, or the most it may be for ("up to 10"), which is never the number asked for.
         TaskSlot quantity = null;
+        TaskSlot upTo = null;
         if (o.quantity() != null) {
             if (mode != TaskMode.WRITE) {
                 drops.add("quantity: not a change");
-            } else if (countNumbers(words, notQuantities) > 1) {
+            } else if (numbers(words, notQuantities).size() > 1) {
                 // Several numbers (several changes, or a number repeated): one pinned quantity would wrongly block
                 // the other changes. Leave it unpinned; every change still asks a person.
                 drops.add("quantity: more than one number in the message");
             } else {
-                quantity = quantity(words, o.quantity().quote(), drops, k, valuePlaces, amountPlaces, conditionPlaces);
+                HowMany many = quantity(words, o.quantity().quote(), drops, k, valuePlaces, amountPlaces,
+                        conditionPlaces, notLimits);
+                quantity = many != null && !many.limit() ? many.slot() : null;
+                upTo = many != null && many.limit() ? many.slot() : null;
             }
         }
+        if (mode == TaskMode.WRITE && quantity == null && upTo == null) {
+            upTo = plainLimit(words, o.targets(), k, notQuantities, notLimits);
+        }
+        TaskSlot counted = quantity != null ? quantity : upTo;
 
         TaskSlot direction = null;
         if (o.direction() != null) {
@@ -352,8 +392,8 @@ public final class CaptureValidator {
         // Build order step 78: the names the person typed that no approved alias matched, each where they typed it.
         List<TaskSlot> unmatched = new ArrayList<>();
         List<int[]> taken = new ArrayList<>();
-        if (quantity != null) {
-            taken.add(new int[]{quantity.start(), quantity.end()});
+        if (counted != null) {
+            taken.add(new int[]{counted.start(), counted.end()});
         }
         if (recipient != null) {
             taken.add(new int[]{recipient.start(), recipient.end()});
@@ -445,8 +485,8 @@ public final class CaptureValidator {
         List<int[]> otherValues = new ArrayList<>(valuePlaces);
         otherValues.addAll(kindValuePlaces);
         targets.values().forEach(t -> otherValues.add(new int[]{t.start(), t.end()}));
-        if (quantity != null) {
-            otherValues.add(new int[]{quantity.start(), quantity.end()});
+        if (counted != null) {
+            otherValues.add(new int[]{counted.start(), counted.end()});
         }
         if (recipient != null) {
             otherValues.add(new int[]{recipient.start(), recipient.end()});
@@ -481,8 +521,8 @@ public final class CaptureValidator {
         // condition), so a target named in two sentences is read in both.
         List<int[]> notTied = new ArrayList<>(conditionPlaces);
         notTied.addAll(amountPlaces);
-        if (quantity != null) {
-            notTied.add(new int[]{quantity.start(), quantity.end()});
+        if (counted != null) {
+            notTied.add(new int[]{counted.start(), counted.end()});
         }
         if (recipient != null) {
             notTied.add(new int[]{recipient.start(), recipient.end()});
@@ -510,8 +550,8 @@ public final class CaptureValidator {
         targets.values().forEach(t -> notWide.add(new int[]{t.start(), t.end()}));
         TaskSlot scope = wideScope(words, d, notWide);
         TaskSpec spec = ReadingMapper.map(new ReadingMapper.Reading(mode, List.copyOf(targets.values()), direction,
-                quantity, sendAsked, recipient, offer, amounts.amounts(), newValues, audiences, scope), actions, info,
-                negation, keys)
+                quantity, sendAsked, recipient, offer, amounts.amounts(), newValues, audiences, scope, upTo), actions,
+                info, negation, keys)
                 .withUnmatched(unmatched);
         return new Validated(spec, null, List.copyOf(drops), recipientName);
     }
@@ -760,8 +800,19 @@ public final class CaptureValidator {
         return new TaskSlot(way, span[0], span[1]);
     }
 
-    private static TaskSlot quantity(String words, String quote, List<String> drops, DoorKinds kinds,
-                                     List<int[]> valuePlaces, List<int[]> amountPlaces, List<int[]> conditionPlaces) {
+    /** How many, where the words say it: this many, or at most this many ("up to 10"). */
+    private record HowMany(TaskSlot slot, boolean limit) {
+    }
+
+    /**
+     * How many the model's quote says, checked. A limit word near the number makes it the most and never the number
+     * asked for: whichever of the two the person meant, more than that is never what they asked for.
+     *
+     * @param notLimits the places whose words set no limit on how many
+     */
+    private static HowMany quantity(String words, String quote, List<String> drops, DoorKinds kinds,
+                                    List<int[]> valuePlaces, List<int[]> amountPlaces, List<int[]> conditionPlaces,
+                                    List<int[]> notLimits) {
         List<int[]> skip = new ArrayList<>(valuePlaces);
         skip.addAll(conditionPlaces);
         int[] span = findNumber(words, quote, skip);
@@ -779,27 +830,100 @@ public final class CaptureValidator {
             drops.add(MONEY_NOT_QUANTITY);
             return null;
         }
-        // The words around it, with each money amount and its own limit word blanked (build order step 64).
-        String around = blanked(words, amountPlaces);
-        String before = around.substring(Math.max(0, span[0] - LIMIT_WINDOW), span[0]);
-        String after = around.substring(span[1], Math.min(around.length(), span[1] + LIMIT_WINDOW));
-        if (LIMIT_BEFORE.matcher(before).find() || LIMIT_AFTER.matcher(after).find()) {
-            drops.add("quantity: a limit, not an amount");
-            return null;
-        }
-        if (MONEY_BEFORE.matcher(before).find() || MONEY_AFTER.matcher(after).find()) {
+        // The words around it, with each money amount and its own limit word blanked (build order step 64), and every
+        // other place whose words set no limit on how many.
+        String around = blanked(words, notLimits);
+        if (moneyBeside(around, span)) {
             drops.add(MONEY_NOT_QUANTITY);
             return null;
         }
-        BigDecimal n = new BigDecimal(text.replace(",", ""));
-        // In range when it is a value of the door's quantity kind (build order step 61), and more than nothing.
-        Optional<ValueKind.Read> read = n.signum() <= 0 ? Optional.empty()
-                : kinds.read(DoorKinds.QUANTITY, n.stripTrailingZeros().toPlainString());
-        if (read.isEmpty()) {
+        if (near(NOT_UNDER, around, span[0] - NO_WINDOW, span[0])) {
+            drops.add("quantity: the least, not an amount");
+            return null;
+        }
+        TaskSlot slot = count(text, span, kinds);
+        if (slot == null) {
             drops.add("quantity: out of range");
             return null;
         }
-        return new TaskSlot(read.get().shown(), span[0], span[1]);
+        return new HowMany(slot, near(LIMIT_BEFORE, around, span[0] - LIMIT_WINDOW, span[0])
+                || near(LIMIT_AFTER, around, span[1], span[1] + LIMIT_WINDOW)
+                || near(NOT_OVER, around, span[0] - NO_WINDOW, span[0]));
+    }
+
+    /**
+     * The most a change may be for, read by code when the model gave no number it could use ("fewer than 10 seats"):
+     * the one number in the words, with a limit word right before it or just after it, and right after it what it
+     * counts: the door's word for that ("seats"), or a value the model quoted. A number that may be something else
+     * ("under 200", "at most 5 minutes") is left alone, as a limit refuses steps, and so is the least ("no fewer than
+     * 10 seats"). Null for none.
+     *
+     * @param notLimits the places whose words set no limit on how many
+     */
+    private static TaskSlot plainLimit(String words, List<CaptureOutput.Target> targets, DoorKinds kinds,
+                                       List<int[]> notQuantities, List<int[]> notLimits) {
+        List<int[]> numbers = numbers(words, notQuantities);
+        if (numbers.size() != 1) {
+            return null;
+        }
+        int[] span = numbers.get(0);
+        String text = words.substring(span[0], span[1]);
+        String around = blanked(words, notLimits);
+        if (!NUMBER.matcher(text).matches() || moneyBeside(around, span)
+                || !countsNamed(words, span[1], targets, kinds)
+                || near(NOT_UNDER, around, span[0] - NO_WINDOW, span[0])
+                || !near(LIMIT_RIGHT_BEFORE, around, span[0] - NO_WINDOW, span[0])
+                && !near(NOT_OVER, around, span[0] - NO_WINDOW, span[0])
+                && !near(LIMIT_AFTER, around, span[1], span[1] + LIMIT_WINDOW)) {
+            return null;
+        }
+        return count(text, span, kinds);
+    }
+
+    /** Whether what follows a number says what it counts: the door's word for it, or a value the model quoted. */
+    private static boolean countsNamed(String words, int end, List<CaptureOutput.Target> targets, DoorKinds kinds) {
+        Matcher gap = BEFORE_COUNTED.matcher(words).region(end, words.length());
+        if (!gap.lookingAt()) {
+            return false;
+        }
+        int at = gap.end();
+        Matcher word = WORD.matcher(words).region(at, words.length());
+        if (word.lookingAt() && kinds.of(DoorKinds.QUANTITY).map(ValueKind::nouns).orElse(Set.of())
+                .contains(word.group().toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        for (CaptureOutput.Target t : targets) {
+            String quote = t == null || t.quote() == null ? "" : t.quote().trim();
+            int stop = at + quote.length();
+            if (!quote.isEmpty() && words.regionMatches(true, at, quote, 0, quote.length())
+                    && (stop == words.length() || !Character.isLetterOrDigit(words.charAt(stop)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a sign or a word right beside a number makes it money or a percentage. */
+    private static boolean moneyBeside(String around, int[] span) {
+        return near(MONEY_BEFORE, around, span[0] - LIMIT_WINDOW, span[0])
+                || near(MONEY_AFTER, around, span[1], span[1] + LIMIT_WINDOW);
+    }
+
+    /** Whether a pattern is found between two places, whole words only: it sees the words around them. */
+    private static boolean near(Pattern p, String words, int from, int to) {
+        return p.matcher(words).region(Math.max(0, from), Math.min(words.length(), to)).useTransparentBounds(true)
+                .find();
+    }
+
+    /**
+     * A plain number as a value of the door's quantity kind (build order step 61), where it is in the words; null when
+     * it isn't one, or isn't more than nothing.
+     */
+    private static TaskSlot count(String text, int[] span, DoorKinds kinds) {
+        BigDecimal n = new BigDecimal(text.replace(",", ""));
+        Optional<ValueKind.Read> read = n.signum() <= 0 ? Optional.empty()
+                : kinds.read(DoorKinds.QUANTITY, n.stripTrailingZeros().toPlainString());
+        return read.map(r -> new TaskSlot(r.shown(), span[0], span[1])).orElse(null);
     }
 
     /**
@@ -1106,16 +1230,16 @@ public final class CaptureValidator {
         return out.toString();
     }
 
-    /** How many standalone numbers the words contain outside the given places (values that have digits). */
-    private static int countNumbers(String words, List<int[]> outside) {
-        int n = 0;
+    /** The standalone numbers in the words outside the given places (values that have digits), each by its place. */
+    private static List<int[]> numbers(String words, List<int[]> outside) {
+        List<int[]> out = new ArrayList<>();
         Matcher m = NUMBER_TOKEN.matcher(words);
         while (m.find()) {
             if (!overlaps(m.start(), m.end(), outside)) {
-                n++;
+                out.add(new int[]{m.start(), m.end()});
             }
         }
-        return n;
+        return out;
     }
 
     /** Null when the answer fits the output form; otherwise a short reason (no words from the message). */

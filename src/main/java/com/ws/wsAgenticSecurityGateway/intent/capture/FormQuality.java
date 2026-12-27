@@ -355,6 +355,9 @@ public class FormQuality {
         if (s.quantity() != null) {
             b.append(", how many ").append(s.quantity().value());
         }
+        if (s.quantityMost() != null) {
+            b.append(", how many up to ").append(s.quantityMost().value());
+        }
         if (s.recipient() != null) {
             b.append(", to ").append(s.recipient().value());
         }

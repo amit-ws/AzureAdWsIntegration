@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.model;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.util.List;
 
@@ -30,6 +31,8 @@ import java.util.List;
  * @param scope      what a read with no target covers, as the person named it ("all open tickets"); null otherwise
  * @param conditions the conditions the person put on it, each as written ("if it's late"), for a part asked on a
  *                   condition (build order step 68); empty otherwise, and in requests read before that step
+ * @param quantityMost the most a change may be for, when the person set a limit and no exact number ("up to 10");
+ *                   null otherwise, and then it isn't written, so a request without one is kept as it always was
  */
 public record Clause(
         String action,
@@ -45,7 +48,8 @@ public record Clause(
         List<TaskSlot> recipients,
         TaskSlot audience,
         TaskSlot scope,
-        List<TaskSlot> conditions) {
+        List<TaskSlot> conditions,
+        @JsonInclude(JsonInclude.Include.NON_NULL) TaskSlot quantityMost) {
 
     /** The most conditions one part keeps, and the most characters each keeps (the store's limits). */
     public static final int MOST_CONDITIONS = 5;
@@ -54,6 +58,14 @@ public record Clause(
     public Clause {
         // A request read before build order step 68 has no conditions, and reads as if none were put on it.
         conditions = conditions == null ? List.of() : List.copyOf(conditions);
+    }
+
+    /** A part that sets no limit on how many. */
+    public Clause(String action, Effect effect, Polarity polarity, Mood mood, List<TaskTarget> targets,
+                  TaskSlot direction, Money amount, TaskSlot quantity, TaskSlot date, List<NewValue> newValues,
+                  List<TaskSlot> recipients, TaskSlot audience, TaskSlot scope, List<TaskSlot> conditions) {
+        this(action, effect, polarity, mood, targets, direction, amount, quantity, date, newValues, recipients,
+                audience, scope, conditions, null);
     }
 
     /** A part with no condition put on it. */
@@ -67,7 +79,7 @@ public record Clause(
     /** Build order step 98: the same part sent to these recipients. */
     public Clause withRecipients(List<TaskSlot> to) {
         return new Clause(action, effect, polarity, mood, targets, direction, amount, quantity, date, newValues,
-                to == null ? List.of() : List.copyOf(to), audience, scope, conditions);
+                to == null ? List.of() : List.copyOf(to), audience, scope, conditions, quantityMost);
     }
 
     /** What a part does, in a config pack's own words. */

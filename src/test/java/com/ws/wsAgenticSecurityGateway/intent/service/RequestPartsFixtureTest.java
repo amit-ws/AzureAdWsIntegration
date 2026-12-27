@@ -81,6 +81,9 @@ class RequestPartsFixtureTest {
                 part("order", Clause.Effect.CHANGE, List.of(tsla), "BUY", most("USD", 90_000), "2", List.of())),
                 List.of(),
                 List.of(most("USD", 90_000)), List.of(), TaskFixtures.modelCapture()));
+        m.put("change-up-to-a-number", TaskFixtures.upTo(new TaskSpec(List.of(
+                part("order", Clause.Effect.CHANGE, List.of(tsla), "BUY", null, List.of())), List.of(), List.of(),
+                List.of(), TaskFixtures.modelCapture()), TaskFixtures.slot("10")));
         m.put("read-and-send-with-an-amount", new TaskSpec(List.of(
                 part("look-up", Clause.Effect.READ, List.of(msft), null, null, List.of()),
                 part("send", Clause.Effect.SEND, List.of(msft), null, null, List.of("me"))), List.of(),

@@ -295,6 +295,18 @@ public final class ValueKind {
         return x != null && y != null && x.key().equals(y.key());
     }
 
+    /**
+     * How big a value of a kind compared by its size is: the number, or an amount in the kind's currency's smallest
+     * unit. Empty for a value that isn't one of the kind, and for every other kind.
+     */
+    public Optional<BigDecimal> size(String raw, ZoneId zone) {
+        return switch (format) {
+            case NUMBER, INTEGER -> read(raw, zone).map(r -> new BigDecimal(r.key()));
+            case MONEY -> read(raw, zone).map(r -> new BigDecimal(r.key().substring(currency.length() + 1)));
+            default -> Optional.empty();
+        };
+    }
+
     /** Whether the value is one of the words that mean the person themself ("me"). */
     public boolean isSelf(String raw) {
         return raw != null && !selfWords.isEmpty() && selfWords.contains(raw.strip().toLowerCase(Locale.ROOT));

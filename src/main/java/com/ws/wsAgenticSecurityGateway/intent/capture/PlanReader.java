@@ -453,14 +453,17 @@ public final class PlanReader {
         String value = first(by.get(DoorKinds.NEW_VALUE));
         List<Clause.NewValue> set = value == null ? List.of() : targets.stream()
                 .map(t -> new Clause.NewValue(t.value(), value, 0, 0)).toList();
+        // A limit the message set on how many ("up to 10") stands unless the person typed a number of their own.
+        TaskSlot many = slot(first(by.get(DoorKinds.QUANTITY)));
         boolean read = s.effect() == Clause.Effect.READ;
         List<TaskSlot> on = read ? List.of() : own.stream().flatMap(c -> c.conditions().stream()).distinct()
                 .limit(Clause.MOST_CONDITIONS).toList();
         return new Clause(s.action(), s.effect(), Clause.Polarity.DO,
                 on.isEmpty() ? Clause.Mood.PLAIN : Clause.Mood.CONDITION, targets, slot(way), null,
-                slot(first(by.get(DoorKinds.QUANTITY))), first(own, Clause::date), set,
+                many, first(own, Clause::date), set,
                 by.getOrDefault(DoorKinds.RECIPIENT, List.of()).stream().map(PlanReader::slot).toList(),
-                slot(first(by.get(DoorKinds.AUDIENCE))), read ? first(own, Clause::scope) : null, on);
+                slot(first(by.get(DoorKinds.AUDIENCE))), read ? first(own, Clause::scope) : null, on,
+                many == null ? first(own, Clause::quantityMost) : null);
     }
 
     private static TaskSlot first(List<Clause> parts, java.util.function.Function<Clause, TaskSlot> of) {

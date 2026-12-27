@@ -176,6 +176,12 @@ public record DoorKinds(Map<String, ValueKind> byRole, Map<String, ValueKind> by
         return k == null || raw == null ? Optional.empty() : k.readAsWritten(raw, zone);
     }
 
+    /** How big a value of a part is ({@link ValueKind#size}); empty for a part with no kind, or one not sized. */
+    public Optional<java.math.BigDecimal> size(String role, String raw) {
+        ValueKind k = byRole.get(role);
+        return k == null || raw == null ? Optional.empty() : k.size(raw, zone);
+    }
+
     /** Whether a value is one of a part's kind: never, for a part with no kind. */
     public boolean valid(String role, String raw) {
         return read(role, raw).isPresent();

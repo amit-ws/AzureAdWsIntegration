@@ -72,6 +72,23 @@ class RequestLinesTest {
     }
 
     @Test
+    @DisplayName("a limit on how many reads as one, in the door's own words, beside no exact number")
+    void upTo() throws IOException {
+        String order = "{\"kind\":\"change\",\"named\":[\"TSLA\"],\"direction\":\"BUY\",\"quantity\":%s,"
+                + "\"quantityMost\":%s}";
+        JsonNode ten = JSON.readTree(order.formatted("null", "\"10\""));
+        assertThat(RequestLines.of(ten, FinanceWording.get())).isEqualTo("An order: buy up to 10 TSLA");
+        assertThat(RequestLines.of(ten, Wording.NEUTRAL)).isEqualTo("A change: buy up to 10 TSLA");
+        assertThat(neutral(order.formatted("\"8\"", "\"10\""))).as("an exact number says it all")
+                .isEqualTo("A change: buy 8 TSLA");
+        for (String odd : new String[]{"\"ten\"", "\"0\"", "\"-1\"", "10", "\"<b>1</b>\"", "null"}) {
+            assertThat(neutral(order.formatted("null", odd))).as(odd).isEqualTo("A change: buy TSLA");
+        }
+        assertThat(neutral("{\"kind\":\"read\",\"named\":[\"TSLA\"],\"quantityMost\":\"10\"}"))
+                .isEqualTo("Information on TSLA");
+    }
+
+    @Test
     @DisplayName("a door's own words are used where it has them, the neutral ones elsewhere")
     void ownWordsWhereGiven() throws IOException {
         Wording w = Wording.NEUTRAL.with(WordingKey.LINE_READ, new Wording.Text("Lookups about {named}", null));

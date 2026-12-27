@@ -304,6 +304,32 @@ class PlanReaderTest {
     }
 
     @Test
+    @DisplayName("A limit the message set on how many stays with the plan, unless the person types a number of their "
+            + "own")
+    void limitStays() {
+        TaskSlot ten = new TaskSlot("10", 8, 10);
+        TaskSpec asked = spec(List.of(OfferCause.UNNAMED), read(), new Clause(null, Clause.Effect.CHANGE,
+                Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(), new TaskSlot("BUY", 0, 3), null, null, null,
+                List.of(), List.of(), null, null, List.of(), ten));
+        TaskSpec s = board(asked);
+        RequestPlan.Field shares = s.plan().steps().get(2).fields().get(2);
+        assertThat(shares.values()).as("a limit isn't the number asked for, so it isn't filled in").isEmpty();
+        TaskSpec typed = PlanReader.confirmed(s, finance(s, given("AAPL"), OUT, given("AAPL", "buy", "8")).answer());
+        assertThat(typed.quantity().value()).isEqualTo("8");
+        assertThat(typed.quantityMost()).as("the number they typed is theirs").isNull();
+        // A step whose form doesn't ask how many: the message's own limit is still the request's.
+        TaskSpec refund = spec(List.of(OfferCause.UNNAMED), read(), new Clause(null, Clause.Effect.CHANGE,
+                Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(), null, null, null, null, List.of(), List.of(), null,
+                null, List.of(), ten));
+        TaskSpec r = ret(refund);
+        TaskSpec c = PlanReader.confirmed(r, support(r, given("ORD-55121"), given("PAY-90314", "duplicate", ""), OUT)
+                .answer());
+        assertThat(c.quantity()).isNull();
+        assertThat(c.quantityMost()).isEqualTo(ten);
+        assertThat(c.asked(Clause.Effect.READ)).extracting(Clause::quantityMost).containsOnlyNulls();
+    }
+
+    @Test
     @DisplayName("A condition the message put on a change stays on it, so its own card still says so")
     void conditionStays() {
         Clause on = new Clause(null, Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.CONDITION, List.of(), null,

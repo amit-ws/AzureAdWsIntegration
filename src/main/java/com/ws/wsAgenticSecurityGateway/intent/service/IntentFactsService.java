@@ -1687,8 +1687,9 @@ public class IntentFactsService {
 
     /**
      * What a request holds, for telling what a handover's message adds (build order step 63): what it names, its
-     * quantity, who it sends to (the person's own email for "me"), and the person's own email, which the request
-     * carries as its owner's; with the amounts it names and whether it changes something (build order step 66).
+     * quantity or the most it may be, who it sends to (the person's own email for "me"), and the person's own email,
+     * which the request carries as its owner's; with the amounts it names and whether it changes something (build order
+     * step 66).
      */
     static MessageScanner.RequestValues requestValues(TaskSpec spec, TaskEnvelope envelope, DoorKinds kinds) {
         List<String> values = new ArrayList<>();
@@ -1699,7 +1700,7 @@ public class IntentFactsService {
                 }
             }
         }
-        for (TaskSlot slot : java.util.Arrays.asList(spec.quantity(), spec.recipient())) {
+        for (TaskSlot slot : java.util.Arrays.asList(spec.quantity(), spec.quantityMost(), spec.recipient())) {
             if (slot != null && slot.value() != null) {
                 values.add(slot.value());
             }
@@ -2422,7 +2423,32 @@ public class IntentFactsService {
                 named.isEmpty() ? words.text(WordingKey.NAMED_NONE) : listed(named, words)));
     }
 
-    /** Whether a change fits this one part: its way, its size, and the value it sets for each of the step's values. */
+    /**
+     * Why a change goes past the most its part allows ("up to 10"), or null: it must give one plain number, above zero
+     * and no more than that. Each change is held to it on its own, and each still waits for its person.
+     */
+    private static Reason pastLimit(Clause part, ToolLabel label, Map<String, Object> args, Wording words,
+                                    DoorKinds kinds) {
+        String most = part.quantityMost() == null ? null : part.quantityMost().value();
+        if (most == null || label.quantityArg() == null) {
+            return null;
+        }
+        Optional<String> quantity = notOnePlainValue(args, label.quantityArg()) ? Optional.empty()
+                : label.quantity(args);
+        Optional<java.math.BigDecimal> size = quantity.flatMap(q -> kinds.size(DoorKinds.QUANTITY, q))
+                .filter(s -> s.signum() > 0);
+        if (size.isEmpty()) {
+            return words.reason(ReasonCode.NOT_ONE_VALUE, fills("asked", "up to " + most));
+        }
+        boolean within = kinds.size(DoorKinds.QUANTITY, most).filter(m -> size.get().compareTo(m) <= 0).isPresent();
+        return within ? null : words.reason(ReasonCode.QUANTITY_DIFFERS,
+                fills("found", quantityText(quantity, kinds), "asked", "up to " + most));
+    }
+
+    /**
+     * Whether a change fits this one part: its way, its size (this many, or no more than its limit), and the value it
+     * sets for each of the step's values.
+     */
     private static PartFit changeFitsPart(Clause part, ToolLabel label, Map<String, Object> args,
                                           ValueTraces traces, Wording words, DoorKinds kinds) {
         if (part.direction() != null && part.direction().value() != null && label.sideArg() != null) {
@@ -2446,6 +2472,10 @@ public class IntentFactsService {
                 return new PartFit(words.reason(ReasonCode.QUANTITY_DIFFERS,
                         fills("found", quantityText(quantity, kinds), "asked", part.quantity().value())), List.of());
             }
+        }
+        Reason past = pastLimit(part, label, args, words, kinds);
+        if (past != null) {
+            return new PartFit(past, List.of());
         }
         List<String> unasked = new ArrayList<>();
         if (!label.readsWithTarget(com.ws.wsAgenticSecurityGateway.intent.model.LabelRole.NEW_VALUE)) {

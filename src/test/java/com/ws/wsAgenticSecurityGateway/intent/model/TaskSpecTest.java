@@ -116,6 +116,14 @@ class TaskSpecTest {
                 .enable(DeserializationFeature.FAIL_ON_NUMBERS_FOR_ENUMS)
                 .build();
 
+        /** Build order step 115: a part that sets no limit on how many leaves it out; the store reads it as none. */
+        private static void noLimits(JsonNode task) {
+            for (JsonNode part : task.get("clauses")) {
+                assertThat(part.has("quantityMost")).isFalse();
+                ((ObjectNode) part).putNull("quantityMost");
+            }
+        }
+
         @Test
         @DisplayName("keeps only the record's own fields, never the views, and reads back to the same record")
         void roundTrip() throws Exception {
@@ -152,9 +160,33 @@ class TaskSpecTest {
             // Build order step 114: and for a request with no plan the person must confirm.
             assertThat(tree.has("plan")).isFalse();
             ((ObjectNode) tree).putNull("plan");
+            noLimits(tree);
             TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(CanonicalJson.bytes(back)).isEqualTo(bytes);
+        }
+
+        @Test
+        @DisplayName("a limit on how many is kept only on a part that sets one, so every other part's bytes stay as "
+                + "they were, and reads back to the same record")
+        void limitRoundTrip() throws Exception {
+            Clause upTo = new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO, Clause.Mood.PLAIN,
+                    List.of(AI202), UP, null, null, null, List.of(), List.of(), null, null, List.of(), TWO);
+            assertThat(upTo.withRecipients(List.of()).quantityMost()).as("carried on").isEqualTo(TWO);
+            TaskSpec s = new TaskSpec(List.of(upTo), List.of(), List.of(), List.of(), MODEL);
+            assertThat(s.quantityMost()).isEqualTo(TWO);
+            assertThat(s.quantity()).isNull();
+            byte[] bytes = CanonicalJson.bytes(s);
+            JsonNode part = strict.readTree(bytes).get("clauses").get(0);
+            assertThat(part.fieldNames()).toIterable().containsExactly("action", "amount", "audience", "conditions",
+                    "date", "direction", "effect", "mood", "newValues", "polarity", "quantity", "quantityMost",
+                    "recipients", "scope", "targets");
+            assertThat(strict.treeToValue(part, Clause.class)).isEqualTo(upTo);
+            TaskSpec none = new TaskSpec(List.of(new Clause("rebook", Clause.Effect.CHANGE, Clause.Polarity.DO,
+                    Clause.Mood.PLAIN, List.of(AI202), UP, null, TWO, null, List.of(), List.of(), null, null)),
+                    List.of(), List.of(), List.of(), MODEL);
+            assertThat(none.quantityMost()).isNull();
+            assertThat(new String(CanonicalJson.bytes(none), StandardCharsets.UTF_8)).doesNotContain("quantityMost");
         }
 
         @Test
@@ -202,6 +234,7 @@ class TaskSpecTest {
             }
             assertThat(tree.has("plan")).isFalse(); // build order step 114: no plan to confirm, so none is stored
             ((ObjectNode) tree).putNull("plan");
+            noLimits(tree);
             TaskSpec back = strict.treeToValue(tree, TaskSpec.class);
             assertThat(back).isEqualTo(s);
             assertThat(back.earlierValues()).extracting(EarlierValue::value).containsExactly("BA 117", "BKG0042",

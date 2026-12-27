@@ -1036,6 +1036,42 @@ class TaskStoreTest {
             assertThat(rows.get(ref.id()).getTaskJson()).contains("\"conditions\":[{\"end\":");
         }
 
+        private Clause changeOf(Clause.Effect effect, TaskSlot exactly, TaskSlot most) {
+            return new Clause(null, effect, Clause.Polarity.DO, Clause.Mood.PLAIN, List.of(target("AI 202")), null,
+                    null, exactly, null, List.of(), List.of(), null, null, List.of(), most);
+        }
+
+        @Test
+        @DisplayName("the most a change may be for is kept and reads back exactly; a part without one leaves it out of "
+                + "its bytes and reads back as having none")
+        void limitKept() {
+            TaskSlot upTo = slot("300", "300");
+            TaskSpec spec = with(changeOf(Clause.Effect.CHANGE, null, upTo));
+            TaskRef ref = store.create(newTask("t115", ALL_WORDS, spec), NOW);
+            TaskCheck c = check(ref);
+            assertThat(c.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(c.task().envelope().task()).isEqualTo(spec);
+            assertThat(c.task().envelope().task().quantityMost()).isEqualTo(upTo);
+            assertThat(rows.get(ref.id()).getTaskJson()).contains("\"quantityMost\":{\"end\":");
+            TaskRef without = store.create(newTask("t115-2", ALL_WORDS,
+                    with(changeOf(Clause.Effect.CHANGE, upTo, null))), NOW);
+            assertThat(rows.get(without.id()).getTaskJson()).doesNotContain("quantityMost");
+            TaskCheck none = check(without);
+            assertThat(none.result()).isEqualTo(TaskCheck.Result.VALID);
+            assertThat(none.task().envelope().task().quantityMost()).isNull();
+        }
+
+        @Test
+        @DisplayName("the most is only a change's, never beside an exact number, and is the person's own words")
+        void limitChecked() {
+            TaskSlot upTo = slot("300", "300");
+            String only = "Only a change with no exact quantity has the most it may be for";
+            bad(with(changeOf(Clause.Effect.READ, null, upTo)), only);
+            bad(with(changeOf(Clause.Effect.SEND, null, upTo)), only);
+            bad(with(changeOf(Clause.Effect.CHANGE, upTo, upTo)), only);
+            bad(with(changeOf(Clause.Effect.CHANGE, null, new TaskSlot("300", 0, 9_999))), "limit on how many");
+        }
+
         @Test
         @DisplayName("step 68: conditions only on a part asked to be done on a condition, at most five, each the "
                 + "person's own words, where they wrote them")

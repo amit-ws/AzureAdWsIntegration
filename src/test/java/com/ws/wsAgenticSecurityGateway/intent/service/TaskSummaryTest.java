@@ -58,6 +58,24 @@ class TaskSummaryTest {
         assertThat(summary(leftOut(research("TSLA").build(), "MSFT")).keySet()).hasSize(16);
     }
 
+    @Test
+    @DisplayName("a limit on how many is listed apart from an exact number, on the request and its part, and checked "
+            + "on every step; a request without one has no such key")
+    void limitOnHowMany() {
+        Map<String, Object> s = summary(order("TSLA", "BUY", null).upTo("10").send("me").build());
+        assertThat(s.get("quantity")).as("never shown as the number asked for").isNull();
+        assertThat(s.get("quantityMost")).isEqualTo("10");
+        assertThat(s.keySet()).hasSize(17);
+        Map<?, ?> part = (Map<?, ?>) ((List<?>) s.get("parts")).get(0);
+        assertThat(part.containsKey("quantity")).isFalse();
+        assertThat(part.get("quantityMost")).isEqualTo("10");
+        assertThat(((Map<?, ?>) part.get("checks")).get("quantityMost")).isEqualTo("checked");
+        assertThat(((Map<?, ?>) ((List<?>) s.get("parts")).get(1)).containsKey("quantityMost")).isFalse();
+        assertThat(String.valueOf(summary(order("TSLA", "BUY", "10").build()))).doesNotContain("quantityMost");
+        assertThat(summary(order("TSLA", "BUY", null).upTo("a few").build()).get("quantityMost"))
+                .as("only a value of the door's quantity kind is shown").isNull();
+    }
+
     /** The same request, leaving these values out. */
     private static TaskSpec leftOut(TaskSpec spec, String... values) {
         return new TaskSpec(spec.clauses(), Arrays.stream(values)
@@ -471,8 +489,8 @@ class TaskSummaryTest {
     }
 
     @Test
-    @DisplayName("step 66: amounts are checked on handovers in a request that changes something, kept in one that "
-            + "only reads; new values, dates and groups are kept, not checked; what a read covers is checked (step 86)")
+    @DisplayName("steps 66, 84, 86 and 101: amounts are checked on every step in a request that changes something, "
+            + "kept in one that only reads; new values, groups and what a read covers are checked; a date is only kept")
     void checksForAmountsAndKeptPieces() {
         CaptureInfo model = TaskFixtures.modelCapture();
         TaskTarget ai = TaskFixtures.target("TSLA");
@@ -488,12 +506,16 @@ class TaskSummaryTest {
                 List.of(), model));
         List<?> parts = (List<?>) s.get("parts");
         assertThat(((Map<?, ?>) parts.get(0)).get("checks")).isEqualTo(Map.of("effect", "checked", "named",
-                "checked", "amount", "handovers", "newValues", "recorded", "dated", "recorded"));
+                "checked", "amount", "checked", "newValues", "checked", "dated", "recorded"));
         assertThat(((Map<?, ?>) parts.get(1)).get("checks")).isEqualTo(Map.of("effect", "checked", "named",
-                "checked", "to", "checked", "toGroup", "recorded"));
+                "checked", "to", "checked", "toGroup", "checked"));
         assertThat(((Map<?, ?>) parts.get(2)).get("checks")).isEqualTo(Map.of("effect", "checked", "scoped",
                 "checked"));
-        assertThat(s.get("checks")).isEqualTo(Map.of("ceilings", "handovers"));
+        assertThat(s.get("checks")).isEqualTo(Map.of("ceilings", "checked"));
+        Map<String, Object> full = summary(new TaskSpec(List.of(change), List.of(),
+                List.of(new Money(null, null, Money.Op.FULL, 0, 3)), List.of(), model));
+        assertThat(full.get("checks")).as("an amount with no number of its own has nothing to count against")
+                .isEqualTo(Map.of("ceilings", "recorded"));
 
         Map<String, Object> reads = summary(research("TSLA").ceilings(List.of(most)).build());
         assertThat(reads.get("checks")).as("a request that only reads can move no money: its amounts are kept")
