@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.pack.DoorPlans;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import jakarta.servlet.http.HttpServletRequest;
@@ -29,6 +30,10 @@ import java.util.Map;
  * at the app ({@link ApprovalGuard}, the same checks as reading their requests); the door is the app their sign-in was
  * made for, never one the caller names. A door with no pack, or none in force, has none: the app then keeps its own.
  * Never cached.
+ *
+ * <p>The answer also names the plans the door has in force ({@link DoorPlans}), each with its key, its title and the
+ * words that ask for it. The app tells its assistant about them, so that it hands such a request on rather than saying
+ * it can't be done; whether a request asks for a plan is still decided here, from the person's own words alone.
  */
 @Slf4j
 @RestController
@@ -53,6 +58,7 @@ public class SuggestionController {
         }
         PackStore p = packs.getIfAvailable();
         List<Map<String, Object>> out = new ArrayList<>();
+        List<Map<String, Object>> plans = new ArrayList<>();
         ApprovalGuard.Person person = who.person();
         String door = person.client() != null ? person.client() : properties.getFrontDoorAzp();
         if (p != null && door != null) {
@@ -64,9 +70,17 @@ public class SuggestionController {
                 m.put("note", s.note());
                 out.add(m);
             }
+            for (DoorPlans.Plan x : p.plans(person.tenant(), door).plans()) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("key", x.key());
+                m.put("title", x.title());
+                m.put("words", x.phrases());
+                plans.add(m);
+            }
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("suggestions", out);
+        body.put("plans", plans);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 

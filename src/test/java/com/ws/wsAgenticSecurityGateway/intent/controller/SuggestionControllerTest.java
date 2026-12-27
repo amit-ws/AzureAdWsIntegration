@@ -1,6 +1,7 @@
 package com.ws.wsAgenticSecurityGateway.intent.controller;
 
 import com.ws.wsAgenticSecurityGateway.intent.IntentProperties;
+import com.ws.wsAgenticSecurityGateway.intent.pack.DoorPlans;
 import com.ws.wsAgenticSecurityGateway.intent.pack.PackStore;
 import com.ws.wsAgenticSecurityGateway.intent.service.ApprovalGuard;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,6 +12,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -20,13 +22,15 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * Build order step 75: the suggestions the person's app shows come from the config pack of the person's own door, only
- * to the person signed in at it, never cached.
+ * to the person signed in at it, never cached. The same answer names the plans that door has in force, for the app's
+ * assistant to hand such a request on.
  */
 class SuggestionControllerTest {
 
@@ -43,6 +47,7 @@ class SuggestionControllerTest {
     @BeforeEach
     void setUp() {
         when(packs.getIfAvailable()).thenReturn(store);
+        when(store.plans(any(), any())).thenReturn(DoorPlans.NONE);
         mvc = MockMvcBuilders.standaloneSetup(new SuggestionController(guard, packs, properties)).build();
     }
 
@@ -62,8 +67,30 @@ class SuggestionControllerTest {
                 .andExpect(jsonPath("$.suggestions[0].text").value("Research AAPL"))
                 .andExpect(jsonPath("$.suggestions[0].note").value("Reads one"))
                 .andExpect(jsonPath("$.suggestions[1].key").value("latest-news"))
-                .andExpect(jsonPath("$.suggestions[1].note").doesNotExist());
+                .andExpect(jsonPath("$.suggestions[1].note").doesNotExist())
+                .andExpect(jsonPath("$.plans.length()").value(0));
         verify(guard, never()).check(any(), eq(true), any());
+    }
+
+    private static DoorPlans.Plan plan(String key, String title, String... words) {
+        return new DoorPlans.Plan(key, title, List.of(words), List.of(new DoorPlans.Step("read", "look-up", "Look up",
+                false, List.of())));
+    }
+
+    @Test
+    @DisplayName("the plans the person's door has in force, each with its title and the words that ask for it, and "
+            + "nothing of its steps; also when the door has no suggestions")
+    void plans() throws Exception {
+        when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(PERSON, null));
+        when(store.plans("amitdev.local", "agent-console")).thenReturn(new DoorPlans(List.of(
+                plan("board-summary", "Board summary", "board summary", "summary for the board"),
+                plan("year-end", "Year end", "year end")), Map.of()));
+
+        mvc.perform(get("/api/tasks/suggestions")).andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(content().string("{\"suggestions\":[],\"plans\":[{\"key\":\"board-summary\","
+                        + "\"title\":\"Board summary\",\"words\":[\"board summary\",\"summary for the board\"]},"
+                        + "{\"key\":\"year-end\",\"title\":\"Year end\",\"words\":[\"year end\"]}]}"));
     }
 
     @Test
@@ -72,25 +99,32 @@ class SuggestionControllerTest {
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(PERSON, null));
         when(store.suggestions(anyString(), anyString())).thenReturn(List.of());
         mvc.perform(get("/api/tasks/suggestions")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestions.length()").value(0));
+                .andExpect(jsonPath("$.suggestions.length()").value(0))
+                .andExpect(jsonPath("$.plans.length()").value(0));
 
         when(packs.getIfAvailable()).thenReturn(null);
         mvc.perform(get("/api/tasks/suggestions")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestions.length()").value(0));
+                .andExpect(jsonPath("$.suggestions.length()").value(0))
+                .andExpect(jsonPath("$.plans.length()").value(0));
     }
 
     @Test
-    @DisplayName("a person signed in at another door gets that door's suggestions, never the default door's")
+    @DisplayName("a person signed in at another door gets that door's suggestions and plans, never the default door's")
     void ownDoor() throws Exception {
         ApprovalGuard.Person other = new ApprovalGuard.Person("sub-2", "http://localhost:8180/realms/ws-gateway",
                 "amitdev.local", "sam", null, "support-desk");
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(other, null));
         when(store.suggestions("amitdev.local", "support-desk")).thenReturn(List.of(
                 new PackStore.Suggestion("refund-status", "Refund status", "Where is my refund?", null)));
+        when(store.plans("amitdev.local", "support-desk")).thenReturn(new DoorPlans(List.of(
+                plan("return", "Handle a return", "handle the return")), Map.of()));
         mvc.perform(get("/api/tasks/suggestions")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.suggestions.length()").value(1))
-                .andExpect(jsonPath("$.suggestions[0].key").value("refund-status"));
+                .andExpect(jsonPath("$.suggestions[0].key").value("refund-status"))
+                .andExpect(jsonPath("$.plans.length()").value(1))
+                .andExpect(jsonPath("$.plans[0].key").value("return"));
         verify(store, never()).suggestions("amitdev.local", properties.getFrontDoorAzp());
+        verify(store, never()).plans("amitdev.local", properties.getFrontDoorAzp());
     }
 
     @Test
@@ -101,8 +135,11 @@ class SuggestionControllerTest {
         when(guard.check(any(), eq(false), any())).thenReturn(new ApprovalGuard.Result(noClient, null));
         when(store.suggestions("amitdev.local", properties.getFrontDoorAzp())).thenReturn(List.of(
                 new PackStore.Suggestion("price-check", "Price check", "What is the price of NVDA?", null)));
+        when(store.plans("amitdev.local", properties.getFrontDoorAzp())).thenReturn(new DoorPlans(List.of(
+                plan("board-summary", "Board summary", "board summary")), Map.of()));
         mvc.perform(get("/api/tasks/suggestions")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.suggestions[0].key").value("price-check"));
+                .andExpect(jsonPath("$.suggestions[0].key").value("price-check"))
+                .andExpect(jsonPath("$.plans[0].key").value("board-summary"));
     }
 
     @Test
@@ -115,8 +152,10 @@ class SuggestionControllerTest {
         mvc.perform(get("/api/tasks/suggestions")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.error").value("Please sign in again."))
                 .andExpect(jsonPath("$.signInAgain").value(true))
-                .andExpect(jsonPath("$.suggestions").doesNotExist());
+                .andExpect(jsonPath("$.suggestions").doesNotExist())
+                .andExpect(jsonPath("$.plans").doesNotExist());
         verify(store, never()).suggestions(any(), any());
+        verify(store, never()).plans(any(), any());
     }
 
     @Test

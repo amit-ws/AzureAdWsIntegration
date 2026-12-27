@@ -1343,6 +1343,7 @@ class PackStoreTest {
             assertThat(p.steps()).containsExactly(
                     new DoorPlans.Step("read", "look-up", "Look up these companies", false, companies),
                     new DoorPlans.Step("send", "send", "Email the summary", true, address));
+            assertThat(p.phrases()).as("each asks for its plan").allSatisfy(w -> assertThat(in.askedFor(w)).isSameAs(p));
         });
         assertThat(in.steps()).containsOnly(
                 Map.entry("read", new DoorPlans.Step("read", "look-up", "Look up companies", false, companies)),
